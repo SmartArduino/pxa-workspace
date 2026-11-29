@@ -264,6 +264,9 @@ bool pxa_esp_surface_try_resume_direct_scanout(uint64_t frame_id);
 void pxa_esp_surface_note_input_sample(uint64_t timestamp_us);
 void pxa_esp_surface_note_input_delivered(uint64_t timestamp_us,
                                           uint64_t delivered_us);
+/* Publish one accepted pointer sample for frame attribution and Guest latency. */
+void pxa_esp_surface_note_pointer_delivered(uint64_t timestamp_us,
+                                            uint64_t delivered_us);
 /* Records the transfer-completion time of the first fully visible frame that
  * carries timestamp_us. */
 void pxa_esp_surface_note_frame_presented(uint64_t timestamp_us,

@@ -1072,8 +1072,10 @@ int main(void) {
            buffer_index == 0);
     assert(backend.present_buffer(backend.context, surface, 0, 2) ==
            PXA_STATUS_BAD_STATE);
-    pxa_esp_surface_note_input_sample(1000);
-    pxa_esp_surface_note_input_delivered(1000, 1450);
+    pxa_esp_surface_note_input_sample(900);
+    pxa_esp_surface_note_pointer_delivered(0, 1200);
+    assert(g_next_input_timestamp_us == 0 && g_input_metrics.sample_to_guest_count == 0);
+    pxa_esp_surface_note_pointer_delivered(1000, 1450);
     test_now_us = 1600;
     assert(backend.present_buffer(backend.context, surface, 0, 3) ==
            PXA_STATUS_OK);

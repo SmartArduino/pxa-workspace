@@ -160,23 +160,6 @@ bool OpaqueUiAt(const pxa_esp_surface_frame_t& frame, int32_t surface_x,
     return false;
 }
 
-uint16_t ComposePlane(uint16_t background,
-                       const pxa_esp_surface_ui_alpha_plane_t& plane,
-                       int32_t pixel_x, int32_t pixel_y) {
-    if (!plane.visible || plane.opacity == 0 || plane.pixels == nullptr ||
-        plane.alpha == nullptr || pixel_x < plane.x || pixel_y < plane.y ||
-        pixel_x >= plane.x + plane.width || pixel_y >= plane.y + plane.height)
-        return background;
-    const size_t offset_x = pixel_x - plane.x;
-    const size_t offset_y = pixel_y - plane.y;
-    const auto* colors = reinterpret_cast<const uint16_t*>(
-        reinterpret_cast<const uint8_t*>(plane.pixels) +
-        offset_y * plane.pixel_stride_bytes);
-    const uint8_t* alpha = plane.alpha + offset_y * plane.alpha_stride_bytes;
-    return pxa_esp_surface_blend_alpha_pixel(
-        background, colors[offset_x], alpha[offset_x], plane.opacity);
-}
-
 template <bool Panel>
 uint16_t PixelOrder565(uint16_t value) {
     if constexpr (Panel) return __builtin_bswap16(value);
@@ -452,11 +435,11 @@ uint64_t ComposeFrameImpl(const pxa_esp_surface_frame_t& frame,
     }
     const bool plain_rgb565 = frame.format == PXA_SURFACE_FORMAT_RGB565 &&
         frame.opaque_ui_region_count == 0;
+    const int32_t left = std::max<int32_t>(area->x1, origin_x);
+    const int32_t right = std::min<int32_t>(area->x2 + 1, origin_x + drawn_width);
+    const int32_t top = std::max<int32_t>(area->y1, origin_y);
+    const int32_t bottom = std::min<int32_t>(area->y2 + 1, origin_y + drawn_height);
     if (plain_rgb565) {
-        const int32_t left = std::max<int32_t>(area->x1, origin_x);
-        const int32_t right = std::min<int32_t>(area->x2 + 1, origin_x + drawn_width);
-        const int32_t top = std::max<int32_t>(area->y1, origin_y);
-        const int32_t bottom = std::min<int32_t>(area->y2 + 1, origin_y + drawn_height);
         const bool packed = scale == 1 && left < right && top < bottom &&
             stride_bytes == size_t(right - left) * sizeof(uint16_t) &&
             frame.stride_bytes == stride_bytes;
@@ -521,44 +504,33 @@ uint64_t ComposeFrameImpl(const pxa_esp_surface_frame_t& frame,
                 if (repeat != 0) row[pixel_x++ - area->x1] = value;
             }
         }
-        // Copy/scale the game with the fast RGB565 path, then blend only
-        // overlay intersections. Hidden or transparent pixels do no blending.
-        if (!frame.suppress_guest_alpha)
-            ComposePlaneArea<Panel>(frame.ui_alpha_plane, *area, pixels, stride_bytes);
-        ComposePlaneArea<Panel>(frame.system_alpha_plane, *area, pixels, stride_bytes);
-        return frame.input_timestamp_us;
-    }
-    for (int32_t pixel_y = area->y1; pixel_y <= area->y2; ++pixel_y) {
-        auto* row = reinterpret_cast<uint16_t*>(
-            pixels + (pixel_y - area->y1) * stride_bytes);
-        for (int32_t pixel_x = area->x1; pixel_x <= area->x2; ++pixel_x) {
-            uint16_t value = PixelOrder565<Panel>(row[pixel_x - area->x1]);
-            if (pixel_x >= origin_x && pixel_y >= origin_y &&
-                pixel_x < origin_x + drawn_width &&
-                pixel_y < origin_y + drawn_height) {
-                const int32_t surface_x = (pixel_x - origin_x) / scale;
-                const int32_t surface_y = (pixel_y - origin_y) / scale;
-                if (!OpaqueUiAt(frame, surface_x, surface_y)) {
-                    const uint8_t* source = frame.pixels +
-                        surface_y * frame.stride_bytes +
-                        surface_x * bytes_per_pixel;
-                    if (frame.format == PXA_SURFACE_FORMAT_RGB565) {
-                        value = static_cast<uint16_t>(source[0] | source[1] << 8);
-                    } else {
-                        uint32_t argb;
-                        std::memcpy(&argb, source, sizeof(argb));
-                        value = BlendArgb(value, argb);
-                    }
+    } else {
+        for (int32_t y = top; y < bottom && left < right; ++y) {
+            const int32_t surface_y = (y - origin_y) / scale;
+            const uint8_t* source = frame.pixels + surface_y * frame.stride_bytes;
+            auto* row = reinterpret_cast<uint16_t*>(pixels + (y - area->y1) * stride_bytes);
+            for (int32_t x = left; x < right; ++x) {
+                const int32_t surface_x = (x - origin_x) / scale;
+                if (OpaqueUiAt(frame, surface_x, surface_y)) continue;
+                auto& destination = row[x - area->x1];
+                const uint8_t* pixel = source + surface_x * bytes_per_pixel;
+                if (frame.format == PXA_SURFACE_FORMAT_RGB565) {
+                    destination = PixelOrder565<Panel>(static_cast<uint16_t>(
+                        pixel[0] | pixel[1] << 8));
+                } else {
+                    uint32_t argb;
+                    std::memcpy(&argb, pixel, sizeof(argb));
+                    destination = PixelOrder565<Panel>(
+                        BlendArgb(PixelOrder565<Panel>(destination), argb));
                 }
             }
-            if (!frame.suppress_guest_alpha)
-                value = ComposePlane(value, frame.ui_alpha_plane,
-                                      pixel_x, pixel_y);
-            value = ComposePlane(value, frame.system_alpha_plane,
-                                  pixel_x, pixel_y);
-            row[pixel_x - area->x1] = PixelOrder565<Panel>(value);
         }
     }
+    // A plane can extend outside the game or cover an opaque UI region.
+    // Clip each immutable plane independently against the entire flush area.
+    if (!frame.suppress_guest_alpha)
+        ComposePlaneArea<Panel>(frame.ui_alpha_plane, *area, pixels, stride_bytes);
+    ComposePlaneArea<Panel>(frame.system_alpha_plane, *area, pixels, stride_bytes);
     return frame.input_timestamp_us;
 }
 

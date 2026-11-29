@@ -2241,15 +2241,28 @@ void pxa_esp_surface_note_input_sample(uint64_t timestamp_us) {
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
-void pxa_esp_surface_note_input_delivered(uint64_t timestamp_us,
-                                          uint64_t delivered_us) {
-    const uint32_t elapsed = latency_us(timestamp_us, delivered_us);
-    if (timestamp_us == 0) return;
-    taskENTER_CRITICAL(&g_surface_lock);
+static void record_input_delivery_locked(uint32_t elapsed) {
     record_latency(PXA_ESP_SURFACE_LATENCY_GUEST, elapsed,
                    &g_input_metrics.sample_to_guest_total_us,
                    &g_input_metrics.sample_to_guest_max_us,
                    &g_input_metrics.sample_to_guest_count);
+}
+
+void pxa_esp_surface_note_input_delivered(uint64_t timestamp_us,
+                                          uint64_t delivered_us) {
+    if (timestamp_us == 0) return;
+    const uint32_t elapsed = latency_us(timestamp_us, delivered_us);
+    taskENTER_CRITICAL(&g_surface_lock);
+    record_input_delivery_locked(elapsed);
+    taskEXIT_CRITICAL(&g_surface_lock);
+}
+
+void pxa_esp_surface_note_pointer_delivered(uint64_t timestamp_us,
+                                            uint64_t delivered_us) {
+    const uint32_t elapsed = latency_us(timestamp_us, delivered_us);
+    taskENTER_CRITICAL(&g_surface_lock);
+    g_next_input_timestamp_us = timestamp_us;
+    if (timestamp_us != 0) record_input_delivery_locked(elapsed);
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
@@ -3129,6 +3142,11 @@ void pxa_esp_surface_note_input_sample(uint64_t timestamp_us) {
 }
 void pxa_esp_surface_note_input_delivered(uint64_t timestamp_us,
                                           uint64_t delivered_us) {
+    (void)timestamp_us;
+    (void)delivered_us;
+}
+void pxa_esp_surface_note_pointer_delivered(uint64_t timestamp_us,
+                                            uint64_t delivered_us) {
     (void)timestamp_us;
     (void)delivered_us;
 }

@@ -1359,6 +1359,32 @@ void TestPremultipliedArgb() {
     }
 }
 
+void TestOverlaysOutsideGame() {
+    using namespace mosaico_pxa_surface;
+    uint32_t source = 0xffff0000;
+    PrepareFrame(&source, 1, 1, 4, PXA_SURFACE_FORMAT_ARGB8888_PREMULTIPLIED);
+    g_frame.x = g_frame.y = 20;
+    const lv_area_t area = {1, 2, 4, 2};
+    uint16_t guest[] = {0x07e0, 0x07e0}, system[] = {0xf800, 0xf800};
+    uint8_t alpha[] = {255, 255};
+    g_frame.ui_alpha_plane = {guest, alpha, 4, 2, 2, 2, 2, 1, 255, 1, 1};
+    g_frame.system_alpha_plane = {system, alpha, 4, 2, 3, 2, 2, 1, 255, 1, 1};
+    for (auto order : {PixelOrder::Native, PixelOrder::Panel}) {
+        const uint16_t green = order == PixelOrder::Native ? 0x07e0 : 0xe007;
+        const uint16_t red = order == PixelOrder::Native ? 0xf800 : 0x00f8;
+        for (bool suppress : {false, true}) {
+            g_frame.suppress_guest_alpha = suppress;
+            uint16_t row[] = {0x5555, 0x5555, 0x5555, 0x5555, 0xa55a};
+            ComposeFrame(g_frame, &area, reinterpret_cast<uint8_t*>(row), sizeof(row), order);
+            assert(row[0] == 0x5555);
+            assert(row[1] == (suppress ? 0x5555 : green));
+            assert(row[2] == red);
+            assert(row[3] == row[2] && row[4] == 0xa55a);
+        }
+    }
+    g_has_frame = false;
+}
+
 }
 
 extern "C" bool pxa_esp_surface_acquire_latest(pxa_esp_surface_frame_t* frame) {
@@ -1483,5 +1509,6 @@ int main() {
     TestTrustedOverlays();
     TestClippedOverlayFastPath();
     TestPremultipliedArgb();
+    TestOverlaysOutsideGame();
     std::puts("ESP-Mosaico DMA pipeline, immutable snapshots, refresh batching, scan-follow timing, touch and compositor tests passed");
 }

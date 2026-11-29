@@ -853,6 +853,14 @@ static void public_state_snapshot(pxa_esp_host_public_state_t *output) {
     portEXIT_CRITICAL(&g_public_state_lock);
 }
 
+static uint64_t active_input_instance_id(void) {
+    portENTER_CRITICAL(&g_public_state_lock);
+    const uint64_t instance_id = g_host.public_state.main_active
+                                     ? g_host.public_state.main_instance_id : 0;
+    portEXIT_CRITICAL(&g_public_state_lock);
+    return instance_id;
+}
+
 static void publish_active_state(void) {
     pxa_esp_host_public_state_t state;
     memset(&state, 0, sizeof(state));
@@ -2415,12 +2423,11 @@ static void clear_pointer_mailbox(void) {
 static void queue_ui_pointer(uint32_t surface, uint32_t node,
                              const uint8_t *value, size_t value_size) {
     pxa_host_pointer_event_t event;
-    pxa_esp_host_public_state_t public_state;
     uint64_t timestamp_us;
     uint8_t phase;
     if (value == NULL || value_size != 12) return;
-    public_state_snapshot(&public_state);
-    if (!public_state.main_active || public_state.main_instance_id == 0) return;
+    const uint64_t instance_id = active_input_instance_id();
+    if (instance_id == 0) return;
     phase = value[1];
     memset(&event, 0, sizeof(event));
     event.surface = surface;
@@ -2429,7 +2436,7 @@ static void queue_ui_pointer(uint32_t surface, uint32_t node,
     event.phase = phase;
     event.x = (int32_t)pxa_read_u32(value + 4);
     event.y = (int32_t)pxa_read_u32(value + 8);
-    event.instance_id = public_state.main_instance_id;
+    event.instance_id = instance_id;
     timestamp_us = pxa_lvgl_ui_event_timestamp_us(g_host.ui_adapter);
     event.timestamp_us = timestamp_us != 0 ? timestamp_us : host_now_us(NULL);
     if (phase != PXA_HOST_POINTER_MOVE_PHASE) {
@@ -2455,22 +2462,21 @@ static void on_ui_event(uint32_t surface, uint32_t node,
                         const void *value, size_t value_size,
                         void *user_data) {
     pxa_esp_host_command_t command;
-    pxa_esp_host_public_state_t public_state;
     uint64_t timestamp_us;
     (void)user_data;
     if (kind == PXA_UI_EVENT_POINTER) {
         queue_ui_pointer(surface, node, (const uint8_t *)value, value_size);
         return;
     }
-    public_state_snapshot(&public_state);
-    if (!public_state.main_active || public_state.main_instance_id == 0) return;
+    const uint64_t instance_id = active_input_instance_id();
+    if (instance_id == 0) return;
     memset(&command, 0, sizeof(command));
     command.type = (uint8_t)PXA_ESP_HOST_CMD_UI_EVENT;
     command.payload.ui_event.surface = surface;
     command.payload.ui_event.node = node;
     command.payload.ui_event.kind = kind;
     command.payload.ui_event.flags = flags;
-    command.payload.ui_event.instance_id = public_state.main_instance_id;
+    command.payload.ui_event.instance_id = instance_id;
     command.payload.ui_event.value =
         value_size >= 4 ? (int32_t)pxa_read_u32(value) : 0;
     if (kind == PXA_UI_EVENT_TEXT &&
@@ -4072,8 +4078,7 @@ static void on_watchdog_timer(void *arg) {
 
 /* A full Core mailbox is backpressure, not successful delivery. Keep the
  * source edge until accepted; all UI work remains on the runtime owner task. */
-static int prepare_pointer(const pxa_esp_host_command_t *command) {
-    const pxa_host_pointer_event_t *event = &command->payload.pointer;
+static int prepare_pointer(const pxa_host_pointer_event_t *event) {
     if (g_host.activation.services.ui == NULL ||
         g_host.activation.ui_component == PXA_COMPONENT_INVALID ||
         event->instance_id == 0 ||
@@ -4092,8 +4097,7 @@ static int prepare_pointer(const pxa_esp_host_command_t *command) {
         event->timestamp_us, value, sizeof(value));
     if (status == PXA_STATUS_BUSY || status == PXA_STATUS_RESOURCE_LIMIT) return 0;
     if (status == PXA_STATUS_OK) {
-        pxa_esp_surface_note_input_sample(event->timestamp_us);
-        pxa_esp_surface_note_input_delivered(event->timestamp_us, host_now_us(NULL));
+        pxa_esp_surface_note_pointer_delivered(event->timestamp_us, host_now_us(NULL));
         if (event->phase != PXA_HOST_POINTER_MOVE_PHASE) {
 #if PXA_AUDIO_LATENCY_TRACE
             esp_log_write(ESP_LOG_INFO, "AudioTrace", "AudioTrace: input us=%llu sampled=%llu phase=%u x=%d y=%d\n",
@@ -4109,21 +4113,20 @@ static int prepare_pointer(const pxa_esp_host_command_t *command) {
 }
 
 static int dispatch_pending_pointer(void) {
-    pxa_esp_host_command_t command = {0};
+    pxa_host_pointer_event_t event;
     uint32_t epoch;
     int available;
     uint64_t now = host_now_us(NULL);
     portENTER_CRITICAL(&g_pointer_mailbox_lock);
     available = pxa_host_pointer_mailbox_peek(&g_host.pointer_mailbox, now,
-        PXA_ESP_HOST_POINTER_MOVE_MIN_INTERVAL_US, &command.payload.pointer, &epoch);
+        PXA_ESP_HOST_POINTER_MOVE_MIN_INTERVAL_US, &event, &epoch);
     portEXIT_CRITICAL(&g_pointer_mailbox_lock);
     if (!available) return 0;
-    command.type = PXA_ESP_HOST_CMD_POINTER;
-    const int accepted = prepare_pointer(&command);
+    const int accepted = prepare_pointer(&event);
     if (accepted) {
         portENTER_CRITICAL(&g_pointer_mailbox_lock);
         (void)pxa_host_pointer_mailbox_commit(&g_host.pointer_mailbox,
-            &command.payload.pointer, epoch, now);
+            &event, epoch, now);
         portEXIT_CRITICAL(&g_pointer_mailbox_lock);
     }
     /* Only dispatch Guest code after committing the snapshot: a callback may
@@ -5023,7 +5026,7 @@ static pxa_status_t host_cooperate(void *context, pxa_component_t component,
             ((command.type == PXA_ESP_HOST_CMD_CONTROLLER &&
               !prepare_controller(&command)) ||
              (command.type == PXA_ESP_HOST_CMD_POINTER &&
-              !prepare_pointer(&command)))) break;
+              !prepare_pointer(&command.payload.pointer)))) break;
         if (xQueueReceive(g_host.queue, &command, 0) != pdTRUE) break;
         portENTER_CRITICAL(&g_process_state_lock);
         pxa_host_maintenance_clear(&g_host.maintenance_pending,
@@ -5155,7 +5158,7 @@ static void run(void) {
             ((command.type == PXA_ESP_HOST_CMD_CONTROLLER &&
               !prepare_controller(&command)) ||
              (command.type == PXA_ESP_HOST_CMD_POINTER &&
-              !prepare_pointer(&command)))) {
+              !prepare_pointer(&command.payload.pointer)))) {
             /* A callback-mode app can free event slots here. A native-loop
              * app consumes them through its wait port instead. */
             drain_active_events();
@@ -6053,10 +6056,9 @@ bool pxa_esp_host_captures_volume_keys(void) {
 
 bool pxa_esp_host_post_key(uint16_t key) {
     pxa_esp_host_command_t command;
-    pxa_esp_host_public_state_t public_state;
     if (!g_host.initialized) return false;
-    public_state_snapshot(&public_state);
-    if (!public_state.main_active || public_state.main_instance_id == 0) {
+    const uint64_t instance_id = active_input_instance_id();
+    if (instance_id == 0) {
         return false;
     }
     memset(&command, 0, sizeof(command));
@@ -6066,7 +6068,7 @@ bool pxa_esp_host_post_key(uint16_t key) {
     command.payload.ui_event.value = (int32_t)key;
     command.payload.ui_event.kind = PXA_UI_EVENT_KEY;
     command.payload.ui_event.flags = PXA_UI_EVENT_FLAG_RELIABLE;
-    command.payload.ui_event.instance_id = public_state.main_instance_id;
+    command.payload.ui_event.instance_id = instance_id;
     command.payload.ui_event.timestamp_us = host_now_us(NULL);
     return post_command(&command) != 0;
 }
@@ -6088,16 +6090,15 @@ bool pxa_esp_host_accepts_controller_input(void) {
 bool pxa_esp_host_post_controller_state(uint8_t controller, bool connected,
                                         uint32_t buttons) {
     pxa_esp_host_command_t command;
-    pxa_esp_host_public_state_t public_state;
     if (!g_host.initialized || (!connected && buttons != 0) ||
         (buttons & ~PXA_UI_CONTROLLER_BUTTON_MASK) != 0)
         return false;
-    public_state_snapshot(&public_state);
-    if (!public_state.main_active || public_state.main_instance_id == 0)
+    const uint64_t instance_id = active_input_instance_id();
+    if (instance_id == 0)
         return false;
     memset(&command, 0, sizeof(command));
     command.type = (uint8_t)PXA_ESP_HOST_CMD_CONTROLLER;
-    command.payload.controller.instance_id = public_state.main_instance_id;
+    command.payload.controller.instance_id = instance_id;
     command.payload.controller.timestamp_us = host_now_us(NULL);
     command.payload.controller.controller = controller;
     command.payload.controller.connected = connected ? 1u : 0u;
