@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <pxa/app.hpp>
 #include <pxa/game_upload.hpp>
+#include <pxa/profile_clock.hpp>
 
 #include "scene.hpp"
 
@@ -18,24 +19,29 @@ public:
 
     void on_frame(pxa::Context& context, pxa::game::FrameTick) {
         if (!renderer_ || failed_) return;
+        const auto start = pxa::profile_short_tick();
         auto frame = renderer_->frame(commands_);
         const auto stats = raster_demo::draw_scene(frame, *projector_, frame_number_,
                                                    width_, height_);
+        const auto build_us = pxa::profile_short_us(start, pxa::profile_short_tick());
         const auto result = frame.submit();
         if (!result) {
             if (result.error() != pxa::Error::would_block) on_error(context, result.error());
             return;
         }
+        build_total_us_ += build_us;
+        ++build_samples_;
         if (frame_number_ % 30 == 0) {
             char message[192];
             const auto telemetry = renderer_->telemetry();
             std::snprintf(message, sizeof message,
-                "NATIVE3D %ux%u shot=%d frame=%d source=%u projected=%u cutout=%u blended=%u bytes=%u raster_us=%u",
+                "NATIVE3D %ux%u shot=%d frame=%d source=%u projected=%u cutout=%u blended=%u bytes=%u raster_us=%u build_avg_us=%u",
                 width_, height_, frame_number_ / raster_demo::frames_per_shot, frame_number_,
                 stats.source_faces, stats.projected_faces, stats.cutout_faces, stats.blended_faces,
                 static_cast<unsigned>(frame.bytes_used()),
-                telemetry ? telemetry->last_host_raster_us : 0);
+                telemetry ? telemetry->last_host_raster_us : 0, build_total_us_ / build_samples_);
             (void)context.log().write(pxa::LogLevel::info, message);
+            build_total_us_ = build_samples_ = 0;
         }
         frame_number_ = (frame_number_ + 1) % raster_demo::scene_frames;
     }
@@ -90,6 +96,7 @@ private:
     pxa::game::DrawBuffer<pxa::game::limits::draw_list_bytes> commands_;
     std::uint16_t width_ = 0, height_ = 0;
     int frame_number_ = 0;
+    unsigned build_total_us_ = 0, build_samples_ = 0;
     bool failed_ = false;
 };
 }  // namespace

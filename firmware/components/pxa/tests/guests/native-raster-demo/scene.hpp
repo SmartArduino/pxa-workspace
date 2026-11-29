@@ -101,14 +101,14 @@ inline FrameStats draw_scene(pxa::game::Frame& target, const Projector& projecto
     // Both panels cover the full target. The rasterizer still clears depth
     // before the first command, so a separate RGB clear would be redundant.
     draw_backdrop(target, camera, width, height);
-    auto draw = [&](const std::array<Vec3, 4>& points, Material material,
-                    std::uint8_t light, Uv uv = {}) {
+    auto draw_view = [&](const std::array<Vec3, 4>& points, Material material,
+                         std::uint8_t light, Uv uv = {}) {
         ++stats.source_faces;
         const auto& tex = textures[material];
         std::array<FixedMeshVertex, 4> face;
         for (std::size_t i = 0; i < face.size(); ++i) {
             const auto [u, v] = uv.corners[i];
-            face[i] = {camera.to_view(points[i]),
+            face[i] = {points[i],
                        static_cast<std::int16_t>(u * tex.width / 16),
                        static_cast<std::int16_t>(v * tex.height / 16), light};
         }
@@ -127,6 +127,11 @@ inline FrameStats draw_scene(pxa::game::Frame& target, const Projector& projecto
         }
     };
 
+    auto draw = [&](const std::array<Vec3, 4>& points, Material material,
+                    std::uint8_t light, Uv uv = {}) {
+        draw_view({camera.to_view(points[0]), camera.to_view(points[1]),
+                   camera.to_view(points[2]), camera.to_view(points[3])}, material, light, uv);
+    };
     auto slab_top = [&](float x, float z, float y, float radius, Material material,
                         std::uint8_t light, Uv uv = {}) {
         draw({Vec3{x-radius,y,z-radius}, {x+radius,y,z-radius},
@@ -153,8 +158,8 @@ inline FrameStats draw_scene(pxa::game::Frame& target, const Projector& projecto
         for (int j = 0; j < subdivisions; ++j) {
             const float radius = 1.64f + .32f * tube[j].cosine;
             const float x = radius * ca, z = .32f * tube[j].sine;
-            rotor[i * subdivisions + j] = {rotor_center.x + cosine * x + sine * z,
-                rotor_center.y + radius * sa, rotor_center.z + cosine * z - sine * x};
+            rotor[i * subdivisions + j] = camera.to_view({rotor_center.x + cosine * x + sine * z,
+                rotor_center.y + radius * sa, rotor_center.z + cosine * z - sine * x});
         }
     }
     for (int i = 0; i < rings; ++i) {
@@ -168,10 +173,10 @@ inline FrameStats draw_scene(pxa::game::Frame& target, const Projector& projecto
             const float shading = dot(normal, {-.32f, .72f, -.58f});
             const auto light = static_cast<std::uint8_t>(std::clamp(4 + int(shading * 4), 1, 7));
             const int sector = i % 4;
-            draw({rotor[a+j], rotor[b+j], rotor[b+next], rotor[a+next]},
-                 i / 4 % 2 ? brass : enamel, light,
-                 {sector * 64, j * 256 / subdivisions, (sector+1) * 64,
-                  (j+1) * 256 / subdivisions});
+            draw_view({rotor[a+j], rotor[b+j], rotor[b+next], rotor[a+next]},
+                      i / 4 % 2 ? brass : enamel, light,
+                      {sector * 64, j * 256 / subdivisions, (sector+1) * 64,
+                       (j+1) * 256 / subdivisions});
         }
     }
 
@@ -186,24 +191,29 @@ inline FrameStats draw_scene(pxa::game::Frame& target, const Projector& projecto
         {79, 247}, {9, 177}, {9, 79}, {79, 9},
     }};
     auto pylon = [&](float x, float z, std::span<const Band> bands, Material crown) {
-        auto point = [&](unsigned corner, const Band& band) -> Vec3 {
-            return {x + octagon[corner].x * band.radius, band.y,
-                    z + octagon[corner].z * band.radius};
+        // Adjacent tiers share a ring. Keep just the two view-space rings
+        // needed by the current tier and reuse the upper ring for the crown.
+        std::array<Vec3, octagon.size()> rings[2];
+        auto transform_ring = [&](const Band& band, auto& ring) {
+            for (unsigned i = 0; i < ring.size(); ++i)
+                ring[i] = camera.to_view({x + octagon[i].x * band.radius, band.y,
+                                          z + octagon[i].z * band.radius});
         };
+        transform_ring(bands.front(), rings[0]);
         for (std::size_t tier = 1; tier < bands.size(); ++tier) {
-            const auto& low = bands[tier-1];
-            const auto& high = bands[tier];
+            const auto& low = rings[(tier - 1) % 2];
+            auto& high = rings[tier % 2];
+            transform_ring(bands[tier], high);
             for (unsigned face = 0; face < octagon.size(); ++face) {
                 const unsigned next = (face + 1) % octagon.size();
-                draw({point(face, high), point(next, high),
-                      point(next, low), point(face, low)},
-                     low.finish, side_light[face]);
+                draw_view({high[face], high[next], low[next], low[face]},
+                          bands[tier - 1].finish, side_light[face]);
             }
         }
-        const auto& top = bands.back();
+        const auto& top = rings[(bands.size() - 1) % 2];
         for (const auto& [a, b, c, d] : {std::array{0u,1u,2u,3u}, {0u,3u,4u,7u}, {4u,5u,6u,7u}})
-            draw({point(a, top), point(b, top), point(c, top), point(d, top)},
-                 crown, 6, {crown_uv[a], crown_uv[b], crown_uv[c], crown_uv[d]});
+            draw_view({top[a], top[b], top[c], top[d]}, crown, 6,
+                      {crown_uv[a], crown_uv[b], crown_uv[c], crown_uv[d]});
     };
 
     // Four paired pillars define a gallery without blocking the center aisle.
