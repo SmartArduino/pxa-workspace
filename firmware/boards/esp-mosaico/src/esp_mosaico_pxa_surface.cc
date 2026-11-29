@@ -54,6 +54,7 @@ bool ResolveSurfaceArea(const Surface& info, lv_area_t* area) {
         x = (mosaico_board::kWidth - width) / 2;
         y = (mosaico_board::kHeight - height) / 2;
     }
+    if (x >= mosaico_board::kWidth || y >= mosaico_board::kHeight) return false;
     *area = {std::max<int32_t>(0, x), std::max<int32_t>(0, y),
         std::min<int32_t>(mosaico_board::kWidth, x + width) - 1,
         std::min<int32_t>(mosaico_board::kHeight, y + height) - 1};
@@ -129,35 +130,6 @@ void Presenter(void*) {
         // Releasing the lease frees a buffer for double-buffered applications.
         if (presented && pxa_esp_surface_has_pending_raster_draw()) RasterReady(nullptr);
     }
-}
-
-uint16_t BlendArgb(uint16_t destination, uint32_t argb) {
-    const uint8_t alpha = static_cast<uint8_t>(argb >> 24);
-    if (alpha == 0) return destination;
-    const uint16_t source = static_cast<uint16_t>(
-        ((argb >> 8) & 0xf800u) | ((argb >> 5) & 0x07e0u) |
-        ((argb >> 3) & 0x001fu));
-    if (alpha == 255) return source;
-    const uint32_t inverse = 255u - alpha;
-    const uint32_t red = (source >> 11) +
-        (((destination >> 11) * inverse + 128u) >> 8);
-    const uint32_t green = ((source >> 5) & 0x3fu) +
-        ((((destination >> 5) & 0x3fu) * inverse + 128u) >> 8);
-    const uint32_t blue = (source & 0x1fu) +
-        (((destination & 0x1fu) * inverse + 128u) >> 8);
-    return static_cast<uint16_t>((red << 11) | (green << 5) | blue);
-}
-
-bool OpaqueUiAt(const pxa_esp_surface_frame_t& frame, int32_t surface_x,
-                int32_t surface_y) {
-    for (uint8_t index = 0; index < frame.opaque_ui_region_count; ++index) {
-        const auto& rect = frame.opaque_ui_regions[index];
-        if (surface_x >= rect.x && surface_y >= rect.y &&
-            surface_x < rect.x + rect.width &&
-            surface_y < rect.y + rect.height)
-            return true;
-    }
-    return false;
 }
 
 template <bool Panel>
@@ -402,6 +374,42 @@ static void ExpandRgb565Row(const uint8_t* source, uint16_t* output,
     }
 }
 
+// An expanded ARGB pixel can cover different background colors. Read the
+// source once per run, but blend each partially transparent destination.
+template <int Scale, bool Panel>
+static void BlendArgbRow(const uint8_t* source, uint16_t* output,
+                         int32_t first, int32_t count) {
+    source += (first / Scale) * 4;
+    int32_t offset = first % Scale;
+    while (count > 0) {
+        uint32_t argb;
+        std::memcpy(&argb, source, sizeof(argb));
+        const uint32_t alpha = argb >> 24;
+        const int32_t repeat = std::min(Scale - offset, count);
+        if (alpha != 0) {
+            const uint16_t color = static_cast<uint16_t>(
+                ((argb >> 8) & 0xf800u) | ((argb >> 5) & 0x07e0u) | ((argb >> 3) & 0x001fu));
+            if (alpha == 255) {
+                std::fill_n(output, repeat, PixelOrder565<Panel>(color));
+            } else {
+                const uint32_t inverse = 255u - alpha;
+                for (int32_t i = 0; i < repeat; ++i) {
+                    const uint16_t bg = PixelOrder565<Panel>(output[i]);
+                    const uint32_t red = (color >> 11) + (((bg >> 11) * inverse + 128u) >> 8);
+                    const uint32_t green = ((color >> 5) & 63u) +
+                        ((((bg >> 5) & 63u) * inverse + 128u) >> 8);
+                    const uint32_t blue = (color & 31u) + (((bg & 31u) * inverse + 128u) >> 8);
+                    output[i] = PixelOrder565<Panel>((red << 11) | (green << 5) | blue);
+                }
+            }
+        }
+        offset = 0;
+        source += 4;
+        output += repeat;
+        count -= repeat;
+    }
+}
+
 template <bool Panel>
 uint64_t ComposeFrameImpl(const pxa_esp_surface_frame_t& frame,
                       const lv_area_t* area, uint8_t* pixels,
@@ -433,14 +441,36 @@ uint64_t ComposeFrameImpl(const pxa_esp_surface_frame_t& frame,
         origin_x = (mosaico_board::kWidth - drawn_width) / 2;
         origin_y = (mosaico_board::kHeight - drawn_height) / 2;
     }
-    const bool plain_rgb565 = frame.format == PXA_SURFACE_FORMAT_RGB565 &&
-        frame.opaque_ui_region_count == 0;
+    // Positions beyond either edge have the same empty intersection. Bound
+    // the geometry before adding scaled extents from a guest-supplied origin.
+    origin_x = std::clamp<int32_t>(origin_x, -drawn_width, mosaico_board::kWidth);
+    origin_y = std::clamp<int32_t>(origin_y, -drawn_height, mosaico_board::kHeight);
     const int32_t left = std::max<int32_t>(area->x1, origin_x);
     const int32_t right = std::min<int32_t>(area->x2 + 1, origin_x + drawn_width);
     const int32_t top = std::max<int32_t>(area->y1, origin_y);
     const int32_t bottom = std::min<int32_t>(area->y2 + 1, origin_y + drawn_height);
-    if (plain_rgb565) {
-        const bool packed = scale == 1 && left < right && top < bottom &&
+    const bool rgb565 = frame.format == PXA_SURFACE_FORMAT_RGB565;
+    if (left < right && top < bottom) {
+        // Sort the intersecting masks once. Each scanline then emits the gaps
+        // between their union, even when masks overlap or arrive out of order.
+        lv_area_t masks[PXA_SURFACE_MAX_OPAQUE_UI_REGIONS];
+        unsigned mask_count = 0;
+        for (unsigned i = 0; i < frame.opaque_ui_region_count &&
+                             i < PXA_SURFACE_MAX_OPAQUE_UI_REGIONS; ++i) {
+            const auto& r = frame.opaque_ui_regions[i];
+            const int32_t x = origin_x + r.x * scale, y = origin_y + r.y * scale;
+            const lv_area_t mask = {std::max(left, x), std::max(top, y),
+                std::min(right, x + r.width * scale) - 1,
+                std::min(bottom, y + r.height * scale) - 1};
+            if (mask.x1 > mask.x2 || mask.y1 > mask.y2) continue;
+            unsigned slot = mask_count++;
+            while (slot && masks[slot - 1].x1 > mask.x1) {
+                masks[slot] = masks[slot - 1];
+                --slot;
+            }
+            masks[slot] = mask;
+        }
+        const bool packed = rgb565 && !mask_count && scale == 1 &&
             stride_bytes == size_t(right - left) * sizeof(uint16_t) &&
             frame.stride_bytes == stride_bytes;
         if (packed) {
@@ -454,76 +484,33 @@ uint64_t ComposeFrameImpl(const pxa_esp_surface_frame_t& frame,
             else
                 std::memcpy(destination, source, count * sizeof(uint16_t));
         }
-        for (int32_t pixel_y = top; !packed && pixel_y < bottom && left < right; ++pixel_y) {
-            auto* row = reinterpret_cast<uint16_t*>(
-                pixels + (pixel_y - area->y1) * stride_bytes);
-            if (pixel_y > top && (pixel_y - origin_y) % scale != 0) {
-                // Repeated rows have already been expanded and byte-swapped.
-                std::memcpy(row + left - area->x1,
-                    pixels + (pixel_y - area->y1 - 1) * stride_bytes +
-                        (left - area->x1) * sizeof(uint16_t),
-                    (right - left) * sizeof(uint16_t));
-                continue;
-            }
-            const uint8_t* source = frame.pixels +
-                (pixel_y - origin_y) / scale * frame.stride_bytes;
-            if (scale == 2) {
-                ExpandRgb565Row<2, Panel>(source, row + left - area->x1,
-                                          left - origin_x, right - left);
-                continue;
-            }
-            if (scale == 4) {
-                ExpandRgb565Row<4, Panel>(source, row + left - area->x1,
-                                          left - origin_x, right - left);
-                continue;
-            }
-            int32_t pixel_x = left;
-            if (scale == 1) {
-                if constexpr (Panel)
-                    pxa_render_swap_rgb565(row + left - area->x1,
-                        source + (left - origin_x) * 2, right - left);
-                else
-                    std::memcpy(row + left - area->x1,
-                        source + (left - origin_x) * 2, (right - left) * 2);
-                pixel_x = right;
-            }
-            for (; pixel_x < right;) {
-                const int32_t relative_x = pixel_x - origin_x;
-                uint16_t value;
-                std::memcpy(&value, source + relative_x / scale * sizeof(value),
-                            sizeof(value));
-                value = PixelOrder565<Panel>(value);
-                int32_t repeat = std::min<int32_t>(
-                    scale - relative_x % scale, right - pixel_x);
-                const uint32_t pair = static_cast<uint32_t>(value) * 0x00010001u;
-                while (repeat >= 2) {
-                    std::memcpy(row + pixel_x - area->x1, &pair, 4);
-                    pixel_x += 2;
-                    repeat -= 2;
-                }
-                if (repeat != 0) row[pixel_x++ - area->x1] = value;
-            }
-        }
-    } else {
-        for (int32_t y = top; y < bottom && left < right; ++y) {
-            const int32_t surface_y = (y - origin_y) / scale;
-            const uint8_t* source = frame.pixels + surface_y * frame.stride_bytes;
+        for (int32_t y = top; !packed && y < bottom; ++y) {
+            const int32_t relative_y = y - origin_y;
+            const uint8_t* source = frame.pixels + (relative_y / scale) * frame.stride_bytes;
             auto* row = reinterpret_cast<uint16_t*>(pixels + (y - area->y1) * stride_bytes);
-            for (int32_t x = left; x < right; ++x) {
-                const int32_t surface_x = (x - origin_x) / scale;
-                if (OpaqueUiAt(frame, surface_x, surface_y)) continue;
-                auto& destination = row[x - area->x1];
-                const uint8_t* pixel = source + surface_x * bytes_per_pixel;
-                if (frame.format == PXA_SURFACE_FORMAT_RGB565) {
-                    destination = PixelOrder565<Panel>(static_cast<uint16_t>(
-                        pixel[0] | pixel[1] << 8));
-                } else {
-                    uint32_t argb;
-                    std::memcpy(&argb, pixel, sizeof(argb));
-                    destination = PixelOrder565<Panel>(
-                        BlendArgb(PixelOrder565<Panel>(destination), argb));
-                }
+            const bool repeated = rgb565 && y > top && relative_y % scale != 0;
+            const auto draw = [&](int32_t x, int32_t end) {
+                auto* out = row + (x - area->x1);
+                const int32_t first = x - origin_x, count = end - x;
+                if (repeated) {
+                    std::memcpy(out, reinterpret_cast<uint8_t*>(out) - stride_bytes, count * 2);
+                } else if (rgb565) {
+                    if (scale == 2) ExpandRgb565Row<2, Panel>(source, out, first, count);
+                    else if (scale == 4) ExpandRgb565Row<4, Panel>(source, out, first, count);
+                    else if constexpr (Panel) pxa_render_swap_rgb565(out, source + first * 2, count);
+                    else std::memcpy(out, source + first * 2, count * 2);
+                } else if (scale == 2) BlendArgbRow<2, Panel>(source, out, first, count);
+                else if (scale == 4) BlendArgbRow<4, Panel>(source, out, first, count);
+                else BlendArgbRow<1, Panel>(source, out, first, count);
+            };
+            int32_t cursor = left;
+            for (unsigned i = 0; i < mask_count; ++i) {
+                const auto& mask = masks[i];
+                if (y < mask.y1 || y > mask.y2) continue;
+                if (cursor < mask.x1) draw(cursor, mask.x1);
+                cursor = std::max(cursor, mask.x2 + 1);
             }
+            if (cursor < right) draw(cursor, right);
         }
     }
     // A plane can extend outside the game or cover an opaque UI region.

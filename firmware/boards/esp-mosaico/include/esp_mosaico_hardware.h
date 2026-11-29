@@ -85,7 +85,7 @@ private:
     bool retained_region_valid_ = false;
     lv_area_t retained_region_{};
     bool TransferArea(const lv_area_t& area, const uint8_t* pixels,
-                       uint32_t stride_bytes, bool last, uint64_t input_timestamp,
+                       uint32_t stride_bytes, bool last,
                        const char* source, uint64_t frame_id);
     bool RouteInjectedPointerDown();
     bool InjectPointer(uint8_t id, uint16_t x, uint16_t y, bool pressed);

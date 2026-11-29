@@ -281,6 +281,10 @@ void pxa_esp_surface_note_raster_frame_presented(uint64_t frame_id,
                                                  uint64_t input_timestamp_us,
                                                  uint64_t presented_us,
                                                  uint32_t elapsed_us);
+/* Report one completed content refresh, updating display or game PERF and
+ * its input/raster timing together. Use frame_id zero for native UI. */
+void pxa_esp_surface_note_panel_presented(uint64_t frame_id, uint64_t input_timestamp_us,
+                                          uint32_t raster_ready_tick_us, uint64_t presented_us);
 /* Match completion to the board's retained frame metadata, not to a Surface
  * lease which may already belong to the next frame. The low-word subtraction
  * is wrap-safe for the bounded display pipeline; no additional frame queue. */

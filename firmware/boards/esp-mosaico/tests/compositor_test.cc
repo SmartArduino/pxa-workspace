@@ -1382,6 +1382,62 @@ void TestOverlaysOutsideGame() {
             assert(row[3] == row[2] && row[4] == 0xa55a);
         }
     }
+    lv_area_t visible;
+    for (int32_t extreme : {INT32_MIN, INT32_MAX}) {
+        g_frame.x = g_frame.y = extreme;
+        assert(!ResolveSurfaceArea(g_frame, &visible));
+        uint16_t row[4] = {};
+        ComposeFrame(g_frame, &area, reinterpret_cast<uint8_t*>(row), sizeof(row), PixelOrder::Native);
+        assert(row[0] == 0 && row[1] == 0 && row[2] == 0xf800 && row[3] == 0xf800);
+    }
+    g_has_frame = false;
+}
+
+void TestMaskedComposition() {
+    using namespace mosaico_pxa_surface;
+    const lv_area_t area = {2, 3, 47, 37};
+    constexpr unsigned pitch = 49;
+    const pxa_surface_damage_rect_t masks[] = {
+        {8, 3, 2, 11}, {0, 4, 5, 1}, {7, 2, 4, 3}, {2, 3, 7, 3},
+        {4, 1, 1, 15}, {5, 4, 0, 8}, {65535, 0, 2, 10}, {2, 6, 1, 0}};
+    for (unsigned scale : {1u, 2u, 4u}) {
+        const unsigned side = 480 / scale;
+        for (bool argb : {false, true}) {
+            const unsigned bpp = argb ? 4 : 2, stride = side * bpp + 1;
+            std::vector<uint8_t> src(1 + side * stride);
+            const uint32_t colors[] = {0, 0xffff0000, 0x80800000};
+            for (unsigned y = 0; y < side; ++y) for (unsigned x = 0; x < side; ++x) {
+                uint32_t value = argb ? colors[(x + y) % 3] : 0xf800u + (x + y) % 16;
+                std::memcpy(src.data() + 1 + y * stride + x * bpp, &value, bpp);
+            }
+            PrepareFrame(src.data() + 1, side, side, stride, argb ?
+                PXA_SURFACE_FORMAT_ARGB8888_PREMULTIPLIED : PXA_SURFACE_FORMAT_RGB565);
+            g_frame.x = -3;
+            g_frame.y = 1;
+            std::copy_n(masks, 8, g_frame.opaque_ui_regions);
+            g_frame.opaque_ui_region_count = 8;
+            for (auto order : {PixelOrder::Panel, PixelOrder::Native}) {
+                const auto ordered = [order](uint16_t v) { return order == PixelOrder::Panel ? __builtin_bswap16(v) : v; };
+                std::vector<uint16_t> output(pitch * 35), expected;
+                for (size_t i = 0; i < output.size(); ++i) output[i] = ordered(i % 2 ? 0x001f : 0x07e0);
+                expected = output;
+                for (int y = area.y1; y <= area.y2; ++y) for (int x = area.x1; x <= area.x2; ++x) {
+                    const unsigned sx = (x - g_frame.x) / scale, sy = (y - g_frame.y) / scale;
+                    bool hidden = false;
+                    for (const auto& m : masks)
+                        hidden |= sx >= m.x && sx < unsigned(m.x + m.width) &&
+                                  sy >= m.y && sy < unsigned(m.y + m.height);
+                    const size_t i = (y - area.y1) * pitch + x - area.x1;
+                    if (hidden) continue;
+                    if (!argb) expected[i] = ordered(0xf800 + (sx + sy) % 16);
+                    else if ((sx + sy) % 3 == 1) expected[i] = ordered(0xf800);
+                    else if ((sx + sy) % 3 == 2) expected[i] = ordered(i % 2 ? 0x800f : 0x83e0);
+                }
+                ComposeFrame(g_frame, &area, reinterpret_cast<uint8_t*>(output.data()), pitch * 2, order);
+                assert(output == expected);
+            }
+        }
+    }
     g_has_frame = false;
 }
 
@@ -1510,5 +1566,6 @@ int main() {
     TestClippedOverlayFastPath();
     TestPremultipliedArgb();
     TestOverlaysOutsideGame();
+    TestMaskedComposition();
     std::puts("ESP-Mosaico DMA pipeline, immutable snapshots, refresh batching, scan-follow timing, touch and compositor tests passed");
 }

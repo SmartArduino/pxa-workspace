@@ -2266,10 +2266,8 @@ void pxa_esp_surface_note_pointer_delivered(uint64_t timestamp_us,
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
-void pxa_esp_surface_note_frame_presented(uint64_t timestamp_us,
-                                          uint64_t presented_us) {
+static void note_frame_presented_locked(uint64_t timestamp_us, uint64_t presented_us) {
     const uint32_t elapsed = latency_us(timestamp_us, presented_us);
-    taskENTER_CRITICAL(&g_surface_lock);
     if (g_acquired_surface != NULL &&
         (g_acquired_surface->flags & PXA_ESP_SURFACE_FLAG_GAME_RENDER) != 0 &&
         g_acquired_surface->acquired >= 0) {
@@ -2287,6 +2285,12 @@ void pxa_esp_surface_note_frame_presented(uint64_t timestamp_us,
                        &g_input_metrics.sample_to_visible_total_us,
                        &g_input_metrics.sample_to_visible_max_us,
                        &g_input_metrics.sample_to_visible_count);
+}
+
+void pxa_esp_surface_note_frame_presented(uint64_t timestamp_us,
+                                          uint64_t presented_us) {
+    taskENTER_CRITICAL(&g_surface_lock);
+    note_frame_presented_locked(timestamp_us, presented_us);
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
@@ -2316,32 +2320,30 @@ void pxa_esp_surface_note_display_frame_presented(uint64_t presented_us) {
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
+static void perf_note_game_locked(uint64_t frame_id, uint64_t presented_us) {
+    if (g_perf->surface != g_surface) {
+        g_perf->info.surface_changed = 1;
+    } else if (frame_id != g_perf->last_present_frame_id) {
+        perf_note_present_locked(presented_us);
+        g_perf->last_present_frame_id = frame_id;
+    }
+}
+
 void pxa_esp_surface_note_game_frame_presented(uint64_t frame_id,
-                                                uint64_t presented_us) {
+                                               uint64_t presented_us) {
     if (frame_id == 0 || presented_us == 0) return;
     taskENTER_CRITICAL(&g_surface_lock);
-    if (g_perf != NULL && g_perf->active && !g_perf->info.display_mode) {
-        if (g_perf->surface != g_surface) {
-            g_perf->info.surface_changed = 1;
-        } else if (frame_id != g_perf->last_present_frame_id) {
-            perf_note_present_locked(presented_us);
-            g_perf->last_present_frame_id = frame_id;
-        }
-    }
+    if (g_perf != NULL && g_perf->active && !g_perf->info.display_mode)
+        perf_note_game_locked(frame_id, presented_us);
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
-void pxa_esp_surface_note_raster_frame_presented(uint64_t frame_id,
-                                                 uint64_t input_timestamp_us,
-                                                 uint64_t presented_us,
-                                                 uint32_t elapsed_us) {
-    taskENTER_CRITICAL(&g_surface_lock);
+static void note_raster_presented_locked(uint64_t frame_id, uint64_t input_timestamp_us,
+                                         uint64_t presented_us, uint32_t elapsed_us) {
     if (g_surface == NULL || g_surface->closing ||
         (g_surface->flags & PXA_ESP_SURFACE_FLAG_GAME_RENDER) == 0 ||
-        frame_id <= g_surface->raster_presented_frame_id) {
-        taskEXIT_CRITICAL(&g_surface_lock);
+        frame_id <= g_surface->raster_presented_frame_id)
         return;
-    }
     g_surface->raster_presented_frame_id = frame_id;
     g_surface->raster_telemetry.present_us += elapsed_us;
     if (input_timestamp_us != 0)
@@ -2350,6 +2352,30 @@ void pxa_esp_surface_note_raster_frame_presented(uint64_t frame_id,
                        &g_input_metrics.sample_to_visible_total_us,
                        &g_input_metrics.sample_to_visible_max_us,
                        &g_input_metrics.sample_to_visible_count);
+}
+
+void pxa_esp_surface_note_raster_frame_presented(uint64_t frame_id,
+                                                 uint64_t input_timestamp_us,
+                                                 uint64_t presented_us,
+                                                 uint32_t elapsed_us) {
+    taskENTER_CRITICAL(&g_surface_lock);
+    note_raster_presented_locked(frame_id, input_timestamp_us, presented_us, elapsed_us);
+    taskEXIT_CRITICAL(&g_surface_lock);
+}
+
+void pxa_esp_surface_note_panel_presented(uint64_t frame_id, uint64_t input_timestamp_us,
+                                          uint32_t raster_ready_tick_us, uint64_t presented_us) {
+    if (presented_us == 0) return;
+    taskENTER_CRITICAL(&g_surface_lock);
+    if (g_perf != NULL && g_perf->active) {
+        if (g_perf->info.display_mode) perf_note_present_locked(presented_us);
+        else if (frame_id != 0) perf_note_game_locked(frame_id, presented_us);
+    }
+    if (frame_id != 0 && raster_ready_tick_us != 0)
+        note_raster_presented_locked(frame_id, input_timestamp_us, presented_us,
+                                     (uint32_t)presented_us - raster_ready_tick_us);
+    else
+        note_frame_presented_locked(input_timestamp_us, presented_us);
     taskEXIT_CRITICAL(&g_surface_lock);
 }
 
@@ -3173,6 +3199,13 @@ void pxa_esp_surface_memory_snapshot(pxa_esp_surface_memory_info_t *info) {
 }
 bool pxa_esp_surface_perf_start(void) { return false; }
 bool pxa_esp_surface_perf_start_display(void) { return false; }
+void pxa_esp_surface_note_panel_presented(uint64_t frame_id, uint64_t input_timestamp_us,
+                                          uint32_t raster_ready_tick_us, uint64_t presented_us) {
+    (void)frame_id;
+    (void)input_timestamp_us;
+    (void)raster_ready_tick_us;
+    (void)presented_us;
+}
 void pxa_esp_surface_note_display_frame_presented(uint64_t presented_us) {
     (void)presented_us;
 }

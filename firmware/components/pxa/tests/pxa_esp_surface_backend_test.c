@@ -23,6 +23,7 @@ typedef char raster_ready_tick_fits_existing_padding[
  * by assets_backend and the product runtime tests. */
 size_t pxa_esp_assets_trim(uint8_t cls, size_t bytes) { (void)cls; (void)bytes; return 0; }
 static unsigned lock_depth;
+static unsigned lock_entries;
 static unsigned allocations;
 static unsigned fail_next_malloc;
 static bool fail_readback;
@@ -44,7 +45,7 @@ int64_t esp_timer_get_time(void) {
     return test_now_us;
 }
 
-void test_enter(void) { assert(lock_depth++ == 0); }
+void test_enter(void) { ++lock_entries; assert(lock_depth++ == 0); }
 void test_leave(void) { assert(lock_depth-- == 1); }
 void test_log(const char *tag, const char *format, ...) {
     (void)tag;
@@ -1146,10 +1147,14 @@ int main(void) {
         pxa_esp_surface_note_game_frame_presented(1, 1100);
         pxa_esp_surface_note_display_frame_presented(0);
         pxa_esp_surface_note_display_frame_presented(900);
-        pxa_esp_surface_note_display_frame_presented(1200);
+        unsigned entries = lock_entries;
+        const uint32_t ui_samples = g_input_metrics.sample_to_visible_count;
+        pxa_esp_surface_note_panel_presented(0, 1100, 0, 1200);
+        assert(lock_entries == entries + 1);
+        assert(g_input_metrics.sample_to_visible_count == ui_samples + 1);
         pxa_esp_surface_note_display_frame_presented(1200);
         pxa_esp_surface_note_display_frame_presented(1199);
-        pxa_esp_surface_note_display_frame_presented(2200);
+        pxa_esp_surface_note_panel_presented(9, 0, 0, 2200);
         test_now_us = 3000;
         assert(pxa_esp_surface_perf_stop(&info));
         assert(info.display_mode && info.window_us == 2000 &&
@@ -1400,8 +1405,16 @@ int main(void) {
                telemetry.last_draw_list_bytes == sizeof(draw));
         pxa_esp_surface_release_frame(frame.lease);
         test_now_us += 2000;
-        pxa_esp_surface_note_game_frame_presented(3, test_now_us);
-        pxa_esp_surface_note_game_frame_presented(3, test_now_us + 500);
+        const unsigned entries = lock_entries;
+        const uint32_t raster_samples = g_input_metrics.sample_to_visible_count;
+        pxa_esp_surface_note_panel_presented(3, test_now_us - 200, (uint32_t)test_now_us - 900,
+                                             test_now_us);
+        pxa_esp_surface_note_panel_presented(3, test_now_us - 200, (uint32_t)test_now_us - 900,
+                                             test_now_us + 500);
+        assert(lock_entries == entries + 2);
+        assert(g_input_metrics.sample_to_visible_count == raster_samples + 1);
+        assert(game_backend.query(game_backend.context, surface, &telemetry) == PXA_STATUS_OK &&
+               telemetry.present_us == 19900 && telemetry.visible_frames == 2);
         assert(pxa_esp_surface_perf_stop(&perf_info));
         assert(perf_info.raster_count == 2 &&
                perf_info.present_interval_count == 1 &&

@@ -723,13 +723,14 @@ void EspMosaicoHardware::FinishUiTiles() {
     // the same lease. A HUD-only patch may still complete a display refresh.
     const bool whole_surface = tile_next_row_ >= 0 && tile_next_row_ > tile_surface_area_.y2;
     const uint64_t frame_id = whole_surface ? tile_frame_.frame_id : 0;
+    const uint32_t ready_tick = whole_surface ? tile_frame_.raster_ready_tick_us : 0;
     if (tile_frame_.lease) pxa_esp_surface_release_frame(tile_frame_.lease);
     tile_frame_ = {};
     tile_next_row_ = -1;
     lv_area_t dirty;
     bool queued = false;
     if (pending_region_.Take(&dirty) && !compose_failed_ && tile_owns_scanout_) {
-        FlushRequest request = {dirty, timestamp, {frame_id}, 0, FlushKind::Composited};
+        FlushRequest request = {dirty, timestamp, {frame_id}, ready_tick, FlushKind::Composited};
         queued = xQueueSend(flush_queue_, &request, 0) == pdTRUE;
     }
     retained_region_valid_ = queued && whole_surface;
@@ -805,7 +806,7 @@ bool EspMosaicoHardware::SetDisplayRotation(uint8_t rotation) {
 
 bool EspMosaicoHardware::TransferArea(
     const lv_area_t& dirty, const uint8_t* frame, uint32_t source_stride,
-    bool last, uint64_t timestamp, const char* source_name, uint64_t frame_id) {
+    bool last, const char* source_name, uint64_t frame_id) {
     if (frame == nullptr || !mosaico_board::ValidDisplayArea(dirty) ||
         source_stride < mosaico_board::kWidth * sizeof(uint16_t) ||
         source_stride % 2 != 0 || !WaitForTransfer(pdMS_TO_TICKS(10))) {
@@ -977,12 +978,12 @@ bool EspMosaicoHardware::TransferArea(
             return true;
         },
         [](int32_t, int32_t) {}) : direct == mosaico_board::DirectTransferResult::Completed;
-    const uint32_t transfer_us = static_cast<uint32_t>(
-        esp_timer_get_time() - transfer_started_us);
+    const int64_t transfer_finished_us = esp_timer_get_time();
+    const uint32_t transfer_us = static_cast<uint32_t>(transfer_finished_us - transfer_started_us);
     transfer_duration_us_ = transfer_us;
     transfer_max_us_ = std::max(transfer_max_us_.load(), transfer_us);
     if (completed && scan_deadline_us_ != 0 &&
-        esp_timer_get_time() >= scan_deadline_us_) {
+        transfer_finished_us >= scan_deadline_us_) {
         ++scan_overruns_;
         // If device scheduling exceeds the conservative quiet-window budget,
         // retain dirty snapshot copies but use full-row transfers until reboot.
@@ -1006,13 +1007,11 @@ bool EspMosaicoHardware::TransferArea(
             ++completed_frames_;
             displayed_frame_valid_ = true;
             displayed_frame_id_ = frame_id != 0 ? frame_id : completed_frames_.load();
-            displayed_timestamp_us_ = esp_timer_get_time();
+            displayed_timestamp_us_ = transfer_finished_us;
             displayed_source_ = source_name;
             pxa_board_performance_note_frame();
-            pxa_esp_surface_note_display_frame_presented(displayed_timestamp_us_);
-            if (frame_id == 0)
-                pxa_esp_surface_note_frame_presented(timestamp, displayed_timestamp_us_);
         } else {
+            displayed_frame_valid_ = false;
             redraw_pending_ = true;
         }
         refresh_failed_ = false;
@@ -1394,7 +1393,6 @@ void EspMosaicoHardware::FlushTask(void* context) {
             content && (request.kind == FlushKind::Frame || request.kind == FlushKind::Rotated);
         const bool completed =
             self->TransferArea(dirty, pixels, mosaico_board::kWidth * sizeof(uint16_t), content,
-                               content ? request.timestamp : 0,
                                frame_id && direct ? "surface-direct" : "lvgl-composited", frame_id);
         if (!content) {
             // A failed diagnostic stripe must request a clean recovery frame
@@ -1408,15 +1406,10 @@ void EspMosaicoHardware::FlushTask(void* context) {
         }
         // HUD-only transfers do not complete a new content frame. Neither the
         // on-screen FPS nor PXADB PERF should count their own instrumentation.
-        if (content && completed && frame_id && self->displayed_frame_valid_) {
-            if (direct)
-                ++self->direct_frames_;
-            pxa_esp_surface_note_game_frame_presented(request.frame_id, self->displayed_timestamp_us_);
-            if (request.raster_ready_tick_us) {
-                pxa_esp_surface_note_raster_frame_presented(request.frame_id, request.timestamp,
-                    self->displayed_timestamp_us_,
-                    static_cast<uint32_t>(self->displayed_timestamp_us_) - request.raster_ready_tick_us);
-            } else pxa_esp_surface_note_frame_presented(request.timestamp, self->displayed_timestamp_us_);
+        if (content && completed && self->displayed_frame_valid_) {
+            if (frame_id && direct) ++self->direct_frames_;
+            pxa_esp_surface_note_panel_presented(frame_id, request.timestamp,
+                request.raster_ready_tick_us, self->displayed_timestamp_us_);
         }
         xSemaphoreGive(self->panel_mutex_);
         xSemaphoreGive(self->present_available_);
