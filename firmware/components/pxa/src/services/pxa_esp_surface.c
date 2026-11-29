@@ -1541,7 +1541,7 @@ static pxa_status_t raster_submit_surface(void *context,
         (pxa_esp_surface_t *)(uintptr_t)provider_surface;
     pxa_raster_resources_t resources;
     pxa_raster_bindings_t bindings = {0};
-    pxa_raster_bindings_t dropped_bindings = {0};
+    pxa_raster_bindings_t dropped_bindings;
     pxa_raster_target_t target;
     pxa_raster_draw_list_view_t list;
     pxa_status_t status;
@@ -1686,10 +1686,10 @@ static pxa_status_t raster_submit_surface(void *context,
         surface->raster_draw_capacities[mailbox_index] = replacement_capacity;
         replacement = NULL;
     }
-    if (surface->raster_draw_pending != PXA_ESP_SURFACE_NONE) {
-        dropped_bindings = surface->raster_frame_bindings[surface->raster_draw_pending];
-        memset(&surface->raster_frame_bindings[surface->raster_draw_pending],
-               0, sizeof(bindings));
+    replaced_pending = surface->raster_draw_pending;
+    if (replaced_pending != PXA_ESP_SURFACE_NONE) {
+        dropped_bindings = surface->raster_frame_bindings[replaced_pending];
+        memset(&surface->raster_frame_bindings[replaced_pending], 0, sizeof(dropped_bindings));
         ++surface->dropped_frames;
         ++surface->replaced_frames;
         ++surface->raster_telemetry.dropped_frames;
@@ -1714,7 +1714,8 @@ static pxa_status_t raster_submit_surface(void *context,
     ++surface->submitted_frames;
     ++surface->raster_telemetry.submitted_frames;
     taskEXIT_CRITICAL(&g_surface_lock);
-    pxa_raster_bindings_release(&dropped_bindings);
+    if (replaced_pending != PXA_ESP_SURFACE_NONE)
+        pxa_raster_bindings_release(&dropped_bindings);
     surface_native_release(PXA_SURFACE_NATIVE_MAILBOX, previous);
     /* Do not rasterize on the submitting runtime task: the Guest call would
      * then block for the whole raster (measured 40 ms of a 73 ms frame on
