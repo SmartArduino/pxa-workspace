@@ -109,7 +109,7 @@ void pxa_raster_compute_execute_range(const pxa_raster_compute_t *batch,
         if (!(i & 127u)) sched_yield();
     }
 }
-void pxa_raster_execute_draw_list_rows(const uint8_t *bytes,
+static void execute_surface_raster_rows(const uint8_t *bytes,
     const pxa_raster_draw_list_view_t *list, const pxa_raster_target_t *target,
     const pxa_raster_resources_t *resources, uint16_t begin, uint16_t end,
     pxa_raster_telemetry_t *telemetry) {
@@ -173,7 +173,7 @@ int main(void) {
         if (generation & 2u)
             pxa_raster_compute_execute_range(&batch, 0, 512);
         else
-            pxa_raster_execute_draw_list_rows(&input, &list, &target,
+            execute_surface_raster_rows(&input, &list, &target,
                 &resources, 0, 16, &telemetry);
         if (finish_worker_job(worker)) ++joined;
         else ++stolen;

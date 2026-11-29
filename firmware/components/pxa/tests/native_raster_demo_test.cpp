@@ -127,6 +127,17 @@ int run_demo(const char* captures) {
         render(pxa_raster_execute_draw_list_rows, &bands);
         require(workspace->whole_color == workspace->color && workspace->whole_depth == workspace->depth &&
                 whole.covered_pixels == bands.covered_pixels, "split raster", index);
+        pxa_raster_telemetry_t transient{};
+        workspace->color.fill(UINT16_MAX);
+        workspace->depth.fill(UINT16_MAX);
+        render(pxa_raster_execute_transient_depth_rows, &transient);
+        require(workspace->color == workspace->whole_color &&
+                bands.covered_pixels == transient.covered_pixels &&
+                bands.last_covered_pixels == transient.last_covered_pixels &&
+                bands.sprite_commands == transient.sprite_commands &&
+                bands.textured_quad_commands == transient.textured_quad_commands &&
+                bands.draw_list_bytes == transient.draw_list_bytes,
+                "transient depth bands", index);
 #ifdef PXA_NATIVE_DEMO_REFERENCE
         pxa_raster_telemetry_t reference{};
         render(reference_execute_rows, &reference);

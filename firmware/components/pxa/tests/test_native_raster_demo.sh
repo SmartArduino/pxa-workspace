@@ -20,6 +20,7 @@ if [[ -n ${PXA_NATIVE_DEMO_BASELINE:-} ]]; then
     "${CC:-cc}" "${cflags[@]}" \
         -Dpxa_raster_decode_upload=reference_decode_upload \
         -Dpxa_raster_validate_draw_list=reference_validate_draw_list \
+        -Dpxa_raster_execute_transient_depth_rows=reference_transient_rows \
         -Dpxa_raster_execute_draw_list_rows=reference_execute_rows \
         -Dpxa_raster_execute_draw_list=reference_execute_list \
         -c "$out/reference.c" -o "$out/reference.o"

@@ -350,6 +350,13 @@ void pxa_esp_surface_perf_clear(void) {
     surface_native_release(PXA_SURFACE_NATIVE_PROBE, old);
 }
 
+/* GameRender owns these scratch rows until both workers finish. */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define execute_surface_raster_rows pxa_raster_execute_transient_depth_rows
+#else
+#define execute_surface_raster_rows pxa_raster_execute_draw_list_rows
+#endif
+
 #if CONFIG_PXA_PARALLEL_RASTER
 #include "pxa_raster_handoff.h"
 typedef struct {
@@ -393,7 +400,7 @@ static void execute_worker_job(void) {
     } else {
         memset(&g_raster_worker_job.telemetry, 0,
                sizeof(g_raster_worker_job.telemetry));
-        pxa_raster_execute_draw_list_rows(
+        execute_surface_raster_rows(
             g_raster_worker_job.bytes, g_raster_worker_job.list,
             g_raster_worker_job.target, g_raster_worker_job.resources,
             g_raster_worker_job.row_begin, g_raster_worker_job.row_end,
@@ -2400,7 +2407,7 @@ static void execute_raster_draw_list(
         start_worker_job(worker);
 
         main_started_us = (uint64_t)esp_timer_get_time();
-        pxa_raster_execute_draw_list_rows(bytes, list, target, resources, 0,
+        execute_surface_raster_rows(bytes, list, target, resources, 0,
                                           split, telemetry);
         *main_us = latency_us(main_started_us,
                               (uint64_t)esp_timer_get_time());
@@ -2418,7 +2425,8 @@ static void execute_raster_draw_list(
     }
 #endif
     main_started_us = (uint64_t)esp_timer_get_time();
-    pxa_raster_execute_draw_list(bytes, list, target, resources, telemetry);
+    execute_surface_raster_rows(bytes, list, target, resources, 0,
+                                target->height, telemetry);
     *main_us = latency_us(main_started_us, (uint64_t)esp_timer_get_time());
 }
 
