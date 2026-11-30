@@ -4459,6 +4459,10 @@ static void begin_graceful_stop(pxa_stop_reason_t reason,
     portENTER_CRITICAL(&g_process_state_lock);
     g_host.ui_foreground_requested = 0;
     portEXIT_CRITICAL(&g_process_state_lock);
+    if (after_back && g_host.activation.active_instance_id != 0)
+        notify_runtime_event(PXA_HOST_RUNTIME_CLOSING,
+                             g_host.activation.active_identity,
+                             g_host.activation.active_instance_id, reason);
 }
 
 /* Delivers queued events until the reliable Back request reaches the main

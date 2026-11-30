@@ -40,7 +40,7 @@ typedef struct {pxsys_app_identity_t identity;char app_id[65];}tracked_t;
 typedef struct esp_pxa_instance {
  struct esp_pxa_instance*next;uint8_t publisher_root[32];char app_id[65],identity_key[140];
  uint64_t host_instance_id;uint8_t*launch_event;struct lv_timer*start_stop_timer;
- uint8_t start_cancelled;pxsys_stop_reason_t start_stop_reason;pxsys_instance_ref_t reference;
+ uint8_t start_cancelled,host_closing;pxsys_stop_reason_t start_stop_reason;pxsys_instance_ref_t reference;
 }esp_pxa_instance_t;
 typedef struct {int valid;uint32_t generation;void*system;size_t tracked_count;tracked_t tracked[1];esp_pxa_instance_t*instances,*window_instance;}pxsys_esp_pxa_bridge_t;
 static pxsys_esp_pxa_bridge_t*g_bridge;
@@ -158,6 +158,10 @@ int main(void){
  host_stop_accepts=1;
  assert(backend_request_stop(&bridge,&old,4)==PXSYS_STATUS_PENDING);
  assert(!bridge.window_instance&&surface_hides==1);
+ old.host_closing=1;bridge.window_instance=&old;host_stop_accepts=0;
+ assert(backend_request_stop(&bridge,&old,4)==PXSYS_STATUS_PENDING);
+ assert(!bridge.window_instance&&surface_hides==2&&host_stop_requests==4);
+ old.host_closing=0;
  old.host_instance_id=0;old.launch_event=&intent_byte;
  assert(backend_request_stop(&bridge,&old,4)==PXSYS_STATUS_PENDING);
  old.host_instance_id=8;host_active=0;

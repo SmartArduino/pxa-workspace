@@ -148,6 +148,7 @@ typedef enum {
     PXA_HOST_RUNTIME_STARTED = 1,
     PXA_HOST_RUNTIME_START_FAILED,
     PXA_HOST_RUNTIME_STOPPED,
+    PXA_HOST_RUNTIME_CLOSING, /* Back accepted, runtime teardown still pending. */
 } pxa_host_runtime_event_t;
 
 typedef void (*pxa_host_runtime_event_fn)(void *context,

@@ -44,6 +44,7 @@ typedef struct esp_pxa_instance {
     uint8_t window_configured;
     uint8_t started;
     uint8_t start_cancelled;
+    uint8_t host_closing;
     pxsys_stop_reason_t start_stop_reason;
 } esp_pxa_instance_t;
 
@@ -287,7 +288,7 @@ static esp_pxa_instance_t* find_runtime_event_instance(
     for (instance = bridge->instances; instance != NULL;
          instance = instance->next) {
         if (strcmp(instance->identity_key, identity_key) != 0) continue;
-        if (event == PXA_HOST_RUNTIME_STOPPED) {
+        if (event == PXA_HOST_RUNTIME_STOPPED || event == PXA_HOST_RUNTIME_CLOSING) {
             if (host_instance_id != 0 && instance->started &&
                 instance->host_instance_id == host_instance_id)
                 return instance;
@@ -746,6 +747,11 @@ static void process_runtime_event(void* context) {
                     pxsys_standard_system_role_host(bridge->system),
                     instance->reference, PXSYS_STATUS_INTERNAL);
             }
+        } else if (event->event == PXA_HOST_RUNTIME_CLOSING) {
+            instance->host_closing = 1;
+            (void)pxsys_task_manager_finish_instance(
+                pxsys_standard_system_tasks(bridge->system), instance->reference,
+                event->stop_reason);
         } else if (event->event == PXA_HOST_RUNTIME_STOPPED) {
             report_instance_stopped(bridge, instance->reference, event->stop_reason);
         }
@@ -1453,7 +1459,10 @@ static pxsys_status_t backend_request_stop(void* context, void* backend_instance
         }
         return PXSYS_STATUS_OK;
     }
-    if (!pxa_host_runtime_stop_with_reason(instance->identity_key, instance->host_instance_id,
+    /* Back already entered the Host's graceful-stop path. Retire the UI now
+     * and keep ownership until the matching stop completion arrives. */
+    if (!instance->host_closing &&
+        !pxa_host_runtime_stop_with_reason(instance->identity_key, instance->host_instance_id,
                                           (uint8_t)reason))
         return PXSYS_STATUS_UNAVAILABLE;
     if (instance->launch_event != NULL) {

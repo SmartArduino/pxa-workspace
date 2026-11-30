@@ -18,14 +18,16 @@ FIXTURE=r'''
 #define PXA_ESP_HOST_MAX_APP_ID 130
 #define PXA_HOST_SYSTEM_LIFECYCLE_BACKGROUND 0
 #define PXA_HOST_RUNTIME_START_FAILED 1
+#define PXA_HOST_RUNTIME_CLOSING 2
 struct Host {
-    struct {pxa_component_t active_component;pxa_runtime_t *runtime;char active_identity[130];} activation;
+    struct {pxa_component_t active_component;pxa_runtime_t *runtime;char active_identity[130];uint64_t active_instance_id;} activation;
     unsigned graceful_stop_active,cooperative_exit_pending,lifecycle_delivered,graceful_stop_after_back,shutdown_complete;
+    unsigned ui_foreground_requested;
     pxa_stop_reason_t graceful_stop_reason;
     uint64_t shutdown_deadline_us;
     char deferred_launch_identity[130];
 } g_host;
-unsigned drains,queries,stops,backs,starts,failures,lock_depth;
+unsigned drains,queries,stops,backs,starts,failures,closing,lock_depth;
 uint64_t now;
 bool exit_on_drain,start_ok;
 pxa_status_t snapshot_status;
@@ -36,6 +38,8 @@ pxa_status_t pxa_component_snapshot(const pxa_runtime_t *runtime,pxa_component_t
     assert(runtime && component==7);++queries;*out=snapshot;return snapshot_status;
 }
 uint64_t host_now_us(void*) {return now;}
+void native_move_cancel() {}
+void native_file_cancel() {}
 void drain_active_events() {++drains;if(exit_on_drain)g_host.cooperative_exit_pending=1;}
 void stop_active(pxa_stop_reason_t reason) {
     assert(reason==g_host.graceful_stop_reason);++stops;g_host.activation.active_identity[0]=0;
@@ -50,6 +54,10 @@ bool start_verified(const char *identity) {
     return start_ok;
 }
 void notify_runtime_event(unsigned event,const char *identity,uint64_t instance,unsigned reason) {
+    if(event==PXA_HOST_RUNTIME_CLOSING) {
+        assert(g_host.graceful_stop_active && !g_host.ui_foreground_requested && !lock_depth);
+        assert(!strcmp(identity,"old") && instance==17 && reason==PXA_STOP_NORMAL);++closing;return;
+    }
     assert(event==PXA_HOST_RUNTIME_START_FAILED && !strcmp(identity,"next") && !instance && reason==PXA_STOP_NORMAL);++failures;
 }
 // PRODUCTION
@@ -57,7 +65,7 @@ void reset() {
     g_host={};g_host.activation.active_component=7;g_host.activation.runtime=reinterpret_cast<pxa_runtime_t*>(1);
     strcpy(g_host.activation.active_identity,"old");g_host.graceful_stop_active=1;g_host.lifecycle_delivered=1;
     g_host.shutdown_deadline_us=200;g_host.graceful_stop_reason=PXA_STOP_NORMAL;
-    drains=queries=stops=backs=starts=failures=lock_depth=0;now=100;exit_on_drain=false;start_ok=true;snapshot_status=PXA_STATUS_OK;snapshot={};
+    drains=queries=stops=backs=starts=failures=closing=lock_depth=0;now=100;exit_on_drain=false;start_ok=true;snapshot_status=PXA_STATUS_OK;snapshot={};
 }
 int main() {
     reset();g_host.graceful_stop_active=0;advance_graceful_stop();assert(!drains && !queries && !stops);
@@ -75,6 +83,12 @@ int main() {
     reset();g_host.graceful_stop_reason=PXA_STOP_SHUTDOWN;now=200;advance_graceful_stop();
     assert(stops==1 && g_host.shutdown_complete && !lock_depth);
     reset();exit_on_drain=true;advance_graceful_stop();assert(!queries && !stops && g_host.graceful_stop_active);
+    reset();g_host.graceful_stop_active=0;g_host.ui_foreground_requested=1;g_host.activation.active_instance_id=17;
+    begin_graceful_stop(PXA_STOP_NORMAL,1,1200);
+    begin_graceful_stop(PXA_STOP_NORMAL,1,1200);
+    assert(closing==1 && !stops && g_host.graceful_stop_after_back);
+    reset();g_host.graceful_stop_active=0;g_host.activation.active_instance_id=17;
+    begin_graceful_stop(PXA_STOP_NORMAL,0,1200);assert(!closing);
     puts("Graceful stop: background quiescence, pending work, failed snapshot, timeout, deferred launch, reentry, BACK and shutdown passed");
 }
 '''
@@ -82,7 +96,9 @@ int main() {
 
 def main():
     production=(ROOT/'firmware/components/pxa/src/runtime/pxa_esp_host.c').read_text()
-    source=FIXTURE.replace('// PRODUCTION','\n'.join(function(production,s) for s in (
+    stop_definition=production.rindex('static void begin_graceful_stop(')
+    source=FIXTURE.replace('// PRODUCTION',function(production[stop_definition:],
+        'static void begin_graceful_stop(')+'\n'+'\n'.join(function(production,s) for s in (
         'int graceful_stop_ready(', 'void advance_graceful_stop(')))
     with tempfile.TemporaryDirectory(prefix='pxa-graceful-stop-') as directory:
         unit=Path(directory)/'stop.cpp';binary=Path(directory)/'stop';unit.write_text(source)
