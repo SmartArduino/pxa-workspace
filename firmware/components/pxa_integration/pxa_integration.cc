@@ -1472,6 +1472,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.memory_info = ReadMemoryInfo;
         ui_config.preview_overlay = OverlaySurfacePreview;
         ui_config.capture_application = CaptureApplicationSurface;
+        ui_config.interrupt_launch_animation = pxa_host_interrupt_launch_animation;
         ui_config.application_presentation_changed = [](void*, bool visible) {
             pxa_esp_surface_set_presentation_visible(visible);
         };

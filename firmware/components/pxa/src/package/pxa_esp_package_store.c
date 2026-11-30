@@ -478,27 +478,20 @@ static int read_manifest_file(const char *path, uint8_t *encoded,
                               size_t encoded_capacity,
                               size_t *encoded_size_out) {
     FILE *file;
-    long file_size;
+    struct stat metadata;
     if (path == NULL || encoded == NULL || encoded_size_out == NULL) {
         return 0;
     }
     *encoded_size_out = 0;
     file = fopen(path, "rb");
     if (file == NULL) return 0;
-    if (fseek(file, 0, SEEK_END) != 0) {
+    if (fstat(fileno(file), &metadata) != 0 ||
+        !S_ISREG(metadata.st_mode) || metadata.st_size <= 0 ||
+        (uint64_t)metadata.st_size > encoded_capacity) {
         fclose(file);
         return 0;
     }
-    file_size = ftell(file);
-    if (file_size <= 0 || (uint64_t)file_size > SIZE_MAX ||
-        (size_t)file_size > encoded_capacity) {
-        fclose(file);
-        return 0;
-    }
-    if (fseek(file, 0, SEEK_SET) != 0) {
-        fclose(file);
-        return 0;
-    }
+    const size_t file_size = (size_t)metadata.st_size;
     if (fread(encoded, 1, (size_t)file_size, file) != (size_t)file_size) {
         fclose(file);
         return 0;
@@ -4188,19 +4181,26 @@ static bool load_installed(
         if (path_size >= 0 && (size_t)path_size < sizeof(manifest_path)) {
             if (owned != NULL) {
                 pxa_package_limits_t limits;
-                size_t size = manifest_size_at_root(package_root);
-                /* One bounded read supplies both measurement and parsing.
-                 * Both buffers belong to the caller only after success. */
-                if (size && size <= PXA_ESP_SIGNED_MANIFEST_MAX_BYTES &&
-                    (encoded = esp_alloc(size)) != NULL &&
-                    read_manifest_file(manifest_path, encoded, size, &encoded_capacity) &&
-                    manifest_workspace_for_encoded(encoded, encoded_capacity,
-                                                    &limits, &manifest_workspace_size) &&
-                    (manifest_workspace = esp_alloc(manifest_workspace_size)) != NULL) {
-                    status = pxa_package_manifest_parse(manifest_workspace,
-                        manifest_workspace_size, (pxa_bytes_t){encoded, encoded_capacity},
-                        &limits, manifest);
+                struct stat metadata;
+                FILE *file = fopen(manifest_path, "rb");
+                /* Size and read the same descriptor while the installation
+                 * generation is pinned. Neither seek nor reopen is needed. */
+                if (file != NULL && fstat(fileno(file), &metadata) == 0 &&
+                    S_ISREG(metadata.st_mode) && metadata.st_size > 0 &&
+                    (uint64_t)metadata.st_size <= PXA_ESP_SIGNED_MANIFEST_MAX_BYTES) {
+                    encoded_capacity = (size_t)metadata.st_size;
+                    encoded = esp_alloc(encoded_capacity);
+                    if (encoded != NULL &&
+                        fread(encoded, 1, encoded_capacity, file) == encoded_capacity &&
+                        manifest_workspace_for_encoded(encoded, encoded_capacity,
+                                                        &limits, &manifest_workspace_size) &&
+                        (manifest_workspace = esp_alloc(manifest_workspace_size)) != NULL) {
+                        status = pxa_package_manifest_parse(manifest_workspace,
+                            manifest_workspace_size, (pxa_bytes_t){encoded, encoded_capacity},
+                            &limits, manifest);
+                    }
                 }
+                if (file != NULL) fclose(file);
             } else if (load_manifest_file(manifest_path, manifest_workspace,
                         manifest_workspace_size, encoded, encoded_capacity, manifest)) {
                 status = PXA_STATUS_OK;

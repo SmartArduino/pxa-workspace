@@ -763,8 +763,9 @@ static void *esp_wamr_realloc(void *context, void *memory, size_t size) {
     resized_memory = esp_wamr_aligned_memory(resized_raw);
     resized_header =
         (pxa_esp_wamr_allocation_header_t *)resized_memory - 1;
-    memmove(resized_memory, (uint8_t *)resized_raw + previous_offset,
-            copy_size);
+    if (resized_memory != (uint8_t *)resized_raw + previous_offset)
+        memmove(resized_memory, (uint8_t *)resized_raw + previous_offset,
+                copy_size);
     resized_header->raw_memory = resized_raw;
     resized_header->size = size;
     return resized_memory;

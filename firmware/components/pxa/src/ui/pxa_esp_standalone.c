@@ -35,10 +35,6 @@ typedef struct {
     char message[192];
 } toast_copy_t;
 
-typedef struct {
-    char identity[PXA_ESP_PACKAGE_ID_BYTES];
-} launch_copy_t;
-
 static lv_obj_t *g_permission_dialog;
 static lv_obj_t *g_unresponsive_dialog;
 static lv_obj_t *g_toast;
@@ -46,6 +42,7 @@ static lv_obj_t *g_launch_overlay;
 static pxa_host_icon_t g_launch_icon;
 static char g_launch_identity[PXA_ESP_PACKAGE_ID_BYTES];
 static char g_requested_launch_identity[PXA_ESP_PACKAGE_ID_BYTES];
+static bool g_launch_update_pending;
 static lv_timer_t *g_launch_timeout;
 static lv_timer_t *g_toast_timer;
 static uint32_t g_permission_prompt_id;
@@ -113,21 +110,24 @@ static void launch_timeout(lv_timer_t *timer) {
     close_launch();
 }
 
-static void show_launch(void *context) {
-    launch_copy_t *copy = (launch_copy_t *)context;
+#if CONFIG_PXSYS_REFERENCE_UI_ANIMATIONS
+static void launch_icon_scale(void *object, int32_t scale) {
+    lv_obj_set_style_transform_scale_x(object, scale, 0);
+    lv_obj_set_style_transform_scale_y(object, scale, 0);
+}
+#endif
+
+static void update_launch(void *context) {
+    (void)context;
+    g_launch_update_pending = false;
     pxa_esp_package_icon_source_t source;
-    if (strcmp(g_requested_launch_identity, copy->identity) != 0) {
-        free(copy);
-        return;
-    }
-    if (strcmp(g_launch_identity, copy->identity) == 0) {
-        free(copy);
-        return;
-    }
+    if (strcmp(g_launch_identity, g_requested_launch_identity) == 0) return;
     close_launch();
-    snprintf(g_launch_identity, sizeof(g_launch_identity), "%s", copy->identity);
+    if (g_requested_launch_identity[0] == '\0') return;
+    snprintf(g_launch_identity, sizeof(g_launch_identity), "%s",
+             g_requested_launch_identity);
     memset(&source, 0, sizeof(source));
-    if (pxa_esp_package_store_icon_source(copy->identity,
+    if (pxa_esp_package_store_icon_source(g_launch_identity,
             PXA_ESP_PACKAGE_ICON_INSTALLED, &source))
         g_launch_icon = pxa_esp_package_icon_load(source.root,
                                                   source.relative_path);
@@ -142,36 +142,46 @@ static void show_launch(void *context) {
     lv_obj_set_scrollable(g_launch_overlay, false);
     lv_obj_move_to_index(g_launch_overlay, 0);
 
+    lv_obj_t *icon;
     if (g_launch_icon.image_dsc != NULL) {
         lv_display_t *display = lv_obj_get_display(g_launch_overlay);
         const int32_t short_side = LV_MIN(lv_display_get_horizontal_resolution(display),
                                           lv_display_get_vertical_resolution(display));
         const int32_t icon_size = LV_MIN(short_side, LV_CLAMP(48, short_side / 6, 80));
-        lv_obj_t *image = lv_image_create(g_launch_overlay);
-        lv_obj_set_size(image, icon_size, icon_size);
-        lv_image_set_src(image, g_launch_icon.image_dsc);
-        lv_image_set_inner_align(image, LV_IMAGE_ALIGN_CONTAIN);
-        lv_obj_center(image);
+        icon = lv_image_create(g_launch_overlay);
+        lv_obj_set_size(icon, icon_size, icon_size);
+        lv_image_set_src(icon, g_launch_icon.image_dsc);
+        lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
     } else {
-        lv_obj_t *symbol = lv_label_create(g_launch_overlay);
-        lv_label_set_text(symbol, LV_SYMBOL_LIST);
-        lv_obj_set_style_text_color(symbol,
+        icon = lv_label_create(g_launch_overlay);
+        lv_label_set_text(icon, LV_SYMBOL_LIST);
+        lv_obj_set_style_text_color(icon,
                                     system_color(PXA_UI_THEME_PRIMARY), 0);
-        lv_obj_set_style_text_font(symbol, pxa_esp_ui_shell_icon_font(), 0);
-        lv_obj_center(symbol);
+        lv_obj_set_style_text_font(icon, pxa_esp_ui_shell_icon_font(), 0);
     }
+    lv_obj_center(icon);
+#if CONFIG_PXSYS_REFERENCE_UI_ANIMATIONS
+    lv_obj_set_style_transform_pivot_x(icon, LV_PCT(50), 0);
+    lv_obj_set_style_transform_pivot_y(icon, LV_PCT(50), 0);
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, icon);
+    lv_anim_set_values(&animation, 176, LV_SCALE_NONE);
+    lv_anim_set_exec_cb(&animation, launch_icon_scale);
+    lv_anim_set_duration(&animation, 140);
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
+    lv_anim_start(&animation);
+#endif
     g_launch_timeout = lv_timer_create(launch_timeout, 30000, NULL);
     if (g_launch_timeout != NULL)
         lv_timer_set_repeat_count(g_launch_timeout, 1);
     pxa_esp_system_overlay_set_fullscreen_opaque(true);
-    free(copy);
 }
 
-static void dismiss_launch(void *context) {
-    launch_copy_t *copy = (launch_copy_t *)context;
-    if (strcmp(g_launch_identity, copy->identity) == 0 ||
-        g_requested_launch_identity[0] == '\0') close_launch();
-    free(copy);
+static void schedule_launch_update(void) {
+    if (g_launch_update_pending) return;
+    g_launch_update_pending = lv_async_call(update_launch, NULL) == LV_RESULT_OK;
+    if (!g_launch_update_pending) pxa_host_interrupt_launch_animation();
 }
 
 static lv_obj_t *create_dialog(const char *title, const char *body,
@@ -423,34 +433,27 @@ void pxa_esp_ui_shell_post_toast(const char *message, uint32_t duration_ms) {
 }
 
 void pxa_esp_ui_shell_post_app_launch(const char *identity) {
-    launch_copy_t *copy;
-    lv_result_t result;
     if (identity == NULL || identity[0] == '\0') return;
-    copy = (launch_copy_t *)calloc(1, sizeof(*copy));
-    if (copy == NULL) return;
-    snprintf(copy->identity, sizeof(copy->identity), "%s", identity);
     lv_lock();
-    result = lv_async_call(show_launch, copy);
-    if (result == LV_RESULT_OK)
-        snprintf(g_requested_launch_identity,
-                 sizeof(g_requested_launch_identity), "%s", copy->identity);
+    snprintf(g_requested_launch_identity, sizeof(g_requested_launch_identity), "%s", identity);
+    schedule_launch_update();
     lv_unlock();
-    if (result != LV_RESULT_OK) free(copy);
 }
 
 void pxa_esp_ui_shell_dismiss_app_launch(const char *identity) {
-    launch_copy_t *copy;
-    lv_result_t result;
     if (identity == NULL || identity[0] == '\0') return;
-    copy = (launch_copy_t *)calloc(1, sizeof(*copy));
-    if (copy == NULL) return;
-    snprintf(copy->identity, sizeof(copy->identity), "%s", identity);
     lv_lock();
-    if (strcmp(g_requested_launch_identity, copy->identity) == 0)
+    if (strcmp(g_requested_launch_identity, identity) == 0) {
         g_requested_launch_identity[0] = '\0';
-    result = lv_async_call(dismiss_launch, copy);
+        schedule_launch_update();
+    }
     lv_unlock();
-    if (result != LV_RESULT_OK) free(copy);
+}
+
+void pxa_host_interrupt_launch_animation(void) {
+    if (g_requested_launch_identity[0] == '\0' && g_launch_overlay == NULL) return;
+    g_requested_launch_identity[0] = '\0';
+    close_launch();
 }
 void pxa_esp_ui_shell_refresh_apps(void) {}
 

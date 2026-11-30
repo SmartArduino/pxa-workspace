@@ -257,6 +257,9 @@ void pxa_host_set_launch_request_callback(
 void pxa_host_set_window_changed_callback(
     pxa_host_window_changed_fn callback, void *context);
 bool pxa_host_request_launch(const char *identity_key);
+/* LVGL owner only. Clears the launch animation so system navigation can
+ * continue without waiting for the Guest to finish starting. */
+void pxa_host_interrupt_launch_animation(void);
 /* Resolves an installed app ID and requests that its active runtime stops. */
 bool pxa_host_request_stop(const char *identity_key);
 bool pxa_host_runtime_launch(const char *identity_key);

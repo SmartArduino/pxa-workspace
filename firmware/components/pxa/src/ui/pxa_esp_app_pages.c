@@ -260,6 +260,10 @@ void pxa_esp_ui_shell_dismiss_app_launch(const char *identity) {
     app_pages_dismiss_app_launch();
 }
 
+void pxa_host_interrupt_launch_animation(void) {
+    app_pages_dismiss_app_launch();
+}
+
 void pxa_esp_ui_shell_refresh_apps(void) {
     app_pages_request_apps_refresh();
 }
