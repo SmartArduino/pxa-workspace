@@ -160,7 +160,18 @@ static pxa_status_t map_cached_locator(void *context,const char *locator,uint8_t
     }
     return status;
 }
-pxa_status_t pxa_esp_installations_open(uint64_t epoch,pxa_esp_installations_t **output) {
+static pxa_status_t ensure_installer_workspace(pxa_esp_installations_t *owner) {
+    if (owner->config.installer_workspace) return PXA_STATUS_OK;
+    const size_t bytes=pxa_posix_app_store_workspace_size(&owner->config);
+    if (!bytes) return PXA_STATUS_INVALID_ARGUMENT;
+    owner->config.installer_workspace=external_allocate(bytes);
+    if (!owner->config.installer_workspace) return PXA_STATUS_RESOURCE_LIMIT;
+    owner->config.installer_workspace_bytes=bytes;
+    return PXA_STATUS_OK;
+}
+
+static pxa_status_t open_installations(uint64_t epoch,bool prepare_installer,
+                                       pxa_esp_installations_t **output) {
     if(!output || !epoch)return PXA_STATUS_INVALID_ARGUMENT;
     *output=NULL;pxa_status_t status=pxa_esp_volumes_retain(epoch);
     if(status!=PXA_STATUS_OK)return status;
@@ -180,18 +191,21 @@ pxa_status_t pxa_esp_installations_open(uint64_t epoch,pxa_esp_installations_t *
         owner->config.installer.space_context=owner;owner->config.installer.check_space=check_space;
         owner->config.record_tag=authenticated_tag;
         owner->config.prepare_context=owner;owner->config.prepare_home=prepare_home;
-        owner->config.installer_workspace_bytes=pxa_posix_app_store_workspace_size(&owner->config);
-        if(!owner->config.installer_workspace_bytes)status=PXA_STATUS_INVALID_ARGUMENT;
-        else {
-            owner->config.installer_workspace=external_allocate(owner->config.installer_workspace_bytes);
-            if(!owner->config.installer_workspace)status=PXA_STATUS_RESOURCE_LIMIT;
-        }
+        if(prepare_installer)status=ensure_installer_workspace(owner);
     }
     if(status!=PXA_STATUS_OK) {
         heap_caps_free(owner->config.installer_workspace);heap_caps_free(owner);
         pxa_esp_volumes_release(epoch);return status;
     }
     *output=owner;return PXA_STATUS_OK;
+}
+
+pxa_status_t pxa_esp_installations_open(uint64_t epoch,pxa_esp_installations_t **output) {
+    return open_installations(epoch,true,output);
+}
+
+pxa_status_t pxa_esp_installations_open_for_launch(uint64_t epoch,pxa_esp_installations_t **output) {
+    return open_installations(epoch,false,output);
 }
 pxa_status_t pxa_esp_installations_close(pxa_esp_installations_t **output) {
     if(!output)return PXA_STATUS_INVALID_ARGUMENT;
@@ -568,8 +582,11 @@ static pxa_status_t load_installation(pxa_esp_installations_t *owner,const char 
         config.map_locator=map_cached_locator;
         status=pxa_posix_app_store_load_prepared(&config,locator,result,home);
     }
-    if(!prepared || status!=PXA_STATUS_OK)
-        status=pxa_posix_app_store_load(&owner->config,locator,result,home);
+    if(!prepared || status!=PXA_STATUS_OK) {
+        status=ensure_installer_workspace(owner);
+        if(status==PXA_STATUS_OK)
+            status=pxa_posix_app_store_load(&owner->config,locator,result,home);
+    }
     if(status==PXA_STATUS_BUSY || status==PXA_STATUS_DENIED) {
         /* Only an interrupted/invalid installation enters recovery. Keep its
          * full code/resource verification separate from ordinary launches. */
@@ -590,18 +607,36 @@ pxa_status_t pxa_esp_installations_load_prepared(pxa_esp_installations_t *owner,
     return load_installation(owner,locator,NULL,NULL,true,result,home);
 }
 
+static pxa_status_t storage_for_loaded_home(pxa_esp_installations_t *owner,
+    const pxa_posix_app_home_t *home,pxa_esp_app_storage_t **storage) {
+    pxa_status_t status=pxa_esp_app_storage_create(home,owner->volume.mount_epoch,
+        pxa_esp_installations_private_capacity(),NULL,storage);
+    if(status==PXA_STATUS_OK && (home->record.flags&PXA_INSTALL_RECORD_HAS_MEDIA)) {
+        if(!owner->media_owner)status=PXA_STATUS_UNAVAILABLE;
+        else status=pxa_esp_app_storage_bind_media(*storage,owner->media_owner->volume.mount_epoch);
+    }
+    return status;
+}
+
+pxa_status_t pxa_esp_installations_load_activation(pxa_esp_installations_t *owner,const char *locator,
+    pxa_posix_installer_result_t *result,pxa_posix_app_home_t *home,pxa_esp_app_storage_t **storage) {
+    if (!storage) return PXA_STATUS_INVALID_ARGUMENT;
+    *storage=NULL;
+    pxa_status_t status=pxa_esp_installations_load_prepared(owner,locator,result,home);
+    if (status!=PXA_STATUS_OK || !(home->record.flags&PXA_INSTALL_RECORD_ENABLED) ||
+        (home->record.flags&PXA_INSTALL_RECORD_ARCHIVED)) return status;
+    /* The package transaction lock still excludes transfer/update operations.
+     * Reuse the checked visibility and authenticated home from this load. */
+    return storage_for_loaded_home(owner,home,storage);
+}
+
 pxa_status_t pxa_esp_installations_storage(pxa_esp_installations_t *owner,
     const pxa_posix_app_home_t *home,pxa_esp_app_storage_t **storage) {
     if(!home || !(home->record.flags&PXA_INSTALL_RECORD_ENABLED) || (home->record.flags&PXA_INSTALL_RECORD_ARCHIVED))
         return PXA_STATUS_DENIED;
     pxa_status_t status=available(owner);if(status!=PXA_STATUS_OK)return status;
     status=visible(owner,home->locator);if(status!=PXA_STATUS_OK)return status;
-    status=pxa_esp_app_storage_create(home,owner->volume.mount_epoch,pxa_esp_installations_private_capacity(),NULL,storage);
-    if(status==PXA_STATUS_OK && (home->record.flags&PXA_INSTALL_RECORD_HAS_MEDIA)) {
-        if(!owner->media_owner)status=PXA_STATUS_UNAVAILABLE;
-        else status=pxa_esp_app_storage_bind_media(*storage,owner->media_owner->volume.mount_epoch);
-    }
-    return status;
+    return storage_for_loaded_home(owner,home,storage);
 }
 pxa_status_t pxa_esp_installations_lookup(pxa_esp_installations_t *owner,const char *locator,pxa_posix_app_home_t *home) {
     if(home)memset(home,0,sizeof(*home));

@@ -165,6 +165,13 @@ int main(int argc,char **argv) {
     assert(signature_checks==0);
     assert(!pxa_esp_installations_load_prepared(owner,locator,&result,&home));
     assert(signature_checks==0 && home.record.generation==1);
+    pxa_esp_installations_t *launch_owner=NULL;
+    pxa_esp_app_storage_t *launch_storage=NULL;
+    assert(!pxa_esp_installations_open_for_launch(selected_epoch,&launch_owner));
+    assert(!launch_owner->config.installer_workspace);
+    assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
+    assert(launch_storage && !launch_owner->config.installer_workspace && !signature_checks);
+    assert(!pxa_esp_app_storage_close(&launch_storage));
     /* A complete launch must authenticate the mapping again and quarantine
      * even malformed transfer receipts before reading the install record. */
     char duplicate[768],receipt[768];
@@ -174,7 +181,8 @@ int main(int argc,char **argv) {
     assert(!rmdir(duplicate));
     path(receipt,sizeof(receipt),home.home,PXA_ESP_TRANSFER_SLOT_0 ".pending");
     file=open(receipt,O_WRONLY|O_CREAT|O_EXCL,0600);assert(file>=0 && !close(file));
-    assert(pxa_esp_installations_load_prepared(owner,locator,&result,&home)==PXA_STATUS_BUSY);
+    assert(pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage)==PXA_STATUS_BUSY);
+    assert(!launch_storage && !launch_owner->config.installer_workspace);
     assert(!unlink(receipt));
     assert(!pxa_esp_installations_load_prepared(owner,locator,&result,&home));
     assert(signature_checks==0 && home.record.generation==1);
@@ -183,8 +191,10 @@ int main(int argc,char **argv) {
     char pending_install[768];path(pending_install,sizeof(pending_install),home.home,"install.pending.pxi");
     file=open(pending_install,O_WRONLY|O_CREAT|O_EXCL,0600);assert(file>=0);
     assert(write(file,"PXI",3)==3 && !close(file));
-    assert(!pxa_esp_installations_load_prepared(owner,locator,&result,&home));
-    assert(signature_checks>0 && prepare_calls==1);
+    assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
+    assert(launch_storage && launch_owner->config.installer_workspace && signature_checks>0 && prepare_calls==1);
+    assert(!pxa_esp_app_storage_close(&launch_storage));
+    assert(!pxa_esp_installations_close(&launch_owner));
     assert(access(pending_install,F_OK)<0 && errno==ENOENT);
     signature_checks=0;
     assert(!pxa_esp_installations_load(owner,locator,NULL,NULL,&result,&home));

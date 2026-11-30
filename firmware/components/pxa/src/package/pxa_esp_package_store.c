@@ -2673,8 +2673,9 @@ pxa_status_t pxa_esp_package_store_open_storage(const char *identity,pxa_esp_app
      * Catalog readers never wait for recovery or a private-image mount. */
     release_lock(g_store->metadata_lock);
     status=retry_volume_cleanup();if(status!=PXA_STATUS_OK)goto done;
-    status=pxa_esp_installations_open(epoch,&owner);if(status!=PXA_STATUS_OK)goto done;
-    status=pxa_esp_installations_load_prepared(owner,locator,verification,&home);if(status!=PXA_STATUS_OK)goto done;
+    status=pxa_esp_installations_open_for_launch(epoch,&owner);if(status!=PXA_STATUS_OK)goto done;
+    status=pxa_esp_installations_load_activation(owner,locator,verification,&home,storage);
+    if(status!=PXA_STATUS_OK)goto done;
     if(memcmp(home.record.install_id,install_id,16) || home.record.generation<generation ||
         memcmp(home.record.manifest_sha256,manifest_hash,32)) {
         status=PXA_STATUS_BAD_STATE;goto done;
@@ -2708,8 +2709,7 @@ pxa_status_t pxa_esp_package_store_open_storage(const char *identity,pxa_esp_app
         int n=snprintf(media_relative,media_capacity,"%s",absolute+strlen(mount)+1);
         if(n<0 || (size_t)n>=media_capacity) {status=PXA_STATUS_LIMIT_EXCEEDED;goto done;}
     }
-    status=pxa_esp_installations_storage(owner,&home,storage);
-    if(status==PXA_STATUS_OK)*media_epoch=selected_media_epoch;
+    *media_epoch=selected_media_epoch;
 done:
     status=close_volume_operation(&owner,status);
     release_lock(g_store->transaction_lock);return status;

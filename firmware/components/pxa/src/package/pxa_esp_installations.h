@@ -65,6 +65,13 @@ pxa_status_t pxa_esp_installations_load(pxa_esp_installations_t *,const char *lo
 /* Reuse a parsed manifest when it matches the committed record. */
 pxa_status_t pxa_esp_installations_load_prepared(pxa_esp_installations_t *,const char *locator,
     pxa_posix_installer_result_t *,pxa_posix_app_home_t *);
+/* Open an owner for load_activation, with installer scratch deferred until
+ * the full loader or recovery is needed. */
+pxa_status_t pxa_esp_installations_open_for_launch(uint64_t epoch,pxa_esp_installations_t **);
+/* Under the package transaction lock, load and pin one authenticated home.
+ * A disabled or archived record is returned without an activation session. */
+pxa_status_t pxa_esp_installations_load_activation(pxa_esp_installations_t *,const char *locator,
+    pxa_posix_installer_result_t *,pxa_posix_app_home_t *,pxa_esp_app_storage_t **);
 pxa_status_t pxa_esp_installations_lookup(pxa_esp_installations_t *,const char *locator,pxa_posix_app_home_t *);
 /* Maintenance provider borrows this operation's private session. Only use a
  * home returned by lookup/load on this owner. Close the owner after use. */

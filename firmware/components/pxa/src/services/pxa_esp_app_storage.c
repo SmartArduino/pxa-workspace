@@ -311,13 +311,17 @@ pxa_status_t pxa_esp_app_storage_root(pxa_esp_app_storage_t *storage,const char 
     if(!storage || !output)return PXA_STATUS_INVALID_ARGUMENT;
     *output=NULL;status=ready(storage);if(status!=PXA_STATUS_OK)return status;
     if(storage->ready) {*output=storage->root;return PXA_STATUS_OK;}
-    if(storage->data_generation) {
-        char *separator=strrchr(storage->root,'/');
-        *separator=0;int created=mkdir(storage->root,0700),error=errno;*separator='/';
-        if(created!=0 && error!=EEXIST) {errno=error;return io_error();}
+    const int flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW;
+    directory=pxa_esp_open(storage->root,flags);
+    if(directory<0 && errno==ENOENT) {
+        if(storage->data_generation) {
+            char *separator=strrchr(storage->root,'/');
+            *separator=0;int created=mkdir(storage->root,0700),error=errno;*separator='/';
+            if(created!=0 && error!=EEXIST) {errno=error;return io_error();}
+        }
+        if(mkdir(storage->root,0700)!=0 && errno!=EEXIST)return io_error();
+        directory=pxa_esp_open(storage->root,flags);
     }
-    if(mkdir(storage->root,0700)!=0 && errno!=EEXIST)return io_error();
-    directory=pxa_esp_open(storage->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(directory<0)return io_error();
     if(storage->native_private) {
         pxa_esp_close(directory);storage->ready=1;*output=storage->root;return PXA_STATUS_OK;
