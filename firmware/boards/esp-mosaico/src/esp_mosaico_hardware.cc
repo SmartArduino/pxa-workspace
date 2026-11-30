@@ -804,6 +804,17 @@ bool EspMosaicoHardware::SetDisplayRotation(uint8_t rotation) {
     return true;
 }
 
+void EspMosaicoHardware::RecordCompletedFrame(const char* source_name,
+                                               uint64_t frame_id,
+                                               uint64_t timestamp_us) {
+    ++completed_frames_;
+    displayed_frame_valid_ = true;
+    displayed_frame_id_ = frame_id != 0 ? frame_id : completed_frames_.load();
+    displayed_timestamp_us_ = timestamp_us;
+    displayed_source_ = source_name;
+    pxa_board_performance_note_frame();
+}
+
 bool EspMosaicoHardware::TransferArea(
     const lv_area_t& dirty, const uint8_t* frame, uint32_t source_stride,
     bool last, const char* source_name, uint64_t frame_id) {
@@ -1004,12 +1015,7 @@ bool EspMosaicoHardware::TransferArea(
     }
     if (last) {
         if (completed && !refresh_failed_ && displayed_frame_initialized_) {
-            ++completed_frames_;
-            displayed_frame_valid_ = true;
-            displayed_frame_id_ = frame_id != 0 ? frame_id : completed_frames_.load();
-            displayed_timestamp_us_ = transfer_finished_us;
-            displayed_source_ = source_name;
-            pxa_board_performance_note_frame();
+            RecordCompletedFrame(source_name, frame_id, transfer_finished_us);
         } else {
             displayed_frame_valid_ = false;
             redraw_pending_ = true;
@@ -1268,11 +1274,16 @@ bool EspMosaicoHardware::QueuePresent(const lv_area_t& area, uint64_t timestamp,
             const int64_t started = esp_timer_get_time();
             const mosaico_board::PanelTiming timing{te_period_us_.load(), te_blank_us_.load(),
                                                     compact_te_enabled_.load()};
+            const bool overlay_visible =
+                pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY);
             const auto damage = mosaico_board::FindFrameDamage(scanout_pixels_, present_pixels_,
-                &request.area, pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY)
-                    ? &overlay : nullptr, &timing);
+                &request.area, overlay_visible ? &overlay : nullptr, &timing);
             damage_scan_us_ = esp_timer_get_time() - started;
-            if (damage == mosaico_board::FrameDamage::Unchanged) ++identical_frames_;
+            if (damage == mosaico_board::FrameDamage::Unchanged) {
+                ++identical_frames_;
+                if (!overlay_visible && display_rotation_ == 0)
+                    request.kind = FlushKind::Identical;
+            }
             if (damage != mosaico_board::FrameDamage::Unavailable &&
                 (request.area.x1 || request.area.y1 ||
                  request.area.x2 != mosaico_board::kWidth - 1 ||
@@ -1389,11 +1400,30 @@ void EspMosaicoHardware::FlushTask(void* context) {
         const uint64_t frame_id = content && !ui ? request.frame_id : 0;
         const auto* pixels =
             rotated ? reinterpret_cast<const uint8_t*>(self->rotation_pixels_) : self->scanout_pixels_;
-        const bool direct =
-            content && (request.kind == FlushKind::Frame || request.kind == FlushKind::Rotated);
-        const bool completed =
-            self->TransferArea(dirty, pixels, mosaico_board::kWidth * sizeof(uint16_t), content,
-                               frame_id && direct ? "surface-direct" : "lvgl-composited", frame_id);
+        const bool identical = content && request.kind == FlushKind::Identical;
+        const bool direct = content &&
+            (identical || request.kind == FlushKind::Frame || request.kind == FlushKind::Rotated);
+        const char* source = frame_id && direct ? "surface-direct" : "lvgl-composited";
+        const bool needs_full_refresh = identical &&
+            (!self->displayed_frame_valid_ || !self->displayed_frame_initialized_ ||
+             self->redraw_pending_ || self->refresh_failed_);
+        bool completed;
+        if (identical && !enabled && !overlay_enabled && self->panel_on_.load() &&
+            !needs_full_refresh && !self->transfer_pending_) {
+            // These pixels are already visible. Advance the logical frame
+            // without waiting for TE or transmitting pixels again.
+            self->last_transfer_pixels_ = 0;
+            self->te_wait_us_ = 0;
+            self->transfer_duration_us_ = 0;
+            self->RecordCompletedFrame(source, frame_id, esp_timer_get_time());
+            completed = true;
+        } else {
+            // A redraw requested after the comparison needs a full refresh.
+            if (needs_full_refresh)
+                dirty = {0, 0, mosaico_board::kWidth - 1, mosaico_board::kHeight - 1};
+            completed = self->TransferArea(dirty, pixels, mosaico_board::kWidth * sizeof(uint16_t),
+                                            content, source, frame_id);
+        }
         if (!content) {
             // A failed diagnostic stripe must request a clean recovery frame
             // without carrying its failure into the next content refresh.

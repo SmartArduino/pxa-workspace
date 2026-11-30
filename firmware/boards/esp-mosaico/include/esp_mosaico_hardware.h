@@ -158,7 +158,7 @@ private:
     int64_t scan_deadline_us_ = 0; // Serialized by panel_mutex_.
     SemaphoreHandle_t present_available_ = nullptr;
     SemaphoreHandle_t panel_mutex_ = nullptr;
-    enum class FlushKind : uint8_t { Frame, UiSnapshot, Composited, Rotated };
+    enum class FlushKind : uint8_t { Frame, Identical, UiSnapshot, Composited, Rotated };
     struct FlushRequest {
         lv_area_t area;
         uint64_t timestamp;
@@ -176,6 +176,8 @@ private:
     bool PrepareDirectFrame(FlushRequest* request);
     bool SubmitPrepared(const FlushRequest& request);
     void RestoreLogicalScanout();
+    void RecordCompletedFrame(const char* source_name, uint64_t frame_id,
+                              uint64_t timestamp_us);
     bool rotated_snapshot_ = false;
     bool rotation_full_ = false;
     bool rotation_limited_ = false;
