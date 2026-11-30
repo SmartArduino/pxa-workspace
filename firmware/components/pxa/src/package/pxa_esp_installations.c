@@ -68,19 +68,60 @@ static pxa_status_t available(pxa_esp_installations_t *owner) {
     if(status!=PXA_STATUS_OK)return status;
     return volume.state==PXA_VOLUME_READY && !volume.ambiguous?PXA_STATUS_OK:PXA_STATUS_UNAVAILABLE;
 }
-/* Even a damaged receipt quarantines its home. Only the native resumer may
- * authenticate it and decide whether to publish or discard the target. */
+static const char *const receipt_names[] = {
+    PXA_ESP_TRANSFER_SLOT_0, PXA_ESP_TRANSFER_SLOT_1,
+    PXA_ESP_TRANSFER_SLOT_0 ".pending", PXA_ESP_TRANSFER_SLOT_1 ".pending"
+};
+
+static pxa_status_t probe_receipt_names(int directory) {
+    for (size_t i = 0; i < sizeof(receipt_names) / sizeof(receipt_names[0]); ++i) {
+        struct stat metadata;
+        if (fstatat(directory, receipt_names[i], &metadata, AT_SYMLINK_NOFOLLOW) == 0)
+            return PXA_STATUS_BUSY;
+        if (errno != ENOENT) return PXA_STATUS_DENIED;
+    }
+    return PXA_STATUS_OK;
+}
+
+/* Even a damaged or pending receipt quarantines its home. Scan the usual
+ * small directory once. For aliases, long directories and enumeration
+ * errors, defer to lookups that use the filesystem's own name rules. */
+static pxa_status_t check_transfer_receipts_at(int directory) {
+#ifdef ESP_PLATFORM
+    DIR *stream = pxa_esp_opendirat(directory, ".");
+#else
+    int read_directory = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *stream = read_directory < 0 ? NULL : fdopendir(read_directory);
+    if (!stream && read_directory >= 0) close(read_directory);
+#endif
+    if (!stream) return probe_receipt_names(directory);
+    pxa_status_t status = PXA_STATUS_NOT_FOUND;
+    for (unsigned entries = 0; entries < 16; ++entries) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) {
+            if (!errno) status = PXA_STATUS_OK;
+            break;
+        }
+        const char *name = entry->d_name;
+        if (name[0] != '.' || !strcmp(name, ".") || !strcmp(name, "..")) continue;
+        for (size_t i = 0; i < sizeof(receipt_names) / sizeof(receipt_names[0]); ++i) {
+            if (strcmp(name, receipt_names[i]) == 0) {
+                status = PXA_STATUS_BUSY;
+                break;
+            }
+        }
+        /* An unfamiliar hidden name could be an alias on this volume. */
+        break;
+    }
+    if (closedir(stream) != 0 && status == PXA_STATUS_OK) return PXA_STATUS_IO_ERROR;
+    return status == PXA_STATUS_NOT_FOUND ? probe_receipt_names(directory) : status;
+}
+
 static pxa_status_t check_transfer_receipts(const char *path) {
     int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(directory<0)return errno==ENOENT?PXA_STATUS_OK:PXA_STATUS_DENIED;
-    const char *names[]={PXA_ESP_TRANSFER_SLOT_0,PXA_ESP_TRANSFER_SLOT_1,
-        PXA_ESP_TRANSFER_SLOT_0 ".pending",PXA_ESP_TRANSFER_SLOT_1 ".pending"};
-    pxa_status_t status=PXA_STATUS_OK;
-    for(unsigned i=0;i<4;++i) {
-        struct stat metadata;
-        if(fstatat(directory,names[i],&metadata,AT_SYMLINK_NOFOLLOW)==0) {status=PXA_STATUS_BUSY;break;}
-        if(errno!=ENOENT) {status=PXA_STATUS_DENIED;break;}
-    }
+    pxa_status_t status = check_transfer_receipts_at(directory);
     if(close(directory)!=0 && status==PXA_STATUS_OK)status=PXA_STATUS_IO_ERROR;
     return status;
 }
@@ -92,17 +133,11 @@ static pxa_status_t visible(pxa_esp_installations_t *owner,const char *locator) 
         "apps",locator,path,sizeof(path));
     return status == PXA_STATUS_OK ? check_transfer_receipts(path) : status;
 }
-typedef struct {
-    pxa_esp_installations_t *owner;
-    pxa_posix_app_home_visitor_fn visit;
-    void *context;
-} visible_visit_t;
-static int visit_visible(void *context,const pxa_posix_app_home_t *home) {
-    visible_visit_t *scan=context;
+static int filter_visible_home(void *context,int directory) {
+    pxa_esp_installations_t *owner=context;
     /* The enumerator has already authenticated the locator and resolved the
      * physical publisher directory for this installed record. */
-    return available(scan->owner)==PXA_STATUS_OK && check_transfer_receipts(home->home)==PXA_STATUS_OK
-        ?scan->visit(scan->context,home):1;
+    return available(owner)==PXA_STATUS_OK && check_transfer_receipts_at(directory)==PXA_STATUS_OK;
 }
 static pxa_status_t check_space(void *context,const char *home,
     const pxa_package_manifest_t *manifest,size_t manifest_bytes,uint8_t staged) {
@@ -231,14 +266,14 @@ pxa_status_t pxa_esp_installations_close(pxa_esp_installations_t **output) {
 pxa_status_t pxa_esp_installations_visit(pxa_esp_installations_t *owner,
     pxa_posix_app_home_visitor_fn visitor,void *context,size_t *invalid) {
     if(!visitor)return PXA_STATUS_INVALID_ARGUMENT;
-    visible_visit_t scan={owner,visitor,context};
     pxa_status_t status=available(owner);
     /* Cache one verified publisher pair only for this read-only enumeration.
      * Mutations, activation and the next scan always authenticate afresh. */
     publisher_mapping_t mapping={.owner=owner};
     pxa_posix_app_store_config_t config=owner?owner->config:(pxa_posix_app_store_config_t){0};
     config.locator_context=&mapping;config.map_locator=map_cached_locator;
-    return status==PXA_STATUS_OK?pxa_posix_app_store_visit(&config,visit_visible,&scan,invalid):status;
+    return status==PXA_STATUS_OK?pxa_posix_app_store_visit_filtered(&config,visitor,context,
+        filter_visible_home,owner,invalid):status;
 }
 pxa_status_t pxa_esp_installations_inspect(pxa_esp_installations_t *owner,const char *source,
     pxa_posix_installer_result_t *result) {

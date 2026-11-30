@@ -184,9 +184,33 @@ int main(int argc,char **argv) {
     assert(!rmdir(duplicate));
     path(receipt,sizeof(receipt),home.home,PXA_ESP_TRANSFER_SLOT_0 ".pending");
     file=open(receipt,O_WRONLY|O_CREAT|O_EXCL,0600);assert(file>=0 && !close(file));
+    discovered=0;
+    assert(!pxa_esp_installations_visit(launch_owner,count_home,&discovered,&invalid));
+    assert(!discovered && !invalid);
     assert(pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage)==PXA_STATUS_BUSY);
     assert(!launch_storage && !launch_owner->config.installer_workspace);
     assert(!unlink(receipt));
+    /* Large home directories still use the bounded exact-name probes. A
+     * dangling receipt link is a receipt even though its target is absent. */
+    char scan_padding[768];
+    for (unsigned i=0;i<20;++i) {
+        assert(snprintf(scan_padding,sizeof(scan_padding),"%s/unrelated-%u",home.home,i)<(int)sizeof(scan_padding));
+        file=open(scan_padding,O_WRONLY|O_CREAT|O_EXCL,0600);assert(file>=0 && !close(file));
+    }
+    path(receipt,sizeof(receipt),home.home,PXA_ESP_TRANSFER_SLOT_1);
+    assert(!symlink("missing-target",receipt));
+    discovered=0;
+    assert(!pxa_esp_installations_visit(launch_owner,count_home,&discovered,&invalid));
+    assert(!discovered && !invalid);
+    assert(pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage)==PXA_STATUS_BUSY);
+    assert(!unlink(receipt));
+    discovered=0;
+    assert(!pxa_esp_installations_visit(launch_owner,count_home,&discovered,&invalid));
+    assert(discovered==1 && !invalid);
+    for (unsigned i=0;i<20;++i) {
+        assert(snprintf(scan_padding,sizeof(scan_padding),"%s/unrelated-%u",home.home,i)<(int)sizeof(scan_padding));
+        assert(!unlink(scan_padding));
+    }
     assert(!pxa_esp_installations_load_prepared(owner,locator,&result,&home));
     assert(signature_checks==0 && home.record.generation==1);
     /* A torn install transaction still takes the explicit verified recovery
