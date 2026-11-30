@@ -1,4 +1,11 @@
-idf_component_register(SRCS "pxa_integration.cc"
+idf_build_get_property(pxa_integration_board PXA_BOARD_ID)
+if(pxa_integration_board STREQUAL "esp-mosaico")
+    set(system_ui_bitmap_sources "system_ui_font.cc")
+    set(system_ui_bitmap_assets "system_ui_glyphs.bin")
+endif()
+
+idf_component_register(SRCS "pxa_integration.cc" ${system_ui_bitmap_sources}
+    EMBED_FILES ${system_ui_bitmap_assets}
     INCLUDE_DIRS "include"
     REQUIRES esp_app_format esp_timer joltwallet__littlefs lvgl nvs_flash pxa
              pxa_board_api pxa_system_esp pxa_system_reference_ui
@@ -6,7 +13,10 @@ idf_component_register(SRCS "pxa_integration.cc"
              espressif__esp_lvgl_port pxadb 78__esp-wifi-connect
     PRIV_REQUIRES pxa_lvgl_input esp_hw_support esp_partition)
 
-idf_build_get_property(pxa_integration_board PXA_BOARD_ID)
+if(system_ui_bitmap_sources)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_EMBED_SYSTEM_UI_BITMAP=1)
+endif()
+
 if(pxa_integration_board STREQUAL "pai-touch")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_START_RUNTIME_BEFORE_PXADB=1)
 endif()

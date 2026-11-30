@@ -42,6 +42,9 @@
 #include "wifi_manager.h"
 #include "ssid_manager.h"
 #include "sdkconfig.h"
+#if PXA_EMBED_SYSTEM_UI_BITMAP
+#include "system_ui_font.h"
+#endif
 
 namespace {
 constexpr char kTag[] = "pxa_integration";
@@ -1399,6 +1402,10 @@ bool CreateSystem(const pxa_board_port_t* board,
         if (profile->font_path != nullptr && *profile->font_path)
             (void)pxa_esp_font_source_acquire(profile->font_path,&g_typography_source);
         const char* font_path=pxa_esp_font_source_path(g_typography_source);
+#if PXA_EMBED_SYSTEM_UI_BITMAP
+        static lv_font_t system_ui_bitmaps[PXSYS_TYPOGRAPHY_ROLE_COUNT];
+        const bool use_ui_bitmaps = IsFactorySystemUiFont(profile->font_path);
+#endif
         for (size_t i = 0; i < PXSYS_TYPOGRAPHY_ROLE_COUNT; ++i) {
             const uint16_t size = system_config.initial_theme.typography_px[i];
             const lv_font_t* fallback = kTypographySymbolFallbacks[i];
@@ -1411,6 +1418,11 @@ bool CreateSystem(const pxa_board_port_t* board,
 #endif
             ui_config.fonts[i] = LoadFont(font_path, size,
                                           &g_typography_fonts[i], fallback);
+#if PXA_EMBED_SYSTEM_UI_BITMAP
+            if (use_ui_bitmaps && g_typography_fonts[i] != nullptr)
+                ui_config.fonts[i] = SystemUiBitmapFont(
+                    size, g_typography_fonts[i], system_ui_bitmaps[i]);
+#endif
         }
         ui_config.text_font = ui_config.fonts[PXSYS_TYPOGRAPHY_BODY];
         ui_config.title_font = ui_config.fonts[PXSYS_TYPOGRAPHY_HEADLINE];

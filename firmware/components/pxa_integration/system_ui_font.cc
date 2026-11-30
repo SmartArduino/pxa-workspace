@@ -1,0 +1,53 @@
+#include "system_ui_font.h"
+#include "sdkconfig.h"
+
+#include <cstdio>
+#include <cstring>
+#include <sys/stat.h>
+
+extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_bin_start");
+
+namespace {
+struct BitmapFace {
+    unsigned size;
+    const lv_font_fmt_txt_dsc_t* data;
+};
+
+#include "system_ui_font_data.inc"
+} // namespace
+
+bool IsFactorySystemUiFont(const char* path) {
+    constexpr char kFactoryPath[] =
+        CONFIG_PXA_MOUNT_POINT "/system/fonts/noto_sans_cjk_common.ttf";
+    if (path == nullptr || std::strcmp(path, kFactoryPath) != 0) return false;
+
+    FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return false;
+    struct stat info = {};
+    uint8_t checksum[sizeof(kFactoryChecksum)];
+    const bool matches = fstat(fileno(file), &info) == 0 &&
+        info.st_size == kFactoryFontBytes &&
+        std::fseek(file, kFactoryChecksumOffset, SEEK_SET) == 0 &&
+        std::fread(checksum, 1, sizeof(checksum), file) == sizeof(checksum) &&
+        std::memcmp(checksum, kFactoryChecksum, sizeof(checksum)) == 0;
+    std::fclose(file);
+    return matches;
+}
+
+const lv_font_t* SystemUiBitmapFont(unsigned size, const lv_font_t* scalable,
+                                   lv_font_t& bitmap) {
+    if (scalable == nullptr) return nullptr;
+    for (const auto& face : kFaces) {
+        if (face.size != size) continue;
+        // Preserve the scalable face's line metrics and the existing fallbacks.
+        bitmap = *scalable;
+        bitmap.get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt;
+        bitmap.get_glyph_bitmap = lv_font_get_bitmap_fmt_txt;
+        bitmap.release_glyph = nullptr;
+        bitmap.static_bitmap = 1;
+        bitmap.dsc = face.data;
+        bitmap.fallback = scalable;
+        return &bitmap;
+    }
+    return scalable;
+}
