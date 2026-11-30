@@ -11,6 +11,19 @@ menu "PXA Development Apps"
             Enable the PXA Draft 0.1 Core and signed Package platform.
 
     if PXA_ENABLED
+        config PXA_NATIVE_EMULATOR_PROBE
+            bool "Enable the first-party native emulator probe"
+            depends on IDF_TARGET_ESP32P4 && SPIRAM_XIP_FROM_PSRAM
+            default n
+            help
+                Compare the PXA AOT, firmware and on-demand PSRAM emulator paths
+                with the signed probe package and its fixed test cartridge.
+
+        config PXA_NATIVE_EMULATOR_PUBLISHER
+            string "Native emulator probe publisher fingerprint (SHA-256)"
+            depends on PXA_NATIVE_EMULATOR_PROBE
+            default ""
+
         config PXA_ENABLE_PERMISSIONS
             bool "Enable application permission policy and prompts"
             default y

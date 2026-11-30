@@ -1,0 +1,7 @@
+{
+  "upstream": "https://github.com/deltabeard/Peanut-GB",
+  "revision": "d0bcca771c83a2638c93a9ae61f3d51f226dc905",
+  "scope": "Unmodified peanut_gb.h only, LCD enabled, external audio disabled. Includes the SameBoy MIT attribution in the original header.",
+  "license": "MIT",
+  "sha256": "cf7777068492474d084f7dca0b00724d4dcdeab7f9a6c91a5d3a82e60d1cf728"
+}

@@ -1,0 +1,20 @@
+{
+  "format": "pxa-package-source-0.2",
+  "id": "pxa-native-emulator-probe",
+  "version": "0.1.0",
+  "release_sequence": 1,
+  "name": "Native Emulator Probe",
+  "description": "Compare AOT, static firmware and dynamically loaded execution using a fixed Game Boy test cartridge.",
+  "min_sdk": [2, 1],
+  "build": {
+    "system": "cmake",
+    "linear_memory": {"maximum_bytes": 262144, "pinned": false}
+  },
+  "components": [{
+    "id": "main",
+    "kind": "ui",
+    "cmake_target": "pxa_main",
+    "services": ["clock", "log", "surface", "window"],
+    "wasi": {"version": "preview1", "libc": "wasi-libc", "features": ["monotonic-clock", "wall-clock"]}
+  }]
+}

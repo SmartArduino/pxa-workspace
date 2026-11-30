@@ -11,6 +11,14 @@
 #if defined(ESP_PLATFORM)
 #include "sdkconfig.h"
 
+#ifdef CONFIG_PXA_NATIVE_EMULATOR_PROBE
+#include "pxa_esp_native_emulator.h"
+#include "pxa_native_emulator.h"
+#define PXA_NATIVE_EMULATOR_SERVICE_COUNT 1
+#else
+#define PXA_NATIVE_EMULATOR_SERVICE_COUNT 0
+#endif
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -91,7 +99,8 @@
 #define PXA_ESP_HOST_TAG "PxaHost"
 #define PXA_ESP_HOST_MAX_APP_ID PXA_HOST_COMMAND_MAX_IDENTITY_BYTES
 #define PXA_ESP_HOST_MAX_PATH 160
-#define PXA_ESP_HOST_MAX_SERVICES (23 + PXA_VOICE_TRIGGER_SERVICE_COUNT + PXA_PERIPHERALS_SERVICE_COUNT)
+#define PXA_ESP_HOST_MAX_SERVICES (23 + PXA_VOICE_TRIGGER_SERVICE_COUNT + \
+    PXA_PERIPHERALS_SERVICE_COUNT + PXA_NATIVE_EMULATOR_SERVICE_COUNT)
 #if PXA_ENABLE_PERIPHERALS
 #define PXA_PERIPHERALS_SERVICE_COUNT 1
 #else
@@ -3119,6 +3128,15 @@ static pxa_status_t start_guest_timers(void) {
     return PXA_STATUS_UNAVAILABLE;
 }
 
+#ifdef CONFIG_PXA_NATIVE_EMULATOR_PROBE
+static pxa_status_t native_emulator_control(void *context, pxa_runtime_t *runtime,
+    pxa_component_t component, const pxa_message_view_t *message) {
+    (void)context;
+    return pxa_esp_native_emulator_open(runtime, component, message,
+        g_host.activation.active_identity, g_host.activation.active_package_root);
+}
+#endif
+
 static pxa_status_t reset_runtime(uint16_t max_components) {
     pxa_runtime_limits_t limits;
     pxa_service_ops_t operations;
@@ -3168,6 +3186,17 @@ static pxa_status_t reset_runtime(uint16_t max_components) {
     operations.control = host_store_install_control;
     status = pxa_service_register(g_host.activation.runtime, &operations);
     if (status != PXA_STATUS_OK) goto failed;
+
+#ifdef CONFIG_PXA_NATIVE_EMULATOR_PROBE
+    operations = (pxa_service_ops_t){
+        .struct_size = sizeof(operations),
+        .service_id = PXA_NATIVE_EMULATOR_SERVICE,
+        .major = PXA_NATIVE_EMULATOR_ABI,
+        .control = native_emulator_control,
+    };
+    status = pxa_service_register(g_host.activation.runtime, &operations);
+    if (status != PXA_STATUS_OK) goto failed;
+#endif
 
     if (g_host.engine != NULL) {
         pxa_wamr_engine_set_runtime(g_host.engine, g_host.activation.runtime);
