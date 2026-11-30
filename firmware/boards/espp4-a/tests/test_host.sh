@@ -51,6 +51,11 @@ mkdir -p "$test_build"
     -I"$test_dir/sdio_stubs" -I"$test_dir/../include" \
     "$test_dir/sd_test.cc" "$test_dir/../src/espp4_a_sd.cc" -o "$test_build/sd_test"
 "$test_build/sd_test"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -g \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I"$project_dir/firmware/cmake" -I"$project_dir/firmware/components/pxa/tests/esp_stubs" \
+    "$test_dir/fatfs_linkmap_test.c" -o "$test_build/fatfs_linkmap_test"
+"$test_build/fatfs_linkmap_test"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I"$test_dir/../include" "$test_dir/camera_buffers_test.cc" \
