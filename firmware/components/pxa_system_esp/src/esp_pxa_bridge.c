@@ -1872,6 +1872,7 @@ restore_callbacks:
         bridge->locale_subscribed = 1;
     pxa_host_set_runtime_event_callback(runtime_event, bridge);
     pxa_host_set_catalog_changed_callback(catalog_changed, bridge);
+    catalog_changed(bridge);
     pxa_host_set_launch_request_callback(launch_requested, bridge);
     pxa_host_set_system_request_callback(system_request, bridge);
     pxa_host_set_window_changed_callback(window_changed, bridge);

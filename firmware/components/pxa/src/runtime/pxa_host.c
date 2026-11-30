@@ -150,6 +150,7 @@ bool pxa_host_scan_packages(void) {
     bool success;
     if (!g_host_ready) return false;
     success = pxa_esp_host_refresh_inbox();
+    if (success) notify_catalog_changed();
     pxa_esp_host_sync_builtins();
     return success;
 }
@@ -291,7 +292,6 @@ void pxa_host_set_catalog_changed_callback(
     g_catalog_changed_callback = callback;
     g_catalog_changed_context = context;
     portEXIT_CRITICAL(&g_callback_lock);
-    if (g_host_ready && callback != NULL) callback(context);
 }
 
 void pxa_host_set_launch_request_callback(

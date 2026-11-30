@@ -1828,14 +1828,15 @@ bool pxa_esp_package_store_initialize(void) {
     return true;
 }
 
-static void scan_builtins(size_t *available, size_t *rejected) {
+static bool scan_builtins(size_t *available, size_t *rejected) {
     DIR *directory;
     struct dirent *entry;
     uint32_t generation;
     size_t index;
+    bool changed = false;
     if (available != NULL) *available = 0;
     if (rejected != NULL) *rejected = 0;
-    if (!take_lock(g_store->metadata_lock)) return;
+    if (!take_lock(g_store->metadata_lock)) return false;
     generation = ++g_store->builtin_scan_generation;
     if (generation == 0) {
         generation = ++g_store->builtin_scan_generation;
@@ -1847,7 +1848,7 @@ static void scan_builtins(size_t *available, size_t *rejected) {
             ESP_LOGW(PXA_ESP_PACKAGE_TAG,
                      "Open built-in Package directory failed: errno=%d", errno);
         }
-        return;
+        return false;
     }
     while ((entry = readdir(directory)) != NULL) {
         pxa_esp_package_entry_t candidate;
@@ -1919,13 +1920,14 @@ static void scan_builtins(size_t *available, size_t *rejected) {
                          "%s", existing->inbox_root);
             }
             *existing = candidate;
+            changed = true;
         }
         release_lock(g_store->metadata_lock);
         if (available != NULL) ++*available;
     }
     closedir(directory);
 
-    if (!take_lock(g_store->metadata_lock)) return;
+    if (!take_lock(g_store->metadata_lock)) return changed;
     for (index = g_store->entry_count; index != 0; --index) {
         pxa_esp_package_entry_t *existing = &g_store->entries[index - 1u];
         if (!existing->built_in ||
@@ -1936,8 +1938,10 @@ static void scan_builtins(size_t *available, size_t *rejected) {
         existing->installed = 0;
         existing->root[0] = '\0';
         if (!existing->staged) remove_entry_at(index - 1u);
+        changed = true;
     }
     release_lock(g_store->metadata_lock);
+    return changed;
 }
 
 static void sync_builtins_locked(void) {
@@ -1947,9 +1951,9 @@ static void sync_builtins_locked(void) {
     if (!take_lock(g_store->transaction_lock)) return;
     /* Each catalog item measures its manifest before allocating a private
      * workspace, so scanning does not reserve the protocol maximum. */
-    scan_builtins(&available, &rejected);
+    const bool changed = scan_builtins(&available, &rejected);
     release_lock(g_store->transaction_lock);
-    {
+    if (changed) {
         pxa_esp_package_store_sync_fn callback = NULL;
         void *user_data = NULL;
         if (take_lock(g_store->metadata_lock)) {

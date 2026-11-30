@@ -109,7 +109,8 @@ typedef void (*pxa_esp_package_store_sync_fn)(void *user_data);
  * identity is (publisher root, App ID); native mount paths are not identities. */
 
 bool pxa_esp_package_store_initialize(void);
-/* Called after a built-in synchronization has released repository locks. */
+/* Called when a built-in scan changes entries, after releasing the metadata
+ * and transaction locks. */
 void pxa_esp_package_store_set_sync_callback(
     pxa_esp_package_store_sync_fn callback, void *user_data);
 void pxa_esp_package_store_sync_builtins(void);

@@ -251,6 +251,7 @@ bool pxa_host_resolve_package_metadata(
 bool pxa_host_load_package_icon_path(
     const uint8_t publisher_root[PXA_HOST_PUBLISHER_ROOT_BYTES],
     const char *app_id, const char *icon_path, pxa_host_icon_t *icon);
+/* Subscribe to later catalog changes. Read the current snapshot separately. */
 void pxa_host_set_catalog_changed_callback(
     pxa_host_catalog_changed_fn callback, void *context);
 void pxa_host_set_launch_request_callback(
