@@ -67,8 +67,10 @@ pxa_status_t pxa_esp_font_source_release(pxa_esp_font_source_t **source) {
 #include FT_FREETYPE_H
 #include FT_SYSTEM_H
 #include <errno.h>
-#define FONT_CACHE_PAGE_BYTES 2048u
-#define FONT_CACHE_PAGES 4u
+/* Keep the same 8 KiB per stream while retaining more disjoint glyph ranges.
+ * Large table reads bypass the cache, preserving its hot glyph pages. */
+#define FONT_CACHE_PAGE_BYTES 512u
+#define FONT_CACHE_PAGES 16u
 typedef struct {
     uint64_t epoch;
     uint32_t size,position;
@@ -169,7 +171,7 @@ FT_Error __wrap_FT_Stream_Open(FT_Stream stream,const char *name) {
     font_stream_t *file=font_allocate(sizeof(*file));
     if(!file) {(void)close(fd);(void)pxa_esp_volumes_release(epoch);return FT_Err_Out_Of_Memory;}
     *file=(font_stream_t){.epoch=epoch,.size=(uint32_t)metadata.st_size,.fd=fd};
-    /* Cmap, metrics, glyph offsets and outlines can live on four distinct pages. */
+    /* Metrics and outlines for neighbouring UI labels often live far apart. */
     file->cache=font_allocate(FONT_CACHE_PAGES*FONT_CACHE_PAGE_BYTES);
     stream->descriptor.pointer=file;stream->pathname.pointer=(char *)name;
     stream->size=file->size;stream->pos=0;stream->base=NULL;

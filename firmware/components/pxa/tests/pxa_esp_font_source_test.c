@@ -92,7 +92,18 @@ int main(int argc,char **argv) {
     read_calls=0;
     for(unsigned i=0;i<4;++i)
         assert(face->stream->read(face->stream,8211+i*4096,table,16)==16);
-    assert(!read_calls && !close(reference));
+    assert(!read_calls);
+    /* Interleaved glyph-sized reads should survive a pass through more
+     * ranges than the previous four-page cache could retain. */
+    read_calls=0;
+    for(unsigned i=0;i<36;++i) {
+        uint8_t actual[32],expected[32];
+        const unsigned long at=65569+(i%12)*4096;
+        assert(face->stream->read(face->stream,at,actual,sizeof(actual))==sizeof(actual));
+        assert(pread(reference,expected,sizeof(expected),(off_t)at)==sizeof(expected));
+        assert(!memcmp(actual,expected,sizeof(actual)));
+    }
+    assert(read_calls<=12 && !close(reference));
     FT_UInt uncached=FT_Get_Char_Index(face,0x6c34);assert(uncached);
     assert(!FT_Load_Char(face,0x4e2d,FT_LOAD_RENDER) && face->glyph->bitmap.rows);
     assert(!pxa_esp_storage_drain_volume(epoch));
