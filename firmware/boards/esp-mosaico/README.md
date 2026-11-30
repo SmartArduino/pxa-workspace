@@ -429,6 +429,12 @@ lease until the final tile. An opaque video rectangle can overwrite a complete
 tile directly. Only complete video rectangles contribute a video frame ID
 when the panel transfer finishes.
 
+While the launcher is visible, the compact configuration can acquire a
+450 KiB retained RGB565 draw buffer in PSRAM. This lets LVGL draw a page swipe
+in one pass. The board returns to the 32-row buffer on leaving the launcher
+and waits for any in-flight snapshot copy before freeing the retained buffer.
+If the allocation fails, the launcher continues using the 32-row buffer.
+
 With the retained draw buffer, the board keeps the
 460,800-byte (450 KiB) PSRAM saving versus the original two full-height buffers.
 LVGL renders dirty rectangles directly into that retained UI frame. Flush

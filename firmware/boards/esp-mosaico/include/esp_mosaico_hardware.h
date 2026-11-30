@@ -75,6 +75,8 @@ private:
     bool WaitForTransfer(TickType_t timeout);
     void WaitForFlush();
     void WaitForUiSnapshot();
+    void UpdateUiDrawBuffer();
+    bool UiUsesTiles() const;
     void CopyUiTile(const lv_area_t& area, const uint8_t* pixels, uint32_t stride);
     void FinishUiTiles();
     bool QueuePresent(const lv_area_t& area, uint64_t timestamp,
@@ -135,6 +137,11 @@ private:
     button_handle_t button_ = nullptr;
     button_handle_t boot_button_ = nullptr;
     lv_display_t* display_ = nullptr;
+    lv_draw_buf_t* compact_ui_buffers_[2] = {};
+    lv_draw_buf_t launcher_draw_buffer_ = {};
+    uint8_t* launcher_pixels_ = nullptr;
+    bool launcher_buffer_attempted_ = false;
+    bool compact_ui_auto_stride_ = false;
     std::atomic<uint8_t> display_rotation_{0};
     uint16_t* rotation_pixels_ = nullptr;
     ppa_client_handle_t rotation_ppa_ = nullptr;

@@ -401,6 +401,11 @@ bool EspMosaicoHardware::InitializeDisplay() {
     lv_display_set_color_format(display_, LV_COLOR_FORMAT_RGB565);
     lv_display_set_render_mode(display_, mosaico_board::kDrawBufferRows < mosaico_board::kHeight
         ? LV_DISPLAY_RENDER_MODE_PARTIAL : LV_DISPLAY_RENDER_MODE_DIRECT);
+    if constexpr (mosaico_board::kDrawBufferRows < mosaico_board::kHeight) {
+        compact_ui_buffers_[0] = display_->buf_1;
+        compact_ui_buffers_[1] = display_->buf_2;
+        compact_ui_auto_stride_ = display_->stride_is_auto;
+    }
     lv_display_set_flush_cb(display_, FlushDisplay);
     // The worker converts the final dirty snapshot outside the UI lock.
     // LVGL must retain the source until that conversion calls flush_ready.
@@ -411,6 +416,7 @@ bool EspMosaicoHardware::InitializeDisplay() {
     lv_display_add_event_cb(display_, [](lv_event_t* event) {
         auto* self = static_cast<EspMosaicoHardware*>(lv_event_get_user_data(event));
         if (lv_event_get_code(event) == LV_EVENT_REFR_START) {
+            self->UpdateUiDrawBuffer();
             // UI priority can win the lock before the asynchronous presenter.
             // Compose the complete eligible frame here, before restoring and
             // software-rendering a retained framebuffer that would be discarded.
@@ -421,7 +427,7 @@ bool EspMosaicoHardware::InitializeDisplay() {
             self->refresh_started_us_ = esp_timer_get_time();
             self->WaitForUiSnapshot();
             self->refresh_wait_us_ = esp_timer_get_time() - self->refresh_started_us_;
-            if (mosaico_board::kDrawBufferRows == mosaico_board::kHeight &&
+            if (!self->UiUsesTiles() &&
                 self->ui_frame_state_.load(std::memory_order_acquire) == UiFrameState::RestoreRequired) {
                 // Restore before drawing, so a direct game does not leave old
                 // UI pixels around newly drawn patches. Never overwrite a
@@ -448,6 +454,7 @@ bool EspMosaicoHardware::InitializeDisplay() {
     lv_timer_create([](lv_timer_t* timer) {
         auto* self = static_cast<EspMosaicoHardware*>(lv_timer_get_user_data(timer));
         self->ProcessControls();
+        self->UpdateUiDrawBuffer();
         if (self->redraw_pending_.exchange(false))
             lv_obj_invalidate(lv_display_get_screen_active(self->display_));
     }, 16, this);
@@ -574,6 +581,47 @@ void EspMosaicoHardware::RoundDisplayArea(lv_area_t* area) {
     mosaico_board::RoundDisplayArea(area);
 }
 
+bool EspMosaicoHardware::UiUsesTiles() const {
+    return mosaico_board::kDrawBufferRows < mosaico_board::kHeight && !launcher_pixels_;
+}
+
+void EspMosaicoHardware::UpdateUiDrawBuffer() {
+    if constexpr (mosaico_board::kDrawBufferRows == mosaico_board::kHeight) return;
+    const bool wanted = panel_on_.load() && display_rotation_ == 0 &&
+        pxsys_reference_lvgl_is_launcher_visible(reference_ui_);
+    if (wanted) {
+        if (launcher_buffer_attempted_) return;
+        launcher_buffer_attempted_ = true;
+        constexpr size_t bytes = kFramePixels * sizeof(uint16_t);
+        auto* pixels = static_cast<uint8_t*>(heap_caps_aligned_alloc(
+            64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!pixels) return;
+        if (lv_draw_buf_init(&launcher_draw_buffer_, mosaico_board::kWidth,
+                mosaico_board::kHeight, LV_COLOR_FORMAT_RGB565,
+                mosaico_board::kWidth * sizeof(uint16_t), pixels, bytes) != LV_RESULT_OK) {
+            heap_caps_free(pixels);
+            return;
+        }
+        launcher_pixels_ = pixels;
+        lv_display_set_draw_buffers(display_, &launcher_draw_buffer_, nullptr);
+        lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_DIRECT);
+        // The retained canvas is new. Redraw the complete screen before
+        // copying any of its pixels into the panel-owned snapshot.
+        ui_frame_state_.store(UiFrameState::Current, std::memory_order_release);
+    } else {
+        launcher_buffer_attempted_ = false;
+        if (!launcher_pixels_) return;
+        // The transfer worker can still be converting this LVGL buffer.
+        WaitForUiSnapshot();
+        lv_display_set_draw_buffers(display_, compact_ui_buffers_[0], compact_ui_buffers_[1]);
+        display_->stride_is_auto = compact_ui_auto_stride_;
+        lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        heap_caps_free(launcher_pixels_);
+        launcher_pixels_ = nullptr;
+    }
+    lv_obj_invalidate(lv_display_get_screen_active(display_));
+}
+
 bool EspMosaicoHardware::OnColorTransferDone(
     esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t*, void* context) {
     auto* self = static_cast<EspMosaicoHardware*>(context);
@@ -588,7 +636,7 @@ void EspMosaicoHardware::FlushDisplay(lv_display_t* display,
     const lv_draw_buf_t* active_buffer = lv_display_get_buf_active(display);
     if (self == nullptr || area == nullptr || pixels == nullptr ||
         !mosaico_board::ValidDisplayArea(*area) || active_buffer == nullptr) {
-        if (self && mosaico_board::kDrawBufferRows < mosaico_board::kHeight) {
+        if (self && self->UiUsesTiles()) {
             self->compose_failed_ = true;
             if (lv_display_flush_is_last(display)) self->FinishUiTiles();
         }
@@ -599,7 +647,7 @@ void EspMosaicoHardware::FlushDisplay(lv_display_t* display,
     const size_t row_bytes = width * sizeof(uint16_t);
     const uint32_t source_stride = active_buffer->header.stride;
     if (source_stride < row_bytes || source_stride % 2 != 0) {
-        if constexpr (mosaico_board::kDrawBufferRows < mosaico_board::kHeight) {
+        if (self->UiUsesTiles()) {
             self->compose_failed_ = true;
             if (lv_display_flush_is_last(display)) self->FinishUiTiles();
         }
@@ -635,7 +683,7 @@ void EspMosaicoHardware::FlushDisplay(lv_display_t* display,
         lv_display_flush_ready(display);
         return;
     }
-    if constexpr (mosaico_board::kDrawBufferRows < mosaico_board::kHeight) {
+    if (self->UiUsesTiles()) {
         self->CopyUiTile(*area, pixels, source_stride);
         if (lv_display_flush_is_last(display)) self->FinishUiTiles();
         lv_display_flush_ready(display);
