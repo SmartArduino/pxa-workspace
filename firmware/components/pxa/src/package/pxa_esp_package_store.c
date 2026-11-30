@@ -474,29 +474,30 @@ static size_t manifest_size_at_root(const char *root) {
     return (size_t)metadata.st_size;
 }
 
+static size_t manifest_stream_size(FILE *file) {
+    struct stat metadata;
+    if (fstat(fileno(file), &metadata) != 0 || !S_ISREG(metadata.st_mode) ||
+        metadata.st_size <= 0 || (uint64_t)metadata.st_size > SIZE_MAX) {
+        return 0;
+    }
+    return (size_t)metadata.st_size;
+}
+
 static int read_manifest_file(const char *path, uint8_t *encoded,
                               size_t encoded_capacity,
                               size_t *encoded_size_out) {
     FILE *file;
-    struct stat metadata;
     if (path == NULL || encoded == NULL || encoded_size_out == NULL) {
         return 0;
     }
     *encoded_size_out = 0;
     file = fopen(path, "rb");
     if (file == NULL) return 0;
-    if (fstat(fileno(file), &metadata) != 0 ||
-        !S_ISREG(metadata.st_mode) || metadata.st_size <= 0 ||
-        (uint64_t)metadata.st_size > encoded_capacity) {
-        fclose(file);
-        return 0;
-    }
-    const size_t file_size = (size_t)metadata.st_size;
-    if (fread(encoded, 1, (size_t)file_size, file) != (size_t)file_size) {
-        fclose(file);
-        return 0;
-    }
+    const size_t file_size = manifest_stream_size(file);
+    const int loaded = file_size != 0 && file_size <= encoded_capacity &&
+        fread(encoded, 1, file_size, file) == file_size;
     fclose(file);
+    if (!loaded) return 0;
     *encoded_size_out = (size_t)file_size;
     return 1;
 }
@@ -543,19 +544,17 @@ static int load_manifest_file(const char *path, void *manifest_workspace,
 
 static int parse_manifest_file(const char *path,
                                pxa_package_manifest_t **manifest_out) {
-    struct stat metadata;
     pxa_package_limits_t actual_limits;
-    size_t encoded_size;
     size_t manifest_workspace_size;
     pxa_status_t status;
-    if (g_store == NULL || path == NULL || stat(path, &metadata) != 0 ||
-        !S_ISREG(metadata.st_mode) || metadata.st_size <= 0 ||
-        (uint64_t)metadata.st_size > SIZE_MAX ||
-        !ensure_encoded_capacity((size_t)metadata.st_size)) {
-        return 0;
-    }
-    if (!read_manifest_file(path, g_store->encoded, g_store->encoded_capacity,
-                            &encoded_size) ||
+    if (g_store == NULL || path == NULL) return 0;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return 0;
+    const size_t encoded_size = manifest_stream_size(file);
+    const int loaded = encoded_size != 0 && ensure_encoded_capacity(encoded_size) &&
+        fread(g_store->encoded, 1, encoded_size, file) == encoded_size;
+    fclose(file);
+    if (!loaded ||
         !manifest_workspace_for_encoded(g_store->encoded, encoded_size,
                                         &actual_limits,
                                         &manifest_workspace_size) ||

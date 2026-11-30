@@ -18,6 +18,7 @@ parser=argparse.ArgumentParser();parser.add_argument('--libpxa',required=True);a
 component=ROOT/'firmware/components/pxa'
 source=(component/'src/package/pxa_esp_package_store.c').read_text()
 bodies='\n'.join(function(source[source.index("static size_t manifest_size_at_root("):],sig) for sig in (
+    'static size_t manifest_stream_size(',
     'static int read_manifest_file(',
     'static int manifest_workspace_for_encoded(', 'static int load_manifest_file(',
     'static int manifest_matches_app_id(', 'static int manifest_publisher_root(',
