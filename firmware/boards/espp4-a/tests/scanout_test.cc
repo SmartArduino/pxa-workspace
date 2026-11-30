@@ -22,6 +22,22 @@ int main() {
     assert(clock.Timestamp(second, 350, time) && time == 300);
     // Late collection retains the actual EOF, not the task wake-up time.
     assert(clock.Timestamp(first, 1000, time) && time == 200);
+    espp4_a::ScanoutClock pipeline(UINT32_MAX);
+    espp4_a::ScanoutBuffers buffers;
+    assert(buffers.Poll(pipeline) && buffers.Current() == 0);
+    const auto rotated = pipeline.Fence();
+    buffers.Submit(1, rotated);
+    assert(buffers.Waiting() && !buffers.Poll(pipeline) && buffers.Current() == 0);
+    pipeline.Complete(100);
+    assert(buffers.Poll(pipeline) && !buffers.Waiting() && buffers.Current() == 1);
+    assert(!pipeline.Timestamp(rotated, 150, time));
+    const auto subsequent = pipeline.Fence();
+    buffers.Submit(0, subsequent);
+    assert(!buffers.Poll(pipeline) && buffers.Current() == 1);
+    pipeline.Complete(200);
+    assert(buffers.Poll(pipeline) && buffers.Current() == 0);
+    assert(pipeline.Timestamp(rotated, 250, time) && time == 200);
+    assert(!pipeline.Timestamp(subsequent, 250, time));
     for (unsigned i = 4; i <= 70; ++i) clock.Complete(i * 100);
     assert(clock.Timestamp(first, 8000, time) && time == 7000);
     // DMA event counter and ISR microsecond timestamp wrap independently.

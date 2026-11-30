@@ -47,4 +47,28 @@ private:
     Stats stats_;
     std::array<uint32_t, 64> timestamps_{};
 };
+
+// Native buffers become reusable at the latch, independently of the later
+// complete-scan fence used for capture and presentation statistics.
+class ScanoutBuffers {
+public:
+    void Submit(unsigned buffer, uint32_t fence) {
+        next_ = buffer;
+        fence_ = fence;
+        waiting_ = true;
+    }
+    bool Poll(const ScanoutClock& clock) {
+        if (waiting_ && clock.Latched(fence_)) {
+            current_ = next_;
+            waiting_ = false;
+        }
+        return !waiting_;
+    }
+    bool Waiting() const { return waiting_; }
+    unsigned Current() const { return current_; }
+private:
+    uint32_t fence_ = 0;
+    unsigned current_ = 0, next_ = 0;
+    bool waiting_ = false;
+};
 } // namespace espp4_a

@@ -136,8 +136,10 @@ private:
     void Status();
     void CollectCompletions();
     void WaitScan();
+    bool PollScanoutLatch(bool wake_on_latch = false);
+    void WaitScanoutLatch();
     void Submit(unsigned buffer, const pxa_esp_surface_frame_t& frame,
-                espp4_a::ScanRows rows = {0, kHeight});
+                espp4_a::ScanRows rows = {0, kHeight}, bool defer_latch = false);
     bool PresentOpaqueSurface();
     void UpdateUiRenderMode();
     void ApplyBacklight();
@@ -161,6 +163,9 @@ private:
     std::atomic<uint8_t> rotation_{0};
     portMUX_TYPE scan_lock_ = portMUX_INITIALIZER_UNLOCKED;
     espp4_a::ScanoutClock scan_clock_;
+    espp4_a::ScanoutBuffers scanout_;
+    bool scan_wake_requested_ = false;
+    int64_t latch_submitted_us_ = 0;
     struct Presentation {
         uint64_t frame_id, input_us;
         uint32_t raster_us, fence;
@@ -169,7 +174,7 @@ private:
     };
     std::array<Presentation, 4> pending_{};
     unsigned pending_head_ = 0, pending_count_ = 0;
-    unsigned front_ = 0, scanout_buffer_ = 0;
+    unsigned front_ = 0;
     uint64_t completed_ = 0, completed_us_ = 0;
     bool frame_valid_ = false, capture_refresh_ = false;
     std::atomic<bool> backlight_ready_{false};
@@ -391,11 +396,12 @@ void Board::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* data) {
     while (b->pending_count_ == b->pending_.size()) {
         b->WaitScan(); b->CollectCompletions();
     }
+    b->WaitScanoutLatch();
     if (rotation) {
         // The last Flush waited until scanout switched buffers. Compose and
         // rotate into the released native buffer while the other one scans.
         // Completed-frame bookkeeping is independent and remains two EOFs.
-        next = b->scanout_buffer_ ^ 1u;
+        next = b->scanout_.Current() ^ 1u;
     } else {
         next = output == b->frames_[0] ? 0 : 1;
         if (output != b->frames_[next] || b->pending_count_ == b->pending_.size()) abort();
@@ -461,7 +467,8 @@ void Board::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* data) {
 
 // Both LVGL and the opaque fullscreen path retain identical DMA ownership,
 // complete-scan timestamps, input latency accounting and screenshot fences.
-void Board::Submit(unsigned next, const pxa_esp_surface_frame_t& frame, espp4_a::ScanRows rows) {
+void Board::Submit(unsigned next, const pxa_esp_surface_frame_t& frame,
+                   espp4_a::ScanRows rows, bool defer_latch) {
     const int64_t submit_started = esp_timer_get_time();
     // The IDF DPI driver flips its own buffer without copying and writes back
     // only the supplied scan lines. The EOF fence still covers the whole frame.
@@ -479,18 +486,9 @@ void Board::Submit(unsigned next, const pxa_esp_surface_frame_t& frame, espp4_a:
     pending_[(pending_head_ + pending_count_++) % pending_.size()] =
         {frame.frame_id, frame.input_timestamp_us, frame.raster_ready_tick_us,
          fence, next, capture_refresh_};
-    // Follow esp_lvgl_port's DSI FULL-buffer ownership handoff: the first
-    // future EOF releases the old buffer, so LVGL can draw the next frame.
-    // Count this submission only at its later complete-scan fence.
-    for (;;) {
-        portENTER_CRITICAL(&scan_lock_);
-        const bool latched = scan_clock_.Latched(fence);
-        portEXIT_CRITICAL(&scan_lock_);
-        if (latched) break;
-        WaitScan();
-    }
-    scanout_buffer_ = next;
-    scan_wait_us_ += esp_timer_get_time() - submitted;
+    scanout_.Submit(next, fence);
+    latch_submitted_us_ = submitted;
+    if (!defer_latch) WaitScanoutLatch();
     CollectCompletions();
     ApplyBacklight();
 }
@@ -502,6 +500,12 @@ bool Board::PresentOpaqueSurface() {
     if (ui_render_.direct() || (rotation && !rotation_pixels_) || painted_revision_ != lvgl_revision_)
         return false;
     CollectCompletions();
+    if (!PollScanoutLatch(true)) {
+        // The latest frame is still owned by the Surface service. Retry at
+        // the next EOF while touch and LVGL can keep processing.
+        surface_dirty_ = true;
+        return true;
+    }
     while (pending_count_ == pending_.size()) { WaitScan(); CollectCompletions(); }
     pxa_esp_surface_frame_t frame{};
     const int64_t acquire_started = esp_timer_get_time();
@@ -551,7 +555,7 @@ bool Board::PresentOpaqueSurface() {
         last_picture_id_ = frame.frame_id;
         last_picture_us_ = acquired;
     }
-    const unsigned next = scanout_buffer_ ^ 1u;
+    const unsigned next = scanout_.Current() ^ 1u;
     auto* output = rotation ? rotation_pixels_ : frames_[next];
     acquire_us_ += acquired - acquire_started;
     const unsigned backdrop_bit = 1u << next;
@@ -623,7 +627,9 @@ bool Board::PresentOpaqueSurface() {
     compose_masks_ = compose_system_plane_ = 0;
     compose_guest_plane_ = guest_plane;
     pxa_esp_surface_release_frame(frame.lease);
-    Submit(next, frame, scan_rows);
+    // For rotated frames LVGL paints into separate scratch memory, so it
+    // can continue while the display latches this submitted native buffer.
+    Submit(next, frame, scan_rows, rotation != 0);
     if (!rotation) {
         // Submit waited for the DMA latch. Only the old scanout buffer is
         // writable now. Rebind LVGL through its public buffer API so its next
@@ -642,8 +648,9 @@ void Board::UpdateUiRenderMode() {
     CollectCompletions();
     while (pending_count_) { WaitScan(); CollectCompletions(); }
     const uint8_t rotation = rotation_.load();
-    ui_render_.Configure(display_, rotation ? rotation_pixels_ : frames_[scanout_buffer_ ^ 1u],
-        rotation ? nullptr : frames_[scanout_buffer_], kBytes, direct);
+    const auto scanout = scanout_.Current();
+    ui_render_.Configure(display_, rotation ? rotation_pixels_ : frames_[scanout ^ 1u],
+        rotation ? nullptr : frames_[scanout], kBytes, direct);
     backdrop_uniform_ = false;
     painted_revision_ = UINT32_MAX;
     surface_dirty_ = true;
@@ -653,9 +660,12 @@ bool IRAM_ATTR Board::FrameComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_ev
     auto* b = static_cast<Board*>(c);
     portENTER_CRITICAL_ISR(&b->scan_lock_);
     b->scan_clock_.Complete(uint32_t(esp_timer_get_time()));
+    const bool wake_ui = b->scan_wake_requested_;
+    b->scan_wake_requested_ = false;
     portEXIT_CRITICAL_ISR(&b->scan_lock_);
     BaseType_t woken = pdFALSE;
     xSemaphoreGiveFromISR(b->frame_done_, &woken);
+    if (wake_ui && b->ui_task_) vTaskNotifyGiveFromISR(b->ui_task_, &woken);
     return woken == pdTRUE;
 }
 
@@ -676,7 +686,28 @@ void Board::WaitScan() {
     }
 }
 
+bool Board::PollScanoutLatch(bool wake_on_latch) {
+    if (!scanout_.Waiting()) return true;
+    portENTER_CRITICAL(&scan_lock_);
+    const bool latched = scanout_.Poll(scan_clock_);
+    if (!latched && wake_on_latch) scan_wake_requested_ = true;
+    portEXIT_CRITICAL(&scan_lock_);
+    if (!latched && esp_timer_get_time() - latch_submitted_us_ >= 200000) {
+        ESP_LOGE(kTag, "DSI scanout stalled before framebuffer latch");
+        abort();
+    }
+    return latched;
+}
+
+void Board::WaitScanoutLatch() {
+    if (PollScanoutLatch()) return;
+    const auto started = esp_timer_get_time();
+    do { WaitScan(); } while (!PollScanoutLatch());
+    scan_wait_us_ += esp_timer_get_time() - started;
+}
+
 void Board::CollectCompletions() {
+    (void)PollScanoutLatch();
     while (pending_count_) {
         const auto& p = pending_[pending_head_];
         uint64_t timestamp;
