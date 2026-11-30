@@ -200,16 +200,18 @@ if(PXA_TARGET STREQUAL "esp32s3" OR PXA_TARGET STREQUAL "esp32s31" OR PXA_TARGET
 endif()
 set(PXA_RASTER_SPAN_IRAM_DEFAULT OFF)
 if(PXA_BOARD STREQUAL "esp32s31-korvo-1" OR PXA_BOARD STREQUAL "doit-gamekit"
-   OR PXA_BOARD STREQUAL "esp-mosaico")
-    # Keep the depth-texture pixel loop in internal instruction memory on
-    # these S31 game boards. Other boards retain their mapped-code policy.
+   OR PXA_BOARD STREQUAL "esp-mosaico" OR PXA_BOARD STREQUAL "espp4-a")
     set(PXA_RASTER_SPAN_IRAM_DEFAULT ON)
 endif()
-option(PXA_RASTER_SPAN_IRAM "Place the depth-texture pixel loop in IRAM"
+option(PXA_RASTER_SPAN_IRAM "Place GameRender raster hot functions in IRAM"
        ${PXA_RASTER_SPAN_IRAM_DEFAULT})
 set(PXA_LINKER_FRAGMENTS)
-if(PXA_RASTER_SPAN_IRAM AND CONFIG_COMPILER_OPTIMIZATION_PERF AND CONFIG_IDF_TARGET_ESP32S31)
-    list(APPEND PXA_LINKER_FRAGMENTS "raster_span.lf")
+if(PXA_RASTER_SPAN_IRAM AND CONFIG_COMPILER_OPTIMIZATION_PERF)
+    if(CONFIG_IDF_TARGET_ESP32S31)
+        list(APPEND PXA_LINKER_FRAGMENTS "raster_span.lf")
+    elseif(CONFIG_IDF_TARGET_ESP32P4)
+        list(APPEND PXA_LINKER_FRAGMENTS "raster_span_p4.lf")
+    endif()
 endif()
 
 # The FS backend can also be built by headless Host tools/tests. Only the

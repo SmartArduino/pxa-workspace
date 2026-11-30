@@ -1,0 +1,10 @@
+# Includes the polygon walker because the bounded perspective depth spans are
+# inlined into it. Keep this mapping small enough to leave PSRAM available for
+# framebuffers, textures and applications without enabling PSRAM XIP.
+[mapping:pxa_raster_span_p4]
+archive: libpxa.a
+entries:
+    raster:draw_painter_polygon (noflash)
+    raster:painter_span_depth_flat (noflash)
+    raster:painter_span_depth_textured (noflash)
+    raster:painter_span_textured (noflash)
