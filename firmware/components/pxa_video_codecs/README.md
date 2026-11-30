@@ -1,17 +1,27 @@
 # Host video codecs
 
-ESPP4-A registers a video backend before activating applications. Boards
-without a registered backend expose the Video service with an empty capability
-list. The same application imports work with other decoders, including
+ESP32-P4 and ESP32-S31 firmware registers a video backend before activating
+applications. Boards without a registered backend expose the Video service
+with an empty capability list. The same application imports work with other decoders, including
 hardware implementations. See the [Video contract](../../../deps/pxa-system/spec/draft/video.md).
 
 ### Espressif prebuilt decoder
 
-ESPP4-A, DOIT GameKit 2 and ESP-Mosaico support Espressif's local `esp_openh264` 1.0.0
-package. Pass its directory to the firmware build as
-`-DPXA_ESP_OPENH264_DIR=/path/to/esp_openh264`. Fresh configurations
-pick the memory profile for the board. Update saved configurations with the
-settings below.
+`PXA_H264_DECODER=auto` selects the reviewed Espressif `esp_openh264` 1.0.0
+package on ESP32-P4 and ESP32-S31. For other targets it keeps the generic
+configuration. Install the package in `local/esp_openh264` or set
+`PXA_ESP_OPENH264_DIR` in the environment or as a CMake definition.
+Builds for pre-v3 ESP32-P4 silicon use the source decoder.
+
+```sh
+tools/firmware.sh espp4-a build
+tools/firmware.sh espp4-a build -DPXA_H264_DECODER=generic
+tools/firmware.sh espp4-a build -DPXA_H264_DECODER=auto
+```
+
+Use `generic` to build without the local package. The decoder selection is
+saved per build directory. Fresh SDK configurations use the board-specific
+memory defaults below. Existing SDK configurations retain saved settings.
 
 - ESPP4-A uses `CONFIG_ESP_OPENH264_PROFILE_BALANCED=y`,
   `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` and
@@ -35,8 +45,6 @@ settings below.
   `CONFIG_MBEDTLS_HARDWARE_AES=y` when updating a saved GameKit 2 video
   configuration. ESP-Mosaico and ESPP4-A use software AES to preserve DMA
   memory.
-
-Pass an empty `PXA_ESP_OPENH264_DIR` to select the standard board build.
 
 For native GameKit 2 scanout at 640×360 → 320×180, the packer averages
 each 2×2 block in the luma and chroma planes before the PPA converts and

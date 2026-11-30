@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "pxa_video_codecs.h"
-#include "pxa/pxa_esp_video.h"
 #include "pxa_board.h"
 #include "espp4_a_panel.h"
 #include "espp4_a_audio.h"
@@ -309,7 +307,6 @@ bool Board::Initialize() {
     const gpio_config_t button = {.pin_bit_mask = 1ULL << 35, .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE};
     if (gpio_config(&button) != ESP_OK) return false;
-    if (!pxa_esp_video_set_backend(pxa_video_codecs_backend())) return false;
     audio_ready_ = audio_.Initialize();
     if (!audio_ready_) ESP_LOGW(kTag, "Audio unavailable");
     if (!Espp4AInitializeCamera()) ESP_LOGW(kTag, "Camera worker unavailable");

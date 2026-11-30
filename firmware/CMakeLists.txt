@@ -45,16 +45,9 @@ set(SDKCONFIG_DEFAULTS
     "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults"
     "${CMAKE_CURRENT_LIST_DIR}/boards/${PXA_BOARD}/sdkconfig.defaults")
 
-set(PXA_ESP_OPENH264_DIR "" CACHE PATH "Optional local Espressif esp_openh264 component")
-if(PXA_ESP_OPENH264_DIR)
-    if(NOT PXA_BOARD_TARGET MATCHES "^(esp32p4|esp32s31)$")
-        message(FATAL_ERROR "esp_openh264 supports ESP32-P4 and ESP32-S31 only")
-    endif()
-    get_filename_component(PXA_ESP_OPENH264_DIR "${PXA_ESP_OPENH264_DIR}" REALPATH)
-    if(NOT EXISTS "${PXA_ESP_OPENH264_DIR}/include/esp_openh264_dec.h")
-        message(FATAL_ERROR "PXA_ESP_OPENH264_DIR must point to the esp_openh264 package")
-    endif()
-    list(APPEND EXTRA_COMPONENT_DIRS "${PXA_ESP_OPENH264_DIR}")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/h264_decoder.cmake")
+if(pxa_esp_openh264_dir)
+    list(APPEND EXTRA_COMPONENT_DIRS "${pxa_esp_openh264_dir}")
     list(APPEND SDKCONFIG_DEFAULTS
         "${CMAKE_CURRENT_LIST_DIR}/components/pxa_video_codecs/sdkconfig.esp_openh264.defaults")
     set(board_codec_defaults
@@ -94,9 +87,11 @@ idf_build_set_property(DEPENDENCIES_LOCK "dependencies.lock.${PXA_BOARD}")
 # relying on the top-level PXA_BOARD cache variable in that process.
 idf_build_set_property(PXA_BOARD_COMPONENT "${PXA_BOARD_COMPONENT}")
 idf_build_set_property(PXA_BOARD_ID "${PXA_BOARD}")
-if(PXA_ESP_OPENH264_DIR)
+if(pxa_esp_openh264_dir)
     idf_build_set_property(PXA_USE_ESP_OPENH264 ON)
-    set(pxa_binary_audit_args --esp-openh264-root "${PXA_ESP_OPENH264_DIR}")
+    set(pxa_binary_audit_args --esp-openh264-root "${pxa_esp_openh264_dir}")
+else()
+    idf_build_set_property(PXA_USE_ESP_OPENH264 OFF)
 endif()
 idf_build_set_property(PXA_ENABLE_VOICE_TRIGGER "${PXA_ENABLE_VOICE_TRIGGER}")
 idf_build_set_property(PXA_ENABLE_PERIPHERALS "${PXA_BOARD_ENABLE_PERIPHERALS}")
@@ -107,6 +102,11 @@ idf_build_set_property(MINIMAL_BUILD ON)
 idf_build_set_property(PXA_ENABLE_APP_PAGES_COMPAT OFF)
 
 project(pxa_esp_platform)
+if(pxa_esp_openh264_dir AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
+    message(STATUS "PXA H.264 decoder: optimized esp_openh264 (${pxa_esp_openh264_dir})")
+elseif(PXA_BOARD_TARGET MATCHES "^(esp32p4|esp32s31)$")
+    message(STATUS "PXA H.264 decoder: generic OpenH264")
+endif()
 if(TARGET __idf_esp_driver_i2c)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/i2c_sync_probe.cmake")
 endif()
@@ -164,8 +164,8 @@ if(CONFIG_PXA_ENABLED)
     set_property(TARGET ${pxa_elf} APPEND PROPERTY LINK_DEPENDS
         "${CMAKE_CURRENT_LIST_DIR}/../tools/audit-system-binaries.py"
         "${CMAKE_CURRENT_LIST_DIR}/../tools/system-binary-licenses.json")
-    if(PXA_ESP_OPENH264_DIR)
-        set_property(TARGET ${pxa_elf} APPEND PROPERTY LINK_DEPENDS "${PXA_ESP_OPENH264_DIR}/LICENSE")
+    if(pxa_esp_openh264_dir)
+        set_property(TARGET ${pxa_elf} APPEND PROPERTY LINK_DEPENDS "${pxa_esp_openh264_dir}/LICENSE")
     endif()
 
     add_custom_command(TARGET ${pxa_elf} POST_BUILD

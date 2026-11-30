@@ -9,6 +9,9 @@ Each board uses build/firmware/<board>/ and is configured with PXA_BOARD.
 `--port`/`-p`, `--baud`/`-b` and `-D` CMake definitions may appear after the
 action and are forwarded as idf.py global options. Set IDF_PY to use another
 idf.py executable.
+On ESP32-P4 and ESP32-S31, the default H.264 decoder uses local/esp_openh264
+or the configured PXA_ESP_OPENH264_DIR. Pass -DPXA_H264_DECODER=generic to
+use the source decoder, or -DPXA_H264_DECODER=auto to restore the default.
 
 Examples:
   tools/firmware.sh pai-touch build

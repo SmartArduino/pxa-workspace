@@ -115,8 +115,9 @@ python -m esptool --chip esp32s31 --port /dev/ttyACM0 --baud 2000000 --no-stub \
 控制台为 2000000 波特率，ROM 早期控制台为 115200。应用开发可用
 `tools/dev.sh device --board doit-gamekit-2 store --port /dev/ttyACM0`。
 
-需要 Billy 等应用的 H.264 播放时，在构建命令中传入
-`-DPXA_ESP_OPENH264_DIR=/path/to/esp_openh264`。带解码器的构建默认使用 `MAX_SPEED` 解码档位和 `BALANCED` 内存配置。
+H.264 默认使用本地 `esp_openh264`，新配置使用 `MAX_SPEED` 解码档位和
+`BALANCED` 内存配置。使用 `-DPXA_H264_DECODER=generic` 切换到通用解码器。
+组件位置和构建选项见[视频编解码器说明](../../components/pxa_video_codecs/README.md)。
 TLS 握手使用 PSRAM。视频配置使用 8 个 Wi-Fi 静态接收缓冲、8 帧 Block Ack 窗口和 34,560 字节 TCP 接收窗口。解码、Wi-Fi 和显示 DMA 共用片内 SRAM，播放配置将音频输出栈和 LCD 提交栈优先放入 PSRAM。已有 `sdkconfig` 可参考
 [`sdkconfig.esp_openh264.defaults`](sdkconfig.esp_openh264.defaults) 更新解码器内存配置。
 

@@ -51,10 +51,6 @@
 #include <pxadb_pointer_samples.h>
 #include <sdmmc_cmd.h>
 #include <wifi_manager.h>
-#if PXA_USE_ESP_OPENH264
-#include <pxa/pxa_esp_video.h>
-#include <pxa_video_codecs.h>
-#endif
 
 // Kconfig omits disabled boolean symbols from sdkconfig.h.
 #ifndef CONFIG_PXA_DOIT2_LCD_INVERT
@@ -218,9 +214,6 @@ private:
 };
 
 bool Gamekit::Initialize() {
-#if PXA_USE_ESP_OPENH264
-    if (!pxa_esp_video_set_backend(pxa_video_codecs_backend())) return false;
-#endif
     // V2.0 schematic, sheet 1: GPIO47 sinks LED2 through R47 to 3.3 V.
     // Reserve the physical line for this logical indicator; it is no longer L.
     gpio_config_t indicator_config{};

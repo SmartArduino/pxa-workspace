@@ -353,7 +353,9 @@ GC4023 的 ESP32 适配保留 SmartArduino 的 Apache-2.0 许可，寄存器及�
 
 Host 视频后端支持软件 H.264 / MJPEG，能力与内存约束见
 [编解码器说明](../../components/pxa_video_codecs/README.md)。本板的 PXA 外部
-资源预算按检测到的 PSRAM 容量的一半设置；视频默认使用单核 H.264，
-颜色转换通过 PPA 加速，Surface 和音频队列使用同一资源预算。
+资源预算按检测到的 PSRAM 容量的一半设置。视频默认使用本地
+`esp_openh264` 的异步解码后端，颜色转换通过 PPA 加速。
+使用 `-DPXA_H264_DECODER=generic` 可切换到通用解码器。
+Surface 和音频队列使用同一资源预算。
 每次分配仍检查实际空闲 PSRAM，并保留至少总容量八分之一的原生堆余量。
 超出预算时返回错误。可选的双核解码须另行核对板级预算。

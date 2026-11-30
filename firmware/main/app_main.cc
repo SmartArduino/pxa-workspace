@@ -11,6 +11,10 @@
 #include <pxa/pxa_esp_system_font.h>
 #include <pxa/pxa_esp_security.h>
 #include "sdkconfig.h"
+#if CONFIG_PXA_ENABLED && (CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31)
+#include <pxa/pxa_esp_video.h>
+#include <pxa_video_codecs.h>
+#endif
 
 namespace {
 constexpr char kTag[] = "pxa_platform";
@@ -35,6 +39,13 @@ extern "C" void app_main(void) {
         ESP_LOGE(kTag, "Unable to register selected board port");
         return;
     }
+
+#if CONFIG_PXA_ENABLED && (CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31)
+    if (!pxa_esp_video_set_backend(pxa_video_codecs_backend())) {
+        ESP_LOGE(kTag, "Unable to register the PXA video backend");
+        return;
+    }
+#endif
 
     pxa_product_profile_t profile;
     pxa_product_profile_init(&profile);
