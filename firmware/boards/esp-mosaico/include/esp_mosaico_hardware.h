@@ -58,7 +58,7 @@ private:
     void ShowBootFrame();
     void WakePanel();
     bool InitializeTe();
-    void WaitForTe(lv_area_t* area, bool packed = false);
+    void WaitForTe(lv_area_t* area, bool packed, bool direct_ui_rows);
     static void OnTe(void* context);
     bool InitializeTouch();
     bool InitializeButton();
@@ -88,7 +88,7 @@ private:
     lv_area_t retained_region_{};
     bool TransferArea(const lv_area_t& area, const uint8_t* pixels,
                        uint32_t stride_bytes, bool last,
-                       const char* source, uint64_t frame_id);
+                       const char* source, uint64_t frame_id, bool ui_snapshot);
     bool RouteInjectedPointerDown();
     bool InjectPointer(uint8_t id, uint16_t x, uint16_t y, bool pressed);
     bool CancelInjectedPointer(uint8_t id);
@@ -161,6 +161,8 @@ private:
     std::atomic<uint32_t> te_blank_us_{0};
     std::atomic<uint32_t> te_period_us_{0};
     std::atomic<uint32_t> te_timeouts_{0};
+    std::atomic<uint32_t> te_queued_edges_{0};
+    uint32_t te_consumed_us_ = 0; // Serialized by panel_mutex_.
     int64_t te_retry_us_ = 0;
     int64_t scan_deadline_us_ = 0; // Serialized by panel_mutex_.
     SemaphoreHandle_t present_available_ = nullptr;

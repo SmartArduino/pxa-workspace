@@ -518,15 +518,15 @@ void EspMosaicoHardware::OnTe(void* context) {
     const uint32_t period = self->te_period_us_.load();
     if (rise != 0 && now - rise < (period != 0 ? period / 2 : 5000))
         self->te_blank_us_ = now - rise;
-    const uint32_t previous = self->te_timestamp_us_.exchange(now);
-    if (self->te_edges_.fetch_add(1) != 0 && now - previous < 100000)
-        self->te_period_us_ = now - previous;
+    if (self->te_edges_.fetch_add(1) != 0 && now - last < 100000)
+        self->te_period_us_ = now - last;
+    self->te_timestamp_us_ = now;
     BaseType_t awakened = pdFALSE;
     xSemaphoreGiveFromISR(self->te_ready_, &awakened);
     if (awakened) portYIELD_FROM_ISR();
 }
 
-void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed) {
+void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_rows) {
     const lv_area_t dirty = *area;
     // The retained scanout is a complete image, so it is safe to widen a
     // copied dirty rectangle when the TE signal cannot admit a narrow window.
@@ -537,37 +537,49 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed) {
     // a second, rather than delaying every frame by the timeout indefinitely.
     const int64_t now = esp_timer_get_time();
     if (!te_ready_ || !panel_on_.load() || now < te_retry_us_) return;
-    (void)xSemaphoreTake(te_ready_, 0);
+    // Keep a pending edge if its scan window is still available. A refresh
+    // prepared just after TE would otherwise wait a whole extra scan.
+    bool queued = xSemaphoreTake(te_ready_, 0) == pdTRUE && direct_ui_rows;
     const int64_t deadline = now + 50000;
-    while (esp_timer_get_time() < deadline) {
-        const int64_t remaining = deadline - esp_timer_get_time();
-        const TickType_t ticks = std::max<TickType_t>(1,
-            pdMS_TO_TICKS(std::max<int64_t>(1, (remaining + 999) / 1000)));
-        if (xSemaphoreTake(te_ready_, ticks) != pdTRUE) break;
-        // Reject pulses whose safe start was lost to a scheduling delay.
-        const uint32_t age = static_cast<uint32_t>(esp_timer_get_time()) -
-                             te_timestamp_us_.load();
-        if (age <= 2000) {
-            const uint32_t measured = te_period_us_.load();
-            const uint32_t blank = te_blank_us_.load();
-            const auto plan =
-                mosaico_board::PlanTransfer(dirty, measured, blank, compact_te_enabled_.load(), packed);
-            const int64_t edge = esp_timer_get_time() - age;
-            const int64_t start = edge + plan.start_us;
-            for (;;) {
-                const int64_t remaining_us = start - esp_timer_get_time();
-                if (remaining_us <= 0) break;
-                vTaskDelay(std::max<TickType_t>(1,
-                    pdMS_TO_TICKS((remaining_us + 999) / 1000)));
-            }
-            // A delayed worker must not enter an already expired compact
-            // window. Try the next edge instead, retaining the same snapshot.
-            if (plan.compact && esp_timer_get_time() + plan.budget_us > edge + plan.deadline_us)
-                continue;
-            *area = plan.area;
-            scan_deadline_us_ = edge + plan.deadline_us;
-            return;
+    for (;;) {
+        const bool pending = queued;
+        queued = false;
+        if (!pending) {
+            const int64_t remaining = deadline - esp_timer_get_time();
+            if (remaining <= 0) break;
+            const TickType_t ticks = std::max<TickType_t>(
+                1, pdMS_TO_TICKS((remaining + 999) / 1000));
+            if (xSemaphoreTake(te_ready_, ticks) != pdTRUE) break;
         }
+        const uint32_t tick = te_timestamp_us_.load();
+        if (!tick || tick == te_consumed_us_) continue;
+        const int64_t checked = esp_timer_get_time();
+        const uint32_t age = static_cast<uint32_t>(checked) - tick;
+        if (!pending && age > mosaico_board::kFreshTeAgeUs) continue;
+        const uint32_t measured = te_period_us_.load();
+        if (pending && age >= measured) continue;
+        const uint32_t blank = te_blank_us_.load();
+        const auto plan =
+            mosaico_board::PlanTransfer(dirty, measured, blank, compact_te_enabled_.load(), packed);
+        if (pending && !mosaico_board::CanUseQueuedRows(plan, age, measured, blank)) continue;
+        te_consumed_us_ = tick;
+        const int64_t edge = checked - age;
+        const int64_t start = edge + plan.start_us;
+        for (;;) {
+            const int64_t remaining_us = start - esp_timer_get_time();
+            if (remaining_us <= 0) break;
+            vTaskDelay(std::max<TickType_t>(1,
+                pdMS_TO_TICKS((remaining_us + 999) / 1000)));
+        }
+        // Reject a queued edge if we missed its normal start by a scheduler
+        // tick. Compact windows keep their existing transfer budget.
+        if (pending && esp_timer_get_time() > start + 1000) continue;
+        if (plan.compact && esp_timer_get_time() + plan.budget_us > edge + plan.deadline_us)
+            continue;
+        if (pending) ++te_queued_edges_;
+        *area = plan.area;
+        scan_deadline_us_ = edge + plan.deadline_us;
+        return;
     }
     const uint32_t timeouts = ++te_timeouts_;
     scan_deadline_us_ = 0;
@@ -865,7 +877,7 @@ void EspMosaicoHardware::RecordCompletedFrame(const char* source_name,
 
 bool EspMosaicoHardware::TransferArea(
     const lv_area_t& dirty, const uint8_t* frame, uint32_t source_stride,
-    bool last, const char* source_name, uint64_t frame_id) {
+    bool last, const char* source_name, uint64_t frame_id, bool ui_snapshot) {
     if (frame == nullptr || !mosaico_board::ValidDisplayArea(dirty) ||
         source_stride < mosaico_board::kWidth * sizeof(uint16_t) ||
         source_stride % 2 != 0 || !WaitForTransfer(pdMS_TO_TICKS(10))) {
@@ -942,7 +954,10 @@ bool EspMosaicoHardware::TransferArea(
                         kRotationWorkspaceBytes);
     }
     const int64_t te_wait_started = esp_timer_get_time();
-    WaitForTe(&area, packed);
+    const bool direct_ui_rows = ui_snapshot && kDirectPsramDma && rotation == 0 &&
+        source_stride == mosaico_board::kWidth * sizeof(uint16_t) &&
+        reinterpret_cast<uintptr_t>(frame) % 64 == 0;
+    WaitForTe(&area, packed, direct_ui_rows);
     packed = packed && area.x1 == packed_area.x1 && area.x2 == packed_area.x2;
     te_wait_us_ = esp_timer_get_time() - te_wait_started;
     const uint8_t* pixels = frame + area.y1 * source_stride + area.x1 * sizeof(uint16_t);
@@ -1470,7 +1485,7 @@ void EspMosaicoHardware::FlushTask(void* context) {
             if (needs_full_refresh)
                 dirty = {0, 0, mosaico_board::kWidth - 1, mosaico_board::kHeight - 1};
             completed = self->TransferArea(dirty, pixels, mosaico_board::kWidth * sizeof(uint16_t),
-                                            content, source, frame_id);
+                                            content, source, frame_id, ui);
         }
         if (!content) {
             // A failed diagnostic stripe must request a clean recovery frame
@@ -2013,8 +2028,10 @@ void EspMosaicoHardware::ShowInitialFrame() {
     lv_refr_now(display_);
     WaitForFlush();
     xSemaphoreTake(panel_mutex_, portMAX_DELAY);
-    if (displayed_frame_valid_)
+    if (displayed_frame_valid_) {
+        if (!panel_on_ && te_ready_) (void)xSemaphoreTake(te_ready_, 0);
         panel_on_ = esp_lcd_panel_disp_on_off(panel_, true) == ESP_OK;
+    }
     xSemaphoreGive(panel_mutex_);
     UpdateInteractivity();
     lv_unlock();
@@ -2120,10 +2137,11 @@ void EspMosaicoHardware::PublishDiagnostics() {
              static_cast<unsigned long>(scan_overruns_.load()),
              std::time(nullptr) >= 1577836800,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
-    ESP_LOGI(kTag, "ui_transfer compact_total=%lu compact_enabled=%d draw_rows=%u",
+    ESP_LOGI(kTag, "ui_transfer compact_total=%lu compact_enabled=%d draw_rows=%u queued_te=%lu",
              static_cast<unsigned long>(compact_transfers_.load()),
              compact_te_enabled_.load(),
-             static_cast<unsigned>(mosaico_board::kDrawBufferRows));
+             static_cast<unsigned>(mosaico_board::kDrawBufferRows),
+             static_cast<unsigned long>(te_queued_edges_.load()));
     ESP_LOGI(kTag, "transfer_path psram_direct=%lu staged=%lu enabled=%d",
              static_cast<unsigned long>(direct_dma_transfers_.load()),
              static_cast<unsigned long>(staged_dma_transfers_.load()), kDirectPsramDma);

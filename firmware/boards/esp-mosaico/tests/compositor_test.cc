@@ -901,6 +901,24 @@ void TestPackedScanTiming() {
     assert(!mosaico_board::PlanTransfer(video, 16960, 540, false, true).compact);
 }
 
+void TestQueuedTeTiming() {
+    using mosaico_board::CanUseQueuedRows;
+    using mosaico_board::PlanTransfer;
+    constexpr uint32_t period = 16931, blank = 800;
+    const auto whole = PlanTransfer(lv_area_t{0, 0, 479, 479}, period, blank);
+    assert(CanUseQueuedRows(whole, 0, period, blank));
+    assert(!CanUseQueuedRows(whole, whole.start_us + 1, period, blank));
+    const auto lower = PlanTransfer(lv_area_t{0, 200, 479, 400}, period, blank);
+    assert(lower.start_us > 5000);
+    assert(CanUseQueuedRows(lower, lower.start_us, period, blank));
+    assert(!CanUseQueuedRows(lower, lower.start_us + 1, period, blank));
+    assert(!CanUseQueuedRows(lower, period, period, blank));
+    assert(!CanUseQueuedRows(lower, 0, 0, blank));
+    assert(!CanUseQueuedRows(lower, 0, period, period / 3));
+    const auto strip = PlanTransfer(lv_area_t{200, 0, 279, 479}, period, blank, true, true);
+    assert(strip.compact && !CanUseQueuedRows(strip, 0, period, blank));
+}
+
 void TestCompactTransferTiming() {
     using mosaico_board::PlanTransfer;
     const lv_area_t top = {201, 0, 278, 39};
@@ -1548,6 +1566,7 @@ int main() {
     TestPipelinedSnapshot();
     TestPartialRefreshAndWidenedScanout();
     TestCompactTransferTiming();
+    TestQueuedTeTiming();
     TestPackedScanTiming();
     TestExchangedFramesAndUiTransition();
     TestAudioWriteRecovery();

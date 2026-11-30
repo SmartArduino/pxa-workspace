@@ -513,9 +513,11 @@ App installation updates only the app package; these changes require flashing
 the rebuilt board firmware before retrying `tools/dev.sh device`.
 
 TE is connected to GPIO43. CO5300 mode 0 drives TE high during vertical blanking.
-Both edges are observed to measure the blanking duration; refresh waits for a
-fresh falling edge. Full-row transfers then wait for the panel to scan the first
-affected row. At 48 MHz, writing complete rows is slower than the approximately 60 Hz panel scan. The
+Both edges are observed to measure the blanking duration. A retained LVGL
+refresh can reuse a pending falling edge for unrotated, contiguous full-row
+DMA if panel timing is known and the scheduled start is still ahead. Full-row
+transfers wait for the panel to scan the first affected row. At 48 MHz,
+writing complete rows is slower than the approximately 60 Hz panel scan. The
 writer follows the current scan and must finish before the following scan
 reaches those rows. Starting this slow writer at TE rising can instead put new
 pixels at the top and old pixels at the bottom, producing a stable tear line.
@@ -528,7 +530,7 @@ so profiling fields fit PXADB's 320-byte log payload. Rendering duration exclude
 waiting for the previous snapshot; transfer duration excludes TE waiting.
 `surface_stats` separates direct raster/acquire, compose and snapshot-copy
 time, and counts PPA/CPU direct frames and accelerated background fills.
-`ui_transfer` adds `compact_total`, `compact_enabled` and `draw_rows`.
+`ui_transfer` adds `compact_total`, `compact_enabled`, `draw_rows` and `queued_te`.
 The compact counter is cumulative since boot (32-bit wrap); `fps` counts panel
 completions within the log interval.
 GameRender presentation telemetry is recorded at actual transfer completion,

@@ -140,6 +140,21 @@ struct TransferPlan {
     bool compact;
 };
 
+constexpr uint32_t kFreshTeAgeUs = 2000;
+
+constexpr bool KnownTeTiming(uint32_t period_us, uint32_t blank_us) {
+    return period_us >= 12000 && period_us <= 25000 && blank_us < period_us / 3;
+}
+
+// A queued edge can still be used before the normal full-row start.
+// Keep the same scan window as a refresh that waited for a fresh edge.
+template <typename Area>
+bool CanUseQueuedRows(const TransferPlan<Area>& plan, uint32_t age_us,
+                      uint32_t period_us, uint32_t blank_us) {
+    return !plan.compact && KnownTeTiming(period_us, blank_us) &&
+           age_us < period_us && age_us <= plan.start_us;
+}
+
 // The rectangles have already been clipped to the physical display.
 constexpr uint32_t RowsPerStagedBand(uint32_t width) {
     return std::min<uint32_t>(kTransferRows, kStagingBytes / (width * sizeof(uint16_t)));
@@ -153,7 +168,7 @@ template <typename Area>
 TransferPlan<Area> PlanTransfer(Area dirty, uint32_t period_us, uint32_t blank_us,
                                 bool compact_enabled = true, bool packed = false) {
     RoundDisplayArea(&dirty);
-    const bool known = period_us >= 12000 && period_us <= 25000 && blank_us < period_us / 3;
+    const bool known = KnownTeTiming(period_us, blank_us);
     const uint32_t period = known ? period_us : 16667;
     const uint32_t active = known ? period - blank_us : period;
     const uint32_t guard = 250;
