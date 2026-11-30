@@ -148,17 +148,21 @@ static pxa_status_t load_gba_module(gba_context_t *gba, const char *root,
 #endif
 
 static pxa_status_t init_gba(gba_context_t *gba, unsigned mode, const char *root) {
-    pxa_gba_query_fn query;
-    if (mode == PXA_NATIVE_GBA_DYNAMIC) {
+    pxa_gba_query_fn query = NULL;
 #ifdef CONFIG_PXA_NATIVE_GBA_DYNAMIC
+    if (mode != PXA_NATIVE_GBA_STATIC) {
         pxa_status_t status = load_gba_module(gba, root, &query);
-        if (status) return status;
+        if (!status) mode = PXA_NATIVE_GBA_DYNAMIC;
+        else if (mode == PXA_NATIVE_GBA_DYNAMIC ||
+                 (status != PXA_STATUS_NOT_FOUND && status != PXA_STATUS_UNSUPPORTED)) return status;
+    }
 #else
-        (void)root;
-        return PXA_STATUS_UNSUPPORTED;
+    (void)root;
 #endif
-    } else {
+    if (!query) {
 #ifdef CONFIG_PXA_NATIVE_GBA_STATIC
+        if (mode == PXA_NATIVE_GBA_DYNAMIC) return PXA_STATUS_UNSUPPORTED;
+        mode = PXA_NATIVE_GBA_STATIC;
         query = pxa_gba_query_backend;
 #else
         return PXA_STATUS_UNSUPPORTED;
@@ -190,10 +194,18 @@ pxa_status_t pxa_esp_native_gba_open(pxa_runtime_t *runtime, pxa_component_t com
     const pxa_message_view_t *message, const char *identity, const char *root) {
     static const char allowed[] = CONFIG_PXA_NATIVE_GBA_PUBLISHER ":" PXA_NATIVE_GBA_APP;
     if (strcmp(identity, allowed) || !*root) return PXA_STATUS_DENIED;
+    if (message->opcode == PXA_NATIVE_GBA_PROBE) {
+        if (message->payload.size || message->request_token) return PXA_STATUS_INVALID_ARGUMENT;
+#if defined(CONFIG_PXA_NATIVE_GBA_STATIC) || defined(CONFIG_PXA_NATIVE_GBA_DYNAMIC)
+        return PXA_STATUS_OK;
+#else
+        return PXA_STATUS_UNSUPPORTED;
+#endif
+    }
     if (message->opcode != PXA_NATIVE_GBA_OPEN || !message->request_token) return PXA_STATUS_UNSUPPORTED;
     const uint8_t *data = message->payload.data;
     if (message->payload.size != PXA_NATIVE_GBA_OPEN_BYTES || data[0] != PXA_NATIVE_GBA_ABI ||
-        (data[1] != PXA_NATIVE_GBA_STATIC && data[1] != PXA_NATIVE_GBA_DYNAMIC) || data[2] || data[3])
+        data[1] > PXA_NATIVE_GBA_DYNAMIC || data[2] || data[3])
         return PXA_STATUS_INVALID_ARGUMENT;
     const uint32_t size = pxa_read_u32(data + PXA_NATIVE_GBA_OPEN_ROM_BYTES);
     const pxa_handle64_t rom = pxa_read_u64(data + PXA_NATIVE_GBA_OPEN_ROM_HANDLE);

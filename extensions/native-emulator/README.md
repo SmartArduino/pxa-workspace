@@ -24,12 +24,27 @@ extensions/native-emulator/tools/package_probe.sh "$artifacts" \
 
 ## GBA 原生后端
 
-独立测试应用 `pxa-gba-native` 复用 GBA 的 ROM 库、触控、窗口、声音和电池存档前端。它通过服务 `33029` 调用 MIT 的 SkyEmu GBA 核心，BIOS 使用 MIT 的 Cult-of-GBA 实现。普通 `pxa-gba` 仍使用自身的 gpSP 内核。两个应用有各自的私有数据目录，原生版支持电池存档，即时快照由普通版提供。
+`pxa-gba` 的各目标分包共用应用 ID、签名身份、发布版本和私有数据目录。默认使用应用内的 gpSP 内核。支持原生服务的固件会在游戏库显示内核选择按钮，切换后从下一款打开的游戏生效。原生服务 `33029` 使用 MIT 的 SkyEmu GBA 核心和 MIT 的 Cult-of-GBA BIOS。原生后端打开失败时，应用自动用 gpSP 重开同一 ROM。两个核心各自使用电池存档文件，gpSP 继续读取原有电池存档和即时快照。
 
 - ESPP4-A 和 ESP-Mosaico 可用 `CONFIG_PXA_NATIVE_GBA=y` 和 `CONFIG_PXA_NATIVE_GBA_STATIC=y` 将核心链接进实验固件。`CONFIG_PXA_NATIVE_GBA_PUBLISHER` 填应用签名公钥的 SHA-256 指纹。
 - P4 v3.2 还可启用 `CONFIG_PXA_NATIVE_GBA_DYNAMIC=y` 和 `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`。构建产物 `esp-idf/pxa/gba.esp32-p4.pxn` 随应用资产分发，固件批准该镜像的精确哈希。仅测试动态路径时，可关闭 `CONFIG_PXA_NATIVE_GBA_STATIC` 以节省固件中的核心代码空间。
-- 使用 `tools/package_gba.sh esp-mosaico static <产物目录>` 或 `tools/package_gba.sh espp4-a dynamic <产物目录> <模块镜像>` 生成对应签名包。脚本通过 `PXA_SIGNING_KEY` 读取签名密钥，通过 `PXA_APPS_SOURCE_ROOT` 选择前端源码目录。配置默认关闭，机器码在 Host 权限级别运行。
+
+### 构建商城分包
+
+在工作区的产物目录准备独立的发行工作区，使用支持 P4 v3.2 编译配置的 PXA DevKit。将 `pxn` 指向同版本 P4 固件生成的 `gba.esp32-p4.pxn`，将 `devkit` 指向发行用 DevKit 的绝对路径。省略镜像参数可构建静态后端发行包。脚本从 `local/pxa-apps` 复制前端，也可通过 `PXA_APPS_SOURCE_ROOT` 指定源码。
+
+```sh
+out="$PWD/local/artifacts/gba-store-variants/$(date +%Y%m%d-%H%M%S)"
+app=$(extensions/native-emulator/tools/package_gba.sh "$out" "$pxn")
+kit="$PWD/deps/pxa-system/ai"
+uv run --locked --project "$kit" "$kit/agent.py" --workspace "$out" setup \
+  --engine native --sdk "$devkit" --sdk-version "$(cat "$devkit/VERSION")" --no-mcp --no-smoke
+"$devkit/bin/pxa" build "$app" --target wasm --offline --update-lock --output "$out/local/artifacts/lock-check"
+"$out/.pxa/pxa" store build "$app" --targets esp32p4 esp32s31 esp32s3
+```
+
+构建前通过 `PXA_SIGNING_KEY` 指定已有的 `pxa-gba` 发布密钥，指纹须与原生固件配置一致。首次构建更新暂存项目的 `pxa.lock`，后续构建复用缓存。SDK 会为各个 AOT 目标和通用 Wasm 生成独立签名包。只有 P4 分包包含 `.pxn` 和对应 MIT 许可，模块哈希是签名包内容的一部分。发布时把本次暂存项目和构建输出的 `packages.json` 交给 `store publish-targets`，整组归入商城的同一个 `pxa-gba` 版本。
 
 打开会话时，Host 检查签名应用和 ROM 文件句柄，完成 ROM 校验与保存类型探测，返回专属句柄。ROM 缓存按 32 KiB 页读取，最多 32 页。Host 在打开时取得并保存核心的逐帧函数，静态和动态路径随后使用同一个 `STEP` ABI。一次 `pxa_io()` 包含按键和输出标记，RGB565 和 PCM 直接写入调用借出的缓冲。可跳过画面输出或静音，模拟时间和音频状态继续推进。会话关闭时释放分页缓存和核心状态，动态路径同时释放可执行映射。
 
-原生模式目前以独立签名应用和经批准的核心验证加载方式与性能。应用签名、批准哈希和映射检查都在打开阶段。公开分发可执行插件还需要独立运行权限与更新策略。
+原生服务在固件中默认关闭。应用签名、模块批准哈希和可执行映射检查均在打开阶段完成。机器码以 Host 权限运行，固件只执行其构建时批准的镜像。在具备静态核心的固件中，缺少动态模块时可使用静态核心。

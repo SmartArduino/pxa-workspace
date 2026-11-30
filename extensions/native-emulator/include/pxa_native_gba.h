@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PXA_NATIVE_GBA_APP "pxa-gba-native"
+#define PXA_NATIVE_GBA_APP "pxa-gba"
 #define PXA_NATIVE_GBA_SERVICE 33029u
 #define PXA_NATIVE_GBA_ABI 1u
 #define PXA_NATIVE_GBA_IMAGE "gba.esp32-p4.pxn"
@@ -18,9 +18,11 @@
 
 enum {
     PXA_NATIVE_GBA_OPEN = 1,
+    PXA_NATIVE_GBA_PROBE = 2,
     PXA_NATIVE_GBA_STEP = 1,
     PXA_NATIVE_GBA_BATTERY_READ = 2,
     PXA_NATIVE_GBA_BATTERY_WRITE = 3,
+    PXA_NATIVE_GBA_AUTO = 0,
     PXA_NATIVE_GBA_STATIC = 1,
     PXA_NATIVE_GBA_DYNAMIC = 2,
     PXA_NATIVE_GBA_VIDEO = 1,
