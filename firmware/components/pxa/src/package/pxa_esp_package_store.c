@@ -1371,12 +1371,9 @@ static __attribute__((noinline)) void collect_legacy_locator(const pxa_posix_app
 }
 /* The authenticated local record pins this manifest digest. The human name
  * is accepted only from a file whose bytes match that signed manifest. */
-static bool installed_publisher_profile(const char *root,const pxa_package_manifest_t *manifest,
+static bool installed_publisher_profile(const char *root,const pxa_package_file_t *file,
     pxa_publisher_profile_t *profile) {
     const char *relative=PXA_PUBLISHER_PROFILE_PATH;
-    const pxa_package_file_t *file=pxa_package_file_find(manifest,
-        (pxa_bytes_t){(const uint8_t *)relative,strlen(relative)});
-    if(!file || file->size>PXA_PUBLISHER_PROFILE_BYTES)return false;
     char path[PXA_ESP_PACKAGE_MAX_ASSET_PATH];uint8_t bytes[PXA_PUBLISHER_PROFILE_BYTES],hash[32];
     int n=snprintf(path,sizeof(path),"%s/%s",root,relative);
     if(n<0 || (size_t)n>=sizeof(path))return false;
@@ -1480,7 +1477,36 @@ static void normalize_publisher_directories(void) {
     }
     heap_caps_free(volumes);
 }
-typedef struct {uint64_t epoch;size_t rejected;} volume_catalog_context_t;
+typedef struct {
+    uint64_t epoch;
+    size_t rejected;
+    uint8_t profile_publisher[PXA_PACKAGE_DIGEST_BYTES];
+    uint8_t profile_digest[PXA_PACKAGE_DIGEST_BYTES];
+    uint64_t profile_size;
+    char profile_handle[sizeof(((pxa_esp_package_entry_t *)0)->publisher_handle)];
+} volume_catalog_context_t;
+
+static void catalog_publisher_handle(volume_catalog_context_t *scan,
+    pxa_esp_package_entry_t *entry, const pxa_package_manifest_t *manifest) {
+    static const char relative[] = PXA_PUBLISHER_PROFILE_PATH;
+    const pxa_package_file_t *file = pxa_package_file_find(
+        manifest, (pxa_bytes_t){(const uint8_t *)relative, sizeof(relative) - 1});
+    if (!file || file->size > PXA_PUBLISHER_PROFILE_BYTES) return;
+    /* Volume homes group sibling apps together. Reuse a verified profile
+     * only when this app's authenticated manifest pins the same bytes. */
+    if (!scan->profile_handle[0] || scan->profile_size != file->size ||
+        memcmp(scan->profile_publisher, entry->publisher_key_id, sizeof(scan->profile_publisher)) ||
+        memcmp(scan->profile_digest, file->sha256, sizeof(scan->profile_digest))) {
+        pxa_publisher_profile_t profile;
+        if (!installed_publisher_profile(entry->root, file, &profile)) return;
+        memcpy(scan->profile_publisher, entry->publisher_key_id, sizeof(scan->profile_publisher));
+        memcpy(scan->profile_digest, file->sha256, sizeof(scan->profile_digest));
+        scan->profile_size = file->size;
+        snprintf(scan->profile_handle, sizeof(scan->profile_handle), "%s", profile.handle);
+    }
+    memcpy(entry->publisher_handle, scan->profile_handle, sizeof(entry->publisher_handle));
+}
+
 static int catalog_volume_home(void *context,const pxa_posix_app_home_t *home) {
     volume_catalog_context_t *scan=context;pxa_package_manifest_t *manifest=NULL;
     char root[PXA_ESP_PACKAGE_MAX_PATH],path[PXA_ESP_PACKAGE_MAX_ASSET_PATH],identity[PXA_ESP_PACKAGE_MAX_IDENTITY];
@@ -1515,9 +1541,8 @@ static int catalog_volume_home(void *context,const pxa_posix_app_home_t *home) {
     snprintf(entry->storage_key,sizeof(entry->storage_key),"%s",home->locator);
     if(!archived) {
         update_installed_metadata(entry,manifest);
-        pxa_publisher_profile_t profile={0};
-        if(installed_publisher_profile(root,manifest,&profile))snprintf(entry->publisher_handle,sizeof(entry->publisher_handle),"%s",profile.handle);
         snprintf(entry->root,sizeof(entry->root),"%s",root);
+        catalog_publisher_handle(scan,entry,manifest);
     } else {
         entry->root[0]=0;
         /* A cold archive has no package metadata to localize. Keep its signed
@@ -1536,7 +1561,7 @@ static void scan_volume_homes(void) {
         pxa_esp_installations_t *owner=NULL;size_t invalid=0;
         if(volumes[i].state!=PXA_VOLUME_READY || volumes[i].ambiguous)continue;
         pxa_status_t status=pxa_esp_installations_open(volumes[i].mount_epoch,&owner);
-        volume_catalog_context_t scan={volumes[i].mount_epoch,0};
+        volume_catalog_context_t scan={.epoch=volumes[i].mount_epoch};
         if(status==PXA_STATUS_OK)status=pxa_esp_installations_visit(owner,catalog_volume_home,&scan,&invalid);
         (void)pxa_esp_installations_close(&owner);
         if(status!=PXA_STATUS_OK || invalid || scan.rejected)
@@ -2371,7 +2396,7 @@ pxa_status_t pxa_esp_package_store_commit_move(const pxa_esp_move_approval_t *ap
         if(status==PXA_STATUS_OK || (approval->resources_only && home->record.generation)) {
             pxa_esp_package_entry_t *entry=find_entry(approval->identity);
             if(entry) {entry->installed=0;entry->volume_local=0;entry->ambiguous=0;}
-            volume_catalog_context_t scan={approval->resources_only?approval->source_epoch:target,0};
+            volume_catalog_context_t scan={.epoch=approval->resources_only?approval->source_epoch:target};
             if((!catalog_volume_home(&scan,home) || scan.rejected) && status==PXA_STATUS_OK)status=PXA_STATUS_RESOURCE_LIMIT;
         }
         if(status==PXA_STATUS_OK)normalize_publisher_directories();
@@ -2414,7 +2439,7 @@ pxa_status_t pxa_esp_package_store_move_volume_with_progress(const char *identit
         entry=find_entry(identity);
         if(status==PXA_STATUS_OK) {
             if(entry) {entry->installed=0;entry->volume_local=0;entry->ambiguous=0;}
-            volume_catalog_context_t scan={target_epoch,0};
+            volume_catalog_context_t scan={.epoch=target_epoch};
             if(!catalog_volume_home(&scan,&move->home) || scan.rejected)status=PXA_STATUS_RESOURCE_LIMIT;
         }
         if(status==PXA_STATUS_OK)normalize_publisher_directories();
@@ -2622,7 +2647,7 @@ pxa_status_t pxa_esp_package_store_install_file_on_volume(const char *source,uin
     status=pxa_esp_installations_install(owner,source,locator,&approved,expected,digest,&plan,NULL,NULL,&result,&home);
     if(status==PXA_STATUS_OK && resolve_duplicate)status=retain_legacy_duplicate(entry,&home);
     if(status==PXA_STATUS_OK) {
-        volume_catalog_context_t scan={epoch,0};
+        volume_catalog_context_t scan={.epoch=epoch};
         if(!catalog_volume_home(&scan,&home) || scan.rejected)status=PXA_STATUS_RESOURCE_LIMIT;
         if(status==PXA_STATUS_OK && resolve_duplicate) {
             /* Retiring one legacy copy does not silently select between two
@@ -3245,7 +3270,7 @@ pxa_status_t pxa_esp_package_store_commit_install(const char *source,pxa_esp_ins
     if(status==PXA_STATUS_OK)status=pxa_esp_installations_install(owner,source,approval->locator,&approval->record,
         approval->expected_generation,approval->manifest_sha256,&approval->plan,NULL,NULL,&result,home);
     if(status==PXA_STATUS_OK) {
-        volume_catalog_context_t scan={approval->plan.app_mount_epoch,0};
+        volume_catalog_context_t scan={.epoch=approval->plan.app_mount_epoch};
         if(!catalog_volume_home(&scan,home) || scan.rejected)status=PXA_STATUS_RESOURCE_LIMIT;
     }
 done:
