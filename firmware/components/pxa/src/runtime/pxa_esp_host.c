@@ -4661,6 +4661,14 @@ static void complete_runtime_permission_prompt(uint32_t prompt_id,
         ESP_LOGW(PXA_ESP_HOST_TAG,
                  "Runtime permission completion failed: prompt=%u status=%d",
                  (unsigned)prompt_id, (int)status);
+        /* The dialog is already dismissed. A failed policy write leaves
+         * the request pending so a Host can retry. Resolve it without an
+         * authority here so the app can offer its own retry. */
+        if (granted && pxa_permission_prompt_complete(
+                g_host.activation.services.permission, pending.component,
+                pending.request_token, PXA_PERMISSION_DENY) == PXA_STATUS_OK) {
+            (void)drain_events(pending.component);
+        }
     }
     pxa_esp_surface_runtime_modal_leave();
 }
