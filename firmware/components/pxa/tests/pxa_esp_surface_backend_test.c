@@ -304,7 +304,9 @@ static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
         assert(!pxa_esp_surface_acquire_prepared(&first, false));
         pxa_esp_surface_set_presentation_visible(true);
         assert(!pxa_esp_surface_has_pending_raster_draw());
-        assert(pxa_esp_surface_acquire_prepared(&first, true));
+        /* Resuming presentation still requires a fresh frame for direct scanout. */
+        assert(!pxa_esp_surface_acquire_prepared(&first, true));
+        assert(pxa_esp_surface_acquire_prepared(&first, false));
         pxa_write_u64(draw + 20, 2);
         pxa_write_u16(draw + PXA_RASTER_DRAW_HEADER_BYTES + 4, 0x2222);
         assert(backend->submit(NULL, surface, draw, sizeof(draw)) == 0);
