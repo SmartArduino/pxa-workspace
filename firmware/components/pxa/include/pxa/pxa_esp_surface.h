@@ -305,6 +305,8 @@ void pxa_esp_surface_take_input_metrics(
 void pxa_esp_surface_take_display_input_metrics(
     pxa_esp_surface_input_metrics_t *metrics);
 bool pxa_esp_surface_acquire_latest(pxa_esp_surface_frame_t *frame);
+/* Read-only lease on the current frame, or on the first pending frame when
+ * system UI covers the app. The preview does not consume a submission. */
 bool pxa_esp_surface_acquire_current_for_preview(
     pxa_esp_surface_frame_t *frame);
 /* Atomically acquires only a frame eligible to resume direct scanout. Unlike

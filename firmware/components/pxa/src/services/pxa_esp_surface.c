@@ -252,7 +252,8 @@ static pxa_esp_surface_input_metrics_t g_input_metrics;
 static uint32_t latency_us(uint64_t started_us, uint64_t finished_us);
 static bool materialize_latest_raster_draw(void);
 static bool render_raster_draw(pxa_esp_surface_t *borrowed_surface,
-    const uint8_t *borrowed_bytes, size_t borrowed_size, pxa_status_t *result);
+    const uint8_t *borrowed_bytes, size_t borrowed_size, pxa_status_t *result,
+    bool for_preview);
 
 static bool perf_surface_matches_locked(pxa_esp_surface_t *surface) {
     if (g_perf == NULL || !g_perf->active || g_perf->info.display_mode ||
@@ -1029,8 +1030,9 @@ static pxa_status_t present_surface_buffer(
         return PXA_STATUS_BAD_STATE;
     }
     if (surface->pending != PXA_ESP_SURFACE_NONE &&
-        !enqueue_release_locked(surface, surface->pending,
-                                surface->pending_frame_id)) {
+        (surface->pending == surface->acquired ||
+         !enqueue_release_locked(surface, surface->pending,
+                                 surface->pending_frame_id))) {
         taskEXIT_CRITICAL(&g_surface_lock);
         return PXA_STATUS_WOULD_BLOCK;
     }
@@ -1580,7 +1582,7 @@ static pxa_status_t raster_submit_surface(void *context,
         ++surface->writer_active;
         taskEXIT_CRITICAL(&g_surface_lock);
         status = PXA_STATUS_WOULD_BLOCK;
-        (void)render_raster_draw(surface, bytes, size, &status);
+        (void)render_raster_draw(surface, bytes, size, &status, false);
         taskENTER_CRITICAL(&g_surface_lock);
         --surface->writer_active;
         if (surface->closing) status = PXA_STATUS_CANCELLED;
@@ -2471,7 +2473,8 @@ static void execute_raster_draw_list(
 }
 
 static bool render_raster_draw(pxa_esp_surface_t *borrowed_surface,
-    const uint8_t *borrowed_bytes, size_t borrowed_size, pxa_status_t *result) {
+    const uint8_t *borrowed_bytes, size_t borrowed_size, pxa_status_t *result,
+    bool for_preview) {
     pxa_esp_surface_t *surface;
     pxa_raster_resources_t resources;
     pxa_raster_bindings_t bindings;
@@ -2507,8 +2510,10 @@ static bool render_raster_draw(pxa_esp_surface_t *borrowed_surface,
     taskENTER_CRITICAL(&g_surface_lock);
     surface = borrowed_surface != NULL ? borrowed_surface : g_surface;
     if (g_materialize_active || !g_host_visible || !g_display_unlocked || g_debug_install_hidden ||
-        !g_presentation_visible || surface == NULL || surface->closing ||
+        (!g_presentation_visible && !for_preview) || surface == NULL || surface->closing ||
         !surface->layer.visible ||
+        (for_preview && (g_presentation_visible ||
+            surface->current != PXA_ESP_SURFACE_NONE || surface->pending != PXA_ESP_SURFACE_NONE)) ||
         (surface->flags & PXA_ESP_SURFACE_FLAG_GAME_RENDER) == 0 ||
         (borrowed_bytes == NULL && surface->raster_draw_pending == PXA_ESP_SURFACE_NONE) ||
         surface->raster_draw_rendering != PXA_ESP_SURFACE_NONE) {
@@ -2737,7 +2742,7 @@ static bool render_raster_draw(pxa_esp_surface_t *borrowed_surface,
 }
 
 static bool materialize_latest_raster_draw(void) {
-    return render_raster_draw(NULL, NULL, 0, NULL);
+    return render_raster_draw(NULL, NULL, 0, NULL, false);
 }
 
 static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
@@ -2761,14 +2766,15 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
     if (prepare_raster && !current_only) (void)materialize_latest_raster_draw();
     taskENTER_CRITICAL(&g_surface_lock);
     surface = g_surface;
-    if (!g_host_visible || !g_display_unlocked || !g_presentation_visible || g_debug_install_hidden || surface == NULL ||
+    if (!g_host_visible || !g_display_unlocked || (!g_presentation_visible && !current_only) ||
+        g_debug_install_hidden || surface == NULL ||
         surface->closing ||
         !surface->layer.visible ||
         g_acquired_surface != NULL ||
         surface->acquire_active ||
-        (current_only ? surface->current == PXA_ESP_SURFACE_NONE :
-         (surface->pending == PXA_ESP_SURFACE_NONE &&
-          surface->current == PXA_ESP_SURFACE_NONE))) {
+        (surface->current == PXA_ESP_SURFACE_NONE &&
+         (surface->pending == PXA_ESP_SURFACE_NONE ||
+          (current_only && g_presentation_visible)))) {
         taskEXIT_CRITICAL(&g_surface_lock);
         return false;
     }
@@ -2814,11 +2820,16 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
         surface->acquired_input_timestamp_us =
             surface->pending_input_timestamp_us;
         surface->pending_input_timestamp_us = 0;
-    } else {
+    } else if (surface->current != PXA_ESP_SURFACE_NONE) {
         index = surface->current;
         surface->acquired_frame_id = surface->current_frame_id;
         surface->acquired_input_timestamp_us =
             surface->current_input_timestamp_us;
+    } else {
+        /* Recents can cover a starting app before its first scanout. Borrow
+         * its pending pixels without consuming the display's submission. */
+        index = surface->pending;
+        surface->acquired_frame_id = surface->pending_frame_id;
     }
     surface->acquired = (int8_t)index;
     surface->acquire_active = 1;
@@ -2941,7 +2952,11 @@ bool pxa_esp_surface_acquire_latest(pxa_esp_surface_frame_t *frame) {
 
 bool pxa_esp_surface_acquire_current_for_preview(
     pxa_esp_surface_frame_t *frame) {
-    return acquire_latest(frame, false, true, false, false, false);
+    if (acquire_latest(frame, false, true, false, false, false)) return true;
+    /* A queued game may start behind Recents. Produce just its first frame
+     * on demand, leaving it pending and keeping presentation suspended. */
+    return frame != NULL && render_raster_draw(NULL, NULL, 0, NULL, true) &&
+           acquire_latest(frame, false, true, false, false, false);
 }
 
 bool pxa_esp_surface_acquire_latest_for_direct(

@@ -340,6 +340,70 @@ bool ReadMemoryInfo(void*, uint64_t* available_bytes, uint64_t* total_bytes) {
     return *total_bytes != 0;
 }
 
+bool FullscreenPreview(const pxa_esp_surface_frame_t& frame, uint32_t width,
+                       uint32_t height) {
+    return frame.visible && frame.pixels != nullptr &&
+        frame.format == PXA_SURFACE_FORMAT_RGB565 &&
+        (frame.flags & PXA_SURFACE_FLAG_PREFER_DIRECT_SCANOUT) != 0 &&
+        frame.x == 0 && frame.y == 0 && frame.width != 0 &&
+        frame.height != 0 && width % frame.width == 0 &&
+        height % frame.height == 0 && width / frame.width == height / frame.height &&
+        frame.opaque_ui_region_count == 0 &&
+        frame.stride_bytes >= frame.width * sizeof(uint16_t);
+}
+
+lv_draw_buf_t* CaptureTaskSurface(void*, const pxsys_rect_t* viewport,
+                                uint32_t step) {
+    auto* display = lv_display_get_default();
+    if (display == nullptr) return nullptr;
+    const uint32_t width = lv_display_get_horizontal_resolution(display);
+    const uint32_t height = lv_display_get_vertical_resolution(display);
+    if (viewport->x < 0 || viewport->y < 0 ||
+        static_cast<uint32_t>(viewport->x) + viewport->width > width ||
+        static_cast<uint32_t>(viewport->y) + viewport->height > height)
+        return nullptr;
+    pxa_esp_surface_frame_t frame = {};
+    if (!pxa_esp_surface_acquire_current_for_preview(&frame)) return nullptr;
+    lv_draw_buf_t* preview = nullptr;
+    if (FullscreenPreview(frame, width, height)) {
+        preview = lv_draw_buf_create((viewport->width + step - 1) / step,
+            (viewport->height + step - 1) / step, LV_COLOR_FORMAT_RGB565,
+            LV_STRIDE_AUTO);
+    }
+    if (preview != nullptr) {
+        const auto& plane = frame.ui_alpha_plane;
+        const uint32_t scale = width / frame.width;
+        for (uint32_t y = 0; y < preview->header.h; ++y) {
+            const int32_t sy = viewport->y + y * step;
+            const auto* pixels = reinterpret_cast<const uint16_t*>(
+                frame.pixels + (sy / scale) * frame.stride_bytes);
+            auto* dst = static_cast<uint16_t*>(lv_draw_buf_goto_xy(preview, 0, y));
+            const bool blend = !frame.suppress_guest_alpha && plane.visible &&
+                plane.pixels != nullptr && plane.alpha != nullptr && sy >= plane.y &&
+                sy < plane.y + plane.height;
+            if (!blend && scale == step) {
+                std::memcpy(dst, pixels + viewport->x / scale,
+                            preview->header.w * sizeof(*dst));
+                continue;
+            }
+            const auto* overlay = blend ? reinterpret_cast<const uint16_t*>(
+                reinterpret_cast<const uint8_t*>(plane.pixels) +
+                (sy - plane.y) * plane.pixel_stride_bytes) : nullptr;
+            const auto* alpha = blend ? plane.alpha + (sy - plane.y) * plane.alpha_stride_bytes : nullptr;
+            for (uint32_t x = 0; x < preview->header.w; ++x) {
+                const int32_t sx = viewport->x + x * step;
+                const uint16_t pixel = pixels[sx / scale];
+                dst[x] = blend && sx >= plane.x && sx < plane.x + plane.width ?
+                    pxa_esp_surface_blend_alpha_pixel(pixel, overlay[sx - plane.x],
+                        alpha[sx - plane.x], plane.opacity) : pixel;
+            }
+        }
+        lv_draw_buf_flush_cache(preview, nullptr);
+    }
+    pxa_esp_surface_release_frame(frame.lease);
+    return preview;
+}
+
 bool CopySurfacePreview(lv_draw_buf_t* image, int32_t screen_x,
                            int32_t screen_y, uint32_t content_width,
                            uint32_t content_height, uint32_t padding,
@@ -350,14 +414,7 @@ bool CopySurfacePreview(lv_draw_buf_t* image, int32_t screen_x,
     uint32_t stride = 0;
     uint32_t scale = 1;
     if (pxa_esp_surface_acquire_current_for_preview(&frame)) {
-        if (frame.visible && frame.format == PXA_SURFACE_FORMAT_RGB565 &&
-            (frame.flags & PXA_SURFACE_FLAG_PREFER_DIRECT_SCANOUT) != 0 &&
-            frame.x == 0 && frame.y == 0 && frame.width != 0 &&
-            frame.height != 0 && display_width % frame.width == 0 &&
-            display_height % frame.height == 0 &&
-            display_width / frame.width == display_height / frame.height &&
-            frame.opaque_ui_region_count == 0 &&
-            frame.stride_bytes >= frame.width * sizeof(uint16_t)) {
+        if (FullscreenPreview(frame, display_width, display_height)) {
             pixels = frame.pixels;
             stride = frame.stride_bytes;
             scale = display_width / frame.width;
@@ -1484,6 +1541,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.memory_info = ReadMemoryInfo;
         ui_config.preview_overlay = OverlaySurfacePreview;
         ui_config.capture_application = CaptureApplicationSurface;
+        ui_config.capture_task_preview = CaptureTaskSurface;
         ui_config.interrupt_launch_animation = pxa_host_interrupt_launch_animation;
         ui_config.application_presentation_changed = [](void*, bool visible) {
             pxa_esp_surface_set_presentation_visible(visible);
