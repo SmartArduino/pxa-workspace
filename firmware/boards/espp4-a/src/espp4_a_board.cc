@@ -125,7 +125,8 @@ private:
     bool RegisterInteraction();
     bool Pointers();
     void CancelPointers();
-    void Sd();
+    int64_t BeginSdPowerCycle();
+    void MountSd(int64_t power_on_at_us);
     void Loop();
     void Input();
     bool Wake();
@@ -170,7 +171,6 @@ private:
     uint64_t completed_ = 0, completed_us_ = 0;
     bool frame_valid_ = false, capture_refresh_ = false;
     std::atomic<bool> backlight_ready_{false};
-    uint64_t boot_visible_us_ = 0;
     unsigned missed_surfaces_ = 0;
     espp4_a::RotationEngine rotation_engine_;
     uint64_t compose_us_ = 0, rotation_us_ = 0;
@@ -322,6 +322,7 @@ bool Board::Initialize() {
         // Nested native-widget redraws (for example Sibo's learning pages)
         // exceed 9 KiB in LVGL's style/event traversal.
         "espp4_ui", 16384, this, 4, &ui_task_, 0) != pdPASS) return false;
+    const int64_t sd_power_on_at = BeginSdPowerCycle();
     if (xTaskCreate([](void* c) {
         auto* b = static_cast<Board*>(c);
         WifiManagerConfig config; config.ssid_prefix = "PXA-ESPP4-A"; config.language = "zh-CN";
@@ -336,13 +337,15 @@ bool Board::Initialize() {
         b->wifi_init_done_.store(true, std::memory_order_release);
         vTaskDelete(nullptr);
     }, "espp4_wifi", 6144, this, 2, nullptr) != pdPASS) return false;
-    // The module initializes the shared SDMMC host for Slot 1. Mount Slot 0
-    // afterwards so that radio setup cannot invalidate the TF bus timing.
+    // Wait for Slot 1 to initialize the shared SDMMC host before mounting
+    // Slot 0. The card can discharge while the radio is starting.
     const int64_t radio_deadline = esp_timer_get_time() + 8000000;
     while (!wifi_init_done_.load(std::memory_order_acquire) && esp_timer_get_time() < radio_deadline)
         vTaskDelay(pdMS_TO_TICKS(10));
-    if (wifi_init_done_) Sd();
-    else ESP_LOGW(kTag, "Radio SDMMC initialization pending; TF mount deferred");
+    if (sd_power_on_at != 0) {
+        if (wifi_init_done_.load(std::memory_order_acquire)) MountSd(sd_power_on_at);
+        else ESP_LOGW(kTag, "Radio SDMMC initialization pending; TF mount deferred");
+    }
     ESP_LOGI(kTag, "ST7102 480x854 DSI 440Mbps / BOOT GPIO35 / UART0 %u",
              unsigned(CONFIG_ESP_CONSOLE_UART_BAUDRATE));
     if (touch_ready_ && !RegisterInteraction())
@@ -688,7 +691,6 @@ void Board::InitialFrame() {
     if (!backlight_ready_.load() && frame_valid_) {
         // Let the TDDI settle with a fully scanned logo, keeping PWM at zero.
         vTaskDelay(pdMS_TO_TICKS(100));
-        boot_visible_us_ = esp_timer_get_time();
         backlight_ready_ = true;
         ApplyBacklight();
         ESP_LOGI(kTag, "Boot logo visible at %lu ms, completed scan=%llu us",
@@ -812,7 +814,16 @@ void Board::CancelPointers() {
     for (unsigned id = 0; id < espp4_a::kTouchPointers; ++id) (void)samples_.Cancel(id);
 }
 
-void Board::Sd() {
+constexpr uint64_t kSdSignals = (1ULL << 39) | (1ULL << 40) | (1ULL << 41) |
+    (1ULL << 42) | (1ULL << 43) | (1ULL << 44);
+
+int64_t Board::BeginSdPowerCycle() {
+    const gpio_config_t detect = {.pin_bit_mask = 1ULL << 45, .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE};
+    if (gpio_config(&detect) != ESP_OK || gpio_get_level(GPIO_NUM_45)) {
+        ESP_LOGI(kTag, "No SD card detected");
+        return 0;
+    }
     // Q1 is a high-side P-MOSFET: high switches VDD33 off. Discharge the
     // card through the CMD/D0-D3 pull-ups, then release its signals.
     // Merely resetting P4 does not reset a card left in a failed transfer.
@@ -821,19 +832,21 @@ void Board::Sd() {
     // UART bridge when an inserted card is powered. Keep SD signal drive unchanged.
     if (gpio_set_level(GPIO_NUM_4, 1) != ESP_OK ||
         gpio_set_drive_capability(GPIO_NUM_4, GPIO_DRIVE_CAP_0) != ESP_OK ||
-        gpio_config(&power) != ESP_OK) return;
-    constexpr uint64_t signals = (1ULL << 39) | (1ULL << 40) | (1ULL << 41) |
-        (1ULL << 42) | (1ULL << 43) | (1ULL << 44);
-    const gpio_config_t discharge = {.pin_bit_mask = signals, .mode = GPIO_MODE_OUTPUT};
-    if (gpio_config(&discharge) != ESP_OK) return;
+        gpio_config(&power) != ESP_OK) return 0;
+    const gpio_config_t discharge = {.pin_bit_mask = kSdSignals, .mode = GPIO_MODE_OUTPUT};
+    if (gpio_config(&discharge) != ESP_OK) return 0;
     for (int pin = 39; pin <= 44; ++pin) gpio_set_level(gpio_num_t(pin), 0);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-    const gpio_config_t release = {.pin_bit_mask = signals, .mode = GPIO_MODE_INPUT};
+    return esp_timer_get_time() + 2000000;
+}
+
+void Board::MountSd(int64_t power_on_at_us) {
+    const int64_t discharge_left = power_on_at_us - esp_timer_get_time();
+    if (discharge_left > 0)
+        vTaskDelay(pdMS_TO_TICKS((discharge_left + 999) / 1000) + 1);
+    const gpio_config_t release = {.pin_bit_mask = kSdSignals, .mode = GPIO_MODE_INPUT};
     if (gpio_config(&release) != ESP_OK || gpio_set_level(GPIO_NUM_4, 0) != ESP_OK) return;
     vTaskDelay(pdMS_TO_TICKS(50));
-    const gpio_config_t detect = {.pin_bit_mask = 1ULL << 45, .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE};
-    if (gpio_config(&detect) != ESP_OK || gpio_get_level(GPIO_NUM_45)) {
+    if (gpio_get_level(GPIO_NUM_45)) {
         ESP_LOGI(kTag, "No SD card inserted"); return;
     }
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -1072,11 +1085,6 @@ void Board::Loop() {
 }
 void Board::Attach(pxsys_standard_system_t* system, pxsys_reference_lvgl_t* ui) {
     system_ = system; ui_ = ui;
-    // CreateSystem holds the display/LVGL locks, so DMA keeps scanning the
-    // logo while the newly built desktop is waiting for its first refresh.
-    const int64_t remaining = 1200000 - (esp_timer_get_time() - int64_t(boot_visible_us_));
-    if (boot_visible_us_ && remaining > 0)
-        vTaskDelay(pdMS_TO_TICKS((remaining + 999) / 1000));
     boot_.Hide();
     if (ui_) (void)pxsys_reference_lvgl_set_lock_changed_callback(ui_, this, [](void* c, bool locked) {
         auto* b = static_cast<Board*>(c);

@@ -367,6 +367,18 @@ bool CopySurfacePreview(lv_draw_buf_t* image, int32_t screen_x,
             pxa_esp_surface_get_present_info(&info) && info.visible &&
             info.format == PXA_SURFACE_FORMAT_RGB565 &&
             !pxa_esp_surface_composition_required()) {
+            // A tightly packed, fullscreen snapshot can receive scanout pixels
+            // directly, without an equally large staging allocation.
+            if (screen_x == 0 && screen_y == 0 && padding == 0 &&
+                content_width == display_width && content_height == display_height &&
+                image->header.w == display_width && image->header.h == display_height &&
+                image->header.stride == display_width * sizeof(uint16_t)) {
+                auto* destination = static_cast<uint16_t*>(lv_draw_buf_goto_xy(image, 0, 0));
+                const bool copied = board->capture_displayed_rgb565(
+                    board->context, destination, count);
+                if (copied) lv_draw_buf_flush_cache(image, nullptr);
+                return copied;
+            }
             captured = static_cast<uint16_t*>(heap_caps_malloc(
                 count * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             if (captured != nullptr &&
@@ -408,13 +420,19 @@ bool CopySurfacePreview(lv_draw_buf_t* image, int32_t screen_x,
                     (y - plane.y) * plane.pixel_stride_bytes);
                 alpha = plane.alpha + (y - plane.y) * plane.alpha_stride_bytes;
             }
+            const auto* pixel = row_pixels + start_x / scale;
+            uint32_t remaining = scale - start_x % scale;
             for (int32_t x = start_x; x < end_x; ++x) {
-                uint16_t color = row_pixels[x / scale];
+                uint16_t color = *pixel;
                 if (blend_row && x >= plane.x && x < plane.x + plane.width) {
                     color = pxa_esp_surface_blend_alpha_pixel(color, colors[x - plane.x],
                         alpha[x - plane.x], plane.opacity);
                 }
                 destination[x - start_x] = color;
+                if (--remaining == 0) {
+                    ++pixel;
+                    remaining = scale;
+                }
             }
         }
     }

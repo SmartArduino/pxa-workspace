@@ -5766,7 +5766,6 @@ bool pxa_esp_host_initialize(void) {
 #endif
     pxa_esp_ime_initialize(allocate_instance_id,post_command,wake_runtime_thread);
     pxa_esp_store_cache_cleanup();
-    pxa_esp_store_cache_load(g_store_downloads,PXA_ESP_STORE_DOWNLOAD_SLOTS);
 
     /* Retained LVGL UI backend. */
     memset(&ui_config, 0, sizeof(ui_config));

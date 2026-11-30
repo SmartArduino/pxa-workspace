@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "esp_heap_caps.h"
 #include "lvgl.h"
@@ -54,7 +55,7 @@ pxa_host_icon_t pxa_esp_package_icon_load(const char *root,
     pxa_host_icon_t result;
     pxa_esp_package_icon_resource_t *resource = NULL;
     FILE *file = NULL;
-    long file_size;
+    struct stat metadata;
     size_t size;
     uint32_t width;
     uint32_t height;
@@ -71,19 +72,17 @@ pxa_host_icon_t pxa_esp_package_icon_load(const char *root,
     if (path_size < 0 || (size_t)path_size >= sizeof(path)) return result;
 
     file = fopen(path, "rb");
-    if (file == NULL || fseek(file, 0, SEEK_END) != 0) goto done;
-    file_size = ftell(file);
-    if (file_size <= 0 || (size_t)file_size > PXA_ESP_PACKAGE_MAX_ICON_BYTES ||
-        fseek(file, 0, SEEK_SET) != 0) {
+    if (file == NULL || fstat(fileno(file), &metadata) != 0 ||
+        !S_ISREG(metadata.st_mode) || metadata.st_size < 24 ||
+        (uint64_t)metadata.st_size > PXA_ESP_PACKAGE_MAX_ICON_BYTES) {
         goto done;
     }
-    size = (size_t)file_size;
+    size = (size_t)metadata.st_size;
     resource = icon_alloc(sizeof(*resource) + size);
     if (resource == NULL || fread(resource->bytes, 1, size, file) != size) {
         goto done;
     }
-    if (size < 24 ||
-        memcmp(resource->bytes, png_signature, sizeof(png_signature)) != 0 ||
+    if (memcmp(resource->bytes, png_signature, sizeof(png_signature)) != 0 ||
         memcmp(resource->bytes + 12, "IHDR", 4) != 0) {
         goto done;
     }
