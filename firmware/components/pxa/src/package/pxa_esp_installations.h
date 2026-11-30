@@ -67,7 +67,9 @@ pxa_status_t pxa_esp_installations_load_prepared(pxa_esp_installations_t *,const
     pxa_posix_installer_result_t *,pxa_posix_app_home_t *);
 /* Open an owner for load_activation, with installer scratch deferred until
  * the full loader or recovery is needed. */
-pxa_status_t pxa_esp_installations_open_for_launch(uint64_t epoch,pxa_esp_installations_t **);
+/* Open for discovery, prepared activation or manual media verification.
+ * Activation allocates the installer workspace on demand during recovery. */
+pxa_status_t pxa_esp_installations_open_read(uint64_t epoch,pxa_esp_installations_t **);
 /* Under the package transaction lock, load and pin one authenticated home.
  * A disabled or archived record is returned without an activation session. */
 pxa_status_t pxa_esp_installations_load_activation(pxa_esp_installations_t *,const char *locator,

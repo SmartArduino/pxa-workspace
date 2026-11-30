@@ -167,8 +167,11 @@ int main(int argc,char **argv) {
     assert(signature_checks==0 && home.record.generation==1);
     pxa_esp_installations_t *launch_owner=NULL;
     pxa_esp_app_storage_t *launch_storage=NULL;
-    assert(!pxa_esp_installations_open_for_launch(selected_epoch,&launch_owner));
+    assert(!pxa_esp_installations_open_read(selected_epoch,&launch_owner));
     assert(!launch_owner->config.installer_workspace);
+    discovered=0;
+    assert(!pxa_esp_installations_visit(launch_owner,count_home,&discovered,&invalid));
+    assert(discovered==1 && !invalid && !launch_owner->config.installer_workspace);
     assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
     assert(launch_storage && !launch_owner->config.installer_workspace && !signature_checks);
     assert(!pxa_esp_app_storage_close(&launch_storage));
@@ -425,6 +428,7 @@ int main(int argc,char **argv) {
     assert(pxa_esp_installations_load(owner,locator,NULL,NULL,&result,&home)==PXA_STATUS_DENIED);
     assert(!unlink(manual_root) && !rename(hidden_manual,manual_root));
     assert(!pxa_esp_installations_load(owner,locator,NULL,NULL,&result,&home) && home.record.generation==5);
+    assert(owner->media_owner && !owner->media_owner->config.installer_workspace);
     assert(!pxa_esp_storage_drain_volume(usb_epoch));
     assert(pxa_esp_installations_load(owner,locator,NULL,NULL,&result,&home)==PXA_STATUS_UNAVAILABLE);
     assert(pxa_esp_storage_unregister_volume(usb_epoch)==PXA_STATUS_BUSY);

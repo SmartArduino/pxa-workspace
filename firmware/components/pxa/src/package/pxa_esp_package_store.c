@@ -1560,7 +1560,7 @@ static void scan_volume_homes(void) {
     for(size_t i=0;i<count && i<PXA_ESP_STORAGE_MAX_VOLUMES;++i) {
         pxa_esp_installations_t *owner=NULL;size_t invalid=0;
         if(volumes[i].state!=PXA_VOLUME_READY || volumes[i].ambiguous)continue;
-        pxa_status_t status=pxa_esp_installations_open(volumes[i].mount_epoch,&owner);
+        pxa_status_t status=pxa_esp_installations_open_read(volumes[i].mount_epoch,&owner);
         volume_catalog_context_t scan={.epoch=volumes[i].mount_epoch};
         if(status==PXA_STATUS_OK)status=pxa_esp_installations_visit(owner,catalog_volume_home,&scan,&invalid);
         (void)pxa_esp_installations_close(&owner);
@@ -2697,7 +2697,7 @@ pxa_status_t pxa_esp_package_store_open_storage(const char *identity,pxa_esp_app
      * Catalog readers never wait for recovery or a private-image mount. */
     release_lock(g_store->metadata_lock);
     status=retry_volume_cleanup();if(status!=PXA_STATUS_OK)goto done;
-    status=pxa_esp_installations_open_for_launch(epoch,&owner);if(status!=PXA_STATUS_OK)goto done;
+    status=pxa_esp_installations_open_read(epoch,&owner);if(status!=PXA_STATUS_OK)goto done;
     status=pxa_esp_installations_load_activation(owner,locator,verification,&home,storage);
     if(status!=PXA_STATUS_OK)goto done;
     if(memcmp(home.record.install_id,install_id,16) || home.record.generation<generation ||

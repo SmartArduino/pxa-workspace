@@ -211,7 +211,7 @@ pxa_status_t pxa_esp_installations_open(uint64_t epoch,pxa_esp_installations_t *
     return open_installations(epoch,true,output);
 }
 
-pxa_status_t pxa_esp_installations_open_for_launch(uint64_t epoch,pxa_esp_installations_t **output) {
+pxa_status_t pxa_esp_installations_open_read(uint64_t epoch,pxa_esp_installations_t **output) {
     return open_installations(epoch,false,output);
 }
 pxa_status_t pxa_esp_installations_close(pxa_esp_installations_t **output) {
@@ -405,7 +405,7 @@ static __attribute__((noinline)) pxa_status_t verify_manual_media(pxa_esp_instal
     pxa_status_t status=pxa_esp_installations_media_path(record,relative,sizeof(relative));
     if(status!=PXA_STATUS_OK)return status;
     status=pxa_esp_installations_close(&owner->media_owner);
-    if(status==PXA_STATUS_OK)status=pxa_esp_installations_open(volume->mount_epoch,&owner->media_owner);
+    if(status==PXA_STATUS_OK)status=pxa_esp_installations_open_read(volume->mount_epoch,&owner->media_owner);
     if(status!=PXA_STATUS_OK)return status;
     const char *separator=strchr(relative+10,'/');
     if(!separator || separator==relative+10 || separator-(relative+10)>64)return PXA_STATUS_DENIED;
