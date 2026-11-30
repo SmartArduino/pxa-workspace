@@ -24,7 +24,7 @@ pxa_status_t pxa_esp_record_seal(pxa_bytes_t purpose,pxa_bytes_t binding,pxa_byt
     assert(HMAC(EVP_sha256(),key,sizeof(key),input,size,tag,&tag_bytes) && tag_bytes==32);
     return PXA_STATUS_OK;
 }
-static unsigned random_state=1,allocation_count;
+static unsigned random_state=1,allocation_count,fat_space_queries;
 static void *allocations[8];
 struct pxa_esp_app_storage {const char *root;uint8_t key[32];uint64_t media_epoch;};
 uint64_t pxa_esp_app_storage_media_epoch(const pxa_esp_app_storage_t *storage) {return storage?storage->media_epoch:0;}
@@ -47,7 +47,7 @@ void esp_fill_random(void *output,size_t bytes) {
     uint8_t *p=output;for(size_t i=0;i<bytes;++i)p[i]=(uint8_t)esp_random();
 }
 esp_err_t esp_vfs_fat_info(const char *path,uint64_t *total,uint64_t *free_bytes) {
-    (void)path;*total=4000000;*free_bytes=3000000;return ESP_OK;
+    (void)path;++fat_space_queries;*total=4000000;*free_bytes=3000000;return ESP_OK;
 }
 void test_log(const char *tag,const char *format,...) {(void)tag;(void)format;}
 static uint32_t back_prompt,posted_prompt,dismissed_prompt;
@@ -167,6 +167,7 @@ int main(void) {
     size_t count;uint8_t data[8]={0},id[16]={0};pxa_volume_info_t info;
     assert(!mkdir(CONFIG_PXA_MOUNT_POINT,0700));
     assert(!pxa_esp_storage_register_fat(CONFIG_PXA_MOUNT_POINT,"test card","card",4,4000000,3000000,3,4096));
+    assert(fat_space_queries==1);
     assert(!pxa_esp_storage_select_app_media(CONFIG_PXA_MOUNT_POINT));
     char selected[256],temporary[512];
     assert(!pxa_esp_storage_media_mount(selected,sizeof(selected)) && !selected[0]);
@@ -201,9 +202,15 @@ int main(void) {
     /* An install binds its own media volume even when the product's legacy
      * default points elsewhere. Late registration does not recreate Guests. */
     assert(!mkdir(CONFIG_PXA_MOUNT_POINT "/second",0700));
-    assert(!pxa_esp_storage_register_fat(CONFIG_PXA_MOUNT_POINT "/second","second card","card2",5,4000000,3000000,3,4096));
+    const unsigned initial_queries=fat_space_queries;
+    assert(!pxa_esp_storage_register_fat_cached(CONFIG_PXA_MOUNT_POINT "/second",
+        "second card","card2",5,4000000,0,PXA_VOLUME_TOTAL_KNOWN,4096));
     pxa_volume_info_t volumes[2];assert(pxa_esp_storage_volumes(volumes,2)==2);
     uint64_t second_epoch=volumes[0].mount_epoch==info.mount_epoch?volumes[1].mount_epoch:volumes[0].mount_epoch;
+    pxa_volume_info_t cached;
+    assert(!pxa_esp_storage_volume(second_epoch,&cached));
+    assert(cached.total_bytes==4000000 && cached.space_known==PXA_VOLUME_TOTAL_KNOWN &&
+           (cached.capabilities&PXA_VOLUME_INSTALLABLE) && fat_space_queries==initial_queries);
     assert(pxa_esp_storage_debug_path("second/PXA/media/test/quake/pak0.pak",false,temporary,sizeof(temporary)) &&
         !strcmp(temporary,CONFIG_PXA_MOUNT_POINT "/second/.pxa-pxadb-upload"));
     config.media_mount_epoch=second_epoch;
@@ -216,6 +223,11 @@ int main(void) {
     backend->files.close(backend->files.context,file,PXA_FS_KIND_REGULAR);
     backend->files.close(backend->files.context,directory,PXA_FS_KIND_DIRECTORY);
     pxa_esp_fs_roots_destroy(roots);while(allocation_count)free(allocations[--allocation_count]);
+    assert(fat_space_queries==initial_queries);
+    assert(!pxa_esp_storage_refresh_volume(second_epoch));
+    assert(!pxa_esp_storage_volume(second_epoch,&cached));
+    assert(cached.free_bytes==3000000 && cached.space_known==(PXA_VOLUME_TOTAL_KNOWN|PXA_VOLUME_FREE_KNOWN) &&
+           fat_space_queries==initial_queries+1);
     char managed[256]="PXA/media/lucinhu-17982acd/quake/",absolute[768];
     const size_t generation_offset=strlen(managed);
     memset(managed+generation_offset,'b',64);strcpy(managed+generation_offset+64,"/package");

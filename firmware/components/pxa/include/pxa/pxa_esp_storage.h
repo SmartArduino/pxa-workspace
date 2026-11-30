@@ -61,6 +61,12 @@ pxa_status_t pxa_esp_storage_register_fat(const char *path,const char *name,
     const void *device_identity,size_t identity_bytes,
     uint64_t total_bytes,uint64_t free_bytes,uint8_t space_known,
     uint32_t allocation_unit);
+/* Uses mount-time geometry and any available free-space cache. Planning and
+ * reservation still query live capacity. Suitable for booting from slow SD. */
+pxa_status_t pxa_esp_storage_register_fat_cached(const char *path,const char *name,
+    const void *device_identity,size_t identity_bytes,
+    uint64_t total_bytes,uint64_t free_bytes,uint8_t space_known,
+    uint32_t allocation_unit);
 size_t pxa_esp_storage_volumes(pxa_volume_info_t *out,size_t capacity);
 /* Explicit board policy, never enumeration order. Before app activation. */
 pxa_status_t pxa_esp_storage_select_app_media(const char *registered_mount);

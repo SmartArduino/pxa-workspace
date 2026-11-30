@@ -127,6 +127,8 @@ private:
     void CancelPointers();
     int64_t BeginSdPowerCycle();
     void MountSd(int64_t power_on_at_us);
+    bool StartRadio();
+    bool WaitForRadio();
     void Loop();
     void Input();
     bool Wake();
@@ -209,6 +211,7 @@ private:
     std::atomic<bool> surface_dirty_{true}, wifi_ready_{false};
     TaskHandle_t ui_task_ = nullptr;
     std::atomic<bool> wifi_init_done_{false};
+    int64_t radio_deadline_us_ = 0;
     bool screen_on_ = true, audio_ready_ = false;
     std::atomic<bool> wifi_enabled_{true};
     pxa_board_common::LedcBacklight light_;
@@ -301,6 +304,8 @@ bool Board::Initialize() {
     if (esp_lv_decoder_init(&decoder_) != ESP_OK || !Espp4AInitializeJpegImages(decoder_)) return false;
     boot_.Show(display_);
     InitialFrame();
+    const int64_t sd_power_on_at = BeginSdPowerCycle();
+    if (!StartRadio()) return false;
     touch_ready_ = Touch();
     if (!touch_ready_) ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
     if (!Pointers()) return false;
@@ -322,8 +327,22 @@ bool Board::Initialize() {
         // Nested native-widget redraws (for example Sibo's learning pages)
         // exceed 9 KiB in LVGL's style/event traversal.
         "espp4_ui", 16384, this, 4, &ui_task_, 0) != pdPASS) return false;
-    const int64_t sd_power_on_at = BeginSdPowerCycle();
-    if (xTaskCreate([](void* c) {
+    // Mount before Host discovery when there is a card. An empty slot can
+    // proceed to the first desktop frame while the radio is still starting.
+    if (sd_power_on_at != 0) {
+        if (WaitForRadio()) MountSd(sd_power_on_at);
+        else ESP_LOGW(kTag, "Radio SDMMC initialization pending; TF mount deferred");
+    }
+    ESP_LOGI(kTag, "ST7102 480x854 DSI 440Mbps / BOOT GPIO35 / UART0 %u",
+             unsigned(CONFIG_ESP_CONSOLE_UART_BAUDRATE));
+    if (touch_ready_ && !RegisterInteraction())
+        ESP_LOGW(kTag, "Physical touch interaction description unavailable");
+    return true;
+}
+
+bool Board::StartRadio() {
+    radio_deadline_us_ = esp_timer_get_time() + 8000000;
+    return xTaskCreate([](void* c) {
         auto* b = static_cast<Board*>(c);
         WifiManagerConfig config; config.ssid_prefix = "PXA-ESPP4-A"; config.language = "zh-CN";
         b->wifi_enabled_ = pxa_board_wifi_get_enabled();
@@ -335,22 +354,17 @@ bool Board::Initialize() {
             b->wifi_ready_ = true;
         }
         b->wifi_init_done_.store(true, std::memory_order_release);
+        ESP_LOGI(kTag, "Radio startup finished at %lu ms",
+                 static_cast<unsigned long>(esp_log_timestamp()));
         vTaskDelete(nullptr);
-    }, "espp4_wifi", 6144, this, 2, nullptr) != pdPASS) return false;
-    // Wait for Slot 1 to initialize the shared SDMMC host before mounting
-    // Slot 0. The card can discharge while the radio is starting.
-    const int64_t radio_deadline = esp_timer_get_time() + 8000000;
-    while (!wifi_init_done_.load(std::memory_order_acquire) && esp_timer_get_time() < radio_deadline)
+    }, "espp4_wifi", 6144, this, 2, nullptr) == pdPASS;
+}
+
+bool Board::WaitForRadio() {
+    while (!wifi_init_done_.load(std::memory_order_acquire) &&
+           esp_timer_get_time() < radio_deadline_us_)
         vTaskDelay(pdMS_TO_TICKS(10));
-    if (sd_power_on_at != 0) {
-        if (wifi_init_done_.load(std::memory_order_acquire)) MountSd(sd_power_on_at);
-        else ESP_LOGW(kTag, "Radio SDMMC initialization pending; TF mount deferred");
-    }
-    ESP_LOGI(kTag, "ST7102 480x854 DSI 440Mbps / BOOT GPIO35 / UART0 %u",
-             unsigned(CONFIG_ESP_CONSOLE_UART_BAUDRATE));
-    if (touch_ready_ && !RegisterInteraction())
-        ESP_LOGW(kTag, "Physical touch interaction description unavailable");
-    return true;
+    return wifi_init_done_.load(std::memory_order_acquire);
 }
 
 void Board::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* data) {
@@ -865,7 +879,7 @@ void Board::MountSd(int64_t power_on_at_us) {
     const auto result = esp_vfs_fat_sdmmc_mount(CONFIG_PXA_MOUNT_POINT "/sdcard", &host, &slot, &mount, &card);
     if (result == ESP_OK) {
         sdmmc_card_print_info(stdout, card);
-        const auto registered = pxa_board::RegisterSdVolume(CONFIG_PXA_MOUNT_POINT "/sdcard", card);
+        const auto registered = pxa_board::RegisterSdVolumeCached(CONFIG_PXA_MOUNT_POINT "/sdcard", card);
         ESP_LOGI(kTag, "SDMMC0 volume: %ld", long(registered));
         ESP_LOGI(kTag, "TF bus: %u-bit, %d kHz, external 3.3 V", 1u << card->log_bus_width, card->max_freq_khz);
 #ifdef PXA_ESPP4_SD_SELFTEST
@@ -1156,6 +1170,9 @@ bool Board::Capture(uint16_t* pixels, size_t count, bool after, pxadb::TestContr
     lv_unlock(); Unlock(); return ready;
 }
 bool Board::Diagnostics() {
+    // The desktop is already scanned out. Keep the internal runtime stack
+    // reservation until the radio's boot allocations have had their turn.
+    if (radio_deadline_us_ != 0) (void)WaitForRadio();
     pxadb::TestControlAdapter adapter;
     adapter.context = this; adapter.width = kWidth; adapter.height = kHeight;
     adapter.max_pointers = espp4_a::kTouchPointers;

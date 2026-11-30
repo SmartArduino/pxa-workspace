@@ -187,8 +187,8 @@ static pxa_status_t local_identity(const pxa_esp_storage_volume_config_t *config
     }
     return status;
 }
-pxa_status_t pxa_esp_storage_register_volume(const pxa_esp_storage_volume_config_t *config,
-    uint64_t *epoch) {
+static pxa_status_t register_volume(const pxa_esp_storage_volume_config_t *config,
+    uint64_t *epoch,bool query_initial_space) {
     pxa_status_t status;pxa_volume_info_t info={0};uint8_t hash[32];
     char *owned=NULL;unsigned slot;size_t length;
     if(epoch)*epoch=0;
@@ -229,7 +229,7 @@ pxa_status_t pxa_esp_storage_register_volume(const pxa_esp_storage_volume_config
     info.free_bytes=config->free_bytes;info.space_known=config->space_known;
     info.max_file_bytes=config->max_file_bytes;info.allocation_unit=config->allocation_unit;
     info.state=PXA_VOLUME_READY;strcpy(info.name,config->name);
-    if(config->query_space) {
+    if(query_initial_space && config->query_space) {
         status=config->query_space(config->context,owned,&info.total_bytes,&info.free_bytes,&info.space_known);
         /* Capacity discovery is separate from readable media availability.
          * Unknown free space blocks installation, not existing data reads. */
@@ -242,6 +242,10 @@ pxa_status_t pxa_esp_storage_register_volume(const pxa_esp_storage_volume_config
     }
 done:
     heap_caps_free(owned);pxa_esp_volumes_unlock();return status;
+}
+pxa_status_t pxa_esp_storage_register_volume(const pxa_esp_storage_volume_config_t *config,
+    uint64_t *epoch) {
+    return register_volume(config,epoch,true);
 }
 pxa_status_t pxa_esp_storage_volume(uint64_t epoch,pxa_volume_info_t *info) {
     pxa_status_t status;pxa_esp_volumes_lock();
@@ -430,9 +434,10 @@ static pxa_status_t fat_space(void *context,const char *path,uint64_t *total,uin
     if(esp_vfs_fat_info(path,total,free_bytes)!=ESP_OK)return PXA_STATUS_IO_ERROR;
     *known=PXA_VOLUME_TOTAL_KNOWN|PXA_VOLUME_FREE_KNOWN;return PXA_STATUS_OK;
 }
-pxa_status_t pxa_esp_storage_register_fat(const char *path,const char *name,
+static pxa_status_t register_fat(const char *path,const char *name,
     const void *device,size_t bytes,
-    uint64_t total,uint64_t free_bytes,uint8_t known,uint32_t allocation_unit) {
+    uint64_t total,uint64_t free_bytes,uint8_t known,uint32_t allocation_unit,
+    bool query_initial_space) {
     pxa_esp_storage_volume_config_t config={0};uint64_t epoch;
     config.struct_size=sizeof(config);config.mount_path=path;config.name=name;
     config.device_identity=device;config.device_identity_bytes=bytes;
@@ -443,5 +448,15 @@ pxa_status_t pxa_esp_storage_register_fat(const char *path,const char *name,
     config.max_file_bytes=sizeof(off_t)>4?UINT32_MAX:INT32_MAX;
     config.total_bytes=total;config.free_bytes=free_bytes;config.space_known=known;
     config.link_free=1;config.query_space=fat_space;
-    return pxa_esp_storage_register_volume(&config,&epoch);
+    return register_volume(&config,&epoch,query_initial_space);
+}
+pxa_status_t pxa_esp_storage_register_fat(const char *path,const char *name,
+    const void *device,size_t bytes,
+    uint64_t total,uint64_t free_bytes,uint8_t known,uint32_t allocation_unit) {
+    return register_fat(path,name,device,bytes,total,free_bytes,known,allocation_unit,true);
+}
+pxa_status_t pxa_esp_storage_register_fat_cached(const char *path,const char *name,
+    const void *device,size_t bytes,
+    uint64_t total,uint64_t free_bytes,uint8_t known,uint32_t allocation_unit) {
+    return register_fat(path,name,device,bytes,total,free_bytes,known,allocation_unit,false);
 }
