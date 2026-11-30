@@ -221,7 +221,7 @@ GPIO4 在启用输出前设为最弱驱动级别 0，以限制电源开关边沿
 
 ## 构建与接入
 
-使用提供 ESP32-P4 v3 支持的 ESP-IDF 6.1/6.2 环境，以及对应的 RISC-V 工具链。
+应用 AOT 以 ESP32-P4 v3.2 为硬件基线，固件使用 ESP-IDF 6.1/6.2 和对应的 RISC-V 工具链。
 板级 defaults 选择 newlib，以匹配厂商无线二进制 ABI。
 
 ```sh
@@ -291,25 +291,14 @@ tools/factory.sh image espp4-a --profile factory/profiles/generic.toml \
 仅提供通用 WASM 时会使用解释执行，安装兼容不代表具有原生包的帧率。
 比较板卡性能时应固定游戏版本、场景和画布尺寸，并统计实际完成显示的帧。
 
-P4 的 AOT ABI 与 S31 同为 `riscv32` / `ilp32f`，但机器码还必须匹配芯片
-指令集。通用 P4 AOT 的入口和默认实现使用 RV32IMAFC。需要利用 Zbb 的热点可以用 Guest SDK 的
-`PXA_RV32_ZBB_VARIANT(name)` 标记独立的函数，并将函数指针初始化为通用实现。在可选的
-`PXA_CPU_FEATURE_CALLBACK void pxa_app_set_cpu_features(uint32_t mask)` 导出中检查
-`PXA_CPU_FEATURE_RV32_ZBB` 并切换函数指针。C++ 导出使用 `extern "C"`。
-v3 Host 在应用启动前传入能力位，老版 Host 使用初始函数指针。这样两代芯片可以安装同一个 AOT。
-老版固件选择 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` 时，视频组件使用源码构建的 OpenH264。
-在已经从实机确认版本的 v3 板上，可生成限定此版本的本地测试包：
+SDK 和工作区打包工具共用 P4 v3.2 的 AOT 配方。`esp32-p4` 产物采用 `riscv32` / `ilp32f`，
+默认启用 Zba/Zbb/Zbs、Zcb、乐鑫 PIE 标量指令及非对齐访问优化。构建产物的 provenance
+记录最低芯片版本。需要同时记录已核实的实机芯片版本时，可使用板级构建脚本：
 
 ```sh
 python3 firmware/boards/espp4-a/tools/build-v3-app.py local/pxa-apps/duke3d \
   --chip-revision 3.2 --output local/artifacts/espp4-a-v3/duke3d
 ```
-
-此工具复制一份本地 SDK 构建配置，保留 `esp32-p4` 目标、签名校验和
-ILP32F ABI，启用 Zba/Zbb/Zbs、Zcb、乐鑫 PIE 标量指令和非对齐字访问。Zcb 可将部分字节访存和整数运算编码为 16 位指令。
-`wamrc` 可将匹配的移位减法生成为 `esp.subx2` 或 `esp.subx4`，将 32 位字节翻转生成为 `rev8`。生成目录附带最低版本
-要求，包本身仍使用通用目标标识，因此只能用于已核实的 v3+ 设备测试，
-不能作为兼容所有 P4 的包发布到商城。
 
 `PXA_ESPP4_PIXEL_ACCEL` 默认开启，使用两个 HP 核上的 PIE 指令加速 RGB565
 填充及精确 2/4 倍最近邻展开。接入原生 LVGL 实色填充、GameRender 填充和
