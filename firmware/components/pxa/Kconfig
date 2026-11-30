@@ -24,6 +24,29 @@ menu "PXA Development Apps"
             depends on PXA_NATIVE_EMULATOR_PROBE
             default ""
 
+        config PXA_NATIVE_GBA
+            bool "Enable the first-party native GBA backend"
+            depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+            default n
+            help
+                Link the MIT SkyEmu-based GBA core and expose it to the
+                approved PXA GBA frontend.
+
+        config PXA_NATIVE_GBA_PUBLISHER
+            string "Native GBA frontend publisher fingerprint (SHA-256)"
+            depends on PXA_NATIVE_GBA
+            default ""
+
+        config PXA_NATIVE_GBA_STATIC
+            bool "Link the GBA core into the firmware"
+            depends on PXA_NATIVE_GBA
+            default y
+
+        config PXA_NATIVE_GBA_DYNAMIC
+            bool "Enable the approved PSRAM GBA module on ESP32-P4 v3.2"
+            depends on PXA_NATIVE_GBA && IDF_TARGET_ESP32P4 && SPIRAM_XIP_FROM_PSRAM
+            default n
+
         config PXA_ENABLE_PERMISSIONS
             bool "Enable application permission policy and prompts"
             default y
