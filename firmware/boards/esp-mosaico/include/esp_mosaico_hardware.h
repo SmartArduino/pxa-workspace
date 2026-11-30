@@ -138,9 +138,9 @@ private:
     button_handle_t boot_button_ = nullptr;
     lv_display_t* display_ = nullptr;
     lv_draw_buf_t* compact_ui_buffers_[2] = {};
-    lv_draw_buf_t launcher_draw_buffer_ = {};
-    uint8_t* launcher_pixels_ = nullptr;
-    bool launcher_buffer_attempted_ = false;
+    lv_draw_buf_t system_draw_buffer_ = {};
+    uint8_t* system_draw_pixels_ = nullptr;
+    bool system_buffer_attempted_ = false;
     bool compact_ui_auto_stride_ = false;
     std::atomic<uint8_t> display_rotation_{0};
     uint16_t* rotation_pixels_ = nullptr;

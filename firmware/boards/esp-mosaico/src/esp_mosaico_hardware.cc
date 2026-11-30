@@ -582,42 +582,42 @@ void EspMosaicoHardware::RoundDisplayArea(lv_area_t* area) {
 }
 
 bool EspMosaicoHardware::UiUsesTiles() const {
-    return mosaico_board::kDrawBufferRows < mosaico_board::kHeight && !launcher_pixels_;
+    return mosaico_board::kDrawBufferRows < mosaico_board::kHeight && !system_draw_pixels_;
 }
 
 void EspMosaicoHardware::UpdateUiDrawBuffer() {
     if constexpr (mosaico_board::kDrawBufferRows == mosaico_board::kHeight) return;
     const bool wanted = panel_on_.load() && display_rotation_ == 0 &&
-        pxsys_reference_lvgl_is_launcher_visible(reference_ui_);
+        pxsys_reference_lvgl_is_system_page_visible(reference_ui_);
     if (wanted) {
-        if (launcher_buffer_attempted_) return;
-        launcher_buffer_attempted_ = true;
+        if (system_buffer_attempted_) return;
+        system_buffer_attempted_ = true;
         constexpr size_t bytes = kFramePixels * sizeof(uint16_t);
         auto* pixels = static_cast<uint8_t*>(heap_caps_aligned_alloc(
             64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!pixels) return;
-        if (lv_draw_buf_init(&launcher_draw_buffer_, mosaico_board::kWidth,
+        if (lv_draw_buf_init(&system_draw_buffer_, mosaico_board::kWidth,
                 mosaico_board::kHeight, LV_COLOR_FORMAT_RGB565,
                 mosaico_board::kWidth * sizeof(uint16_t), pixels, bytes) != LV_RESULT_OK) {
             heap_caps_free(pixels);
             return;
         }
-        launcher_pixels_ = pixels;
-        lv_display_set_draw_buffers(display_, &launcher_draw_buffer_, nullptr);
+        system_draw_pixels_ = pixels;
+        lv_display_set_draw_buffers(display_, &system_draw_buffer_, nullptr);
         lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_DIRECT);
         // The retained canvas is new. Redraw the complete screen before
         // copying any of its pixels into the panel-owned snapshot.
         ui_frame_state_.store(UiFrameState::Current, std::memory_order_release);
     } else {
-        launcher_buffer_attempted_ = false;
-        if (!launcher_pixels_) return;
+        system_buffer_attempted_ = false;
+        if (!system_draw_pixels_) return;
         // The transfer worker can still be converting this LVGL buffer.
         WaitForUiSnapshot();
         lv_display_set_draw_buffers(display_, compact_ui_buffers_[0], compact_ui_buffers_[1]);
         display_->stride_is_auto = compact_ui_auto_stride_;
         lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_PARTIAL);
-        heap_caps_free(launcher_pixels_);
-        launcher_pixels_ = nullptr;
+        heap_caps_free(system_draw_pixels_);
+        system_draw_pixels_ = nullptr;
     }
     lv_obj_invalidate(lv_display_get_screen_active(display_));
 }
