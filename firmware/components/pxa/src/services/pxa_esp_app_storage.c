@@ -185,12 +185,21 @@ static pxa_status_t reserve_extent(void *context,uint64_t size) {
     pxa_status_t status=pxa_esp_storage_refresh_volume(storage->epoch);
     if(status==PXA_STATUS_OK)status=pxa_esp_storage_volume(storage->epoch,&info);
     if(status==PXA_STATUS_OK)status=pxa_install_file_allocation(&info,size,&bytes);
-    if(status==PXA_STATUS_OK && bytes>UINT64_MAX-(uint64_t)info.allocation_unit*3-4096)
-        status=PXA_STATUS_LIMIT_EXCEEDED;
     if(status==PXA_STATUS_OK) {
-        bytes+=(uint64_t)info.allocation_unit*3+4096;
-        status=pxa_volume_reserve(pxa_esp_volumes_registry(),storage->epoch,bytes);
-        if(status==PXA_STATUS_OK)storage->growth_reserved=bytes;
+        /* The sparse directory already exists. Extent publication creates a
+         * temporary entry and renames it in that directory. Reserve room for
+         * both directory entries and metadata, with just one extent payload. */
+        uint64_t headroom=(uint64_t)info.allocation_unit*2+4096;
+        if(bytes>UINT64_MAX-headroom)status=PXA_STATUS_LIMIT_EXCEEDED;
+        else {
+            bytes+=headroom;
+            status=pxa_volume_reserve(pxa_esp_volumes_registry(),storage->epoch,bytes);
+            if(status==PXA_STATUS_OK)storage->growth_reserved=bytes;
+            else if(status==PXA_STATUS_QUOTA_EXCEEDED)
+                ESP_LOGW("PxaPrivate","Extent needs %llu bytes on volume with %llu free and %llu reserved",
+                    (unsigned long long)bytes,(unsigned long long)info.free_bytes,
+                    (unsigned long long)info.reserved_bytes);
+        }
     }
     pxa_esp_volumes_unlock();return status;
 }

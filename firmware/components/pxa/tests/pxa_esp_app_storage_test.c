@@ -263,6 +263,24 @@ int main(void) {
     assert(!pxa_esp_app_storage_root(storage,&root) && formats==2);
     assert(!pxa_esp_storage_volume(epoch,&info) && info.reserved_bytes==294912);
     assert(!pxa_esp_app_storage_close(&storage) && !pxa_esp_storage_release_plan(&plan));
+    /* Growth of an existing image needs one extent and room for its two
+     * directory entries. Admission must recover when enough space returns. */
+    free_bytes=65536+2*config.allocation_unit+4096-1;
+    assert(!pxa_esp_app_storage_create(&foreign,epoch,131072,NULL,&storage));
+    assert(!pxa_esp_app_storage_root(storage,&root) && mounted && formats==2);
+    uint8_t page[256]={0x42}, verify[256];
+    assert(mounted->ops->write(mounted,page,65536,sizeof(page))!=ESP_OK);
+    assert(!pxa_esp_storage_volume(epoch,&info) && !info.reserved_bytes);
+    ++free_bytes;
+    assert(mounted->ops->write(mounted,page,65536,sizeof(page))==ESP_OK);
+    assert(mounted->ops->sync(mounted)==ESP_OK);
+    assert(!pxa_esp_storage_volume(epoch,&info) && !info.reserved_bytes);
+    assert(!pxa_esp_app_storage_close(&storage));
+    assert(!pxa_esp_app_storage_create(&foreign,epoch,131072,NULL,&storage));
+    assert(!pxa_esp_app_storage_root(storage,&root) && mounted && formats==2);
+    assert(mounted->ops->read(mounted,verify,sizeof(verify),65536,sizeof(verify))==ESP_OK);
+    assert(!memcmp(page,verify,sizeof(page)));
+    assert(!pxa_esp_app_storage_close(&storage));
     /* A final corrupt image is preserved, never silently reformatted. */
     int file=open(image,O_RDWR);assert(file>=0);char zeros[8192]={0};
     assert(pwrite(file,zeros,sizeof(zeros),0)==sizeof(zeros) && !close(file));
