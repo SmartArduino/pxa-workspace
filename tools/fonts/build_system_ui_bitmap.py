@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the ESP-Mosaico UI bitmap data with a compiled raster_system_ui.c.
+"""Regenerate a board's UI bitmap data with a compiled raster_system_ui.c.
 
 Build the helper using the host FreeType headers and library from pkg-config.
 The firmware build consumes the generated descriptors and bitmap file directly.
@@ -19,9 +19,14 @@ FACTORY = ROOT / "factory/base/system/fonts"
 FONT = FACTORY / "noto_sans_cjk_common.ttf"
 CATALOG = ROOT / "deps/pxa-system/ui/reference/lvgl/src/reference_lvgl.c"
 COMPONENT = ROOT / "firmware/components/pxa_integration"
+# Caption, label, body and headline after the board's reference DPI scaling.
+PROFILES = {
+    "esp-mosaico": ("", (18, 21, 24, 36)),
+    "espp4-a": ("_p4", (14, 17, 19, 29)),
+}
 
 
-def selected_characters():
+def selected_characters(sizes):
     table = CATALOG.read_text().split("reference_zh_resources[] = {", 1)[1].split("\n};", 1)[0]
     strings = {
         key: json.loads(value)
@@ -38,7 +43,7 @@ def selected_characters():
     # Dynamic names and device values commonly mix Chinese with Latin and digits.
     common = sorted(ord(ch) for ch in fixed_chars.union(ascii_glyphs))
     title = sorted({ord(ch) for ch in headlines if ord(ch) >= 128 and not ch.isspace()})
-    for size, points in ((18, common), (21, common), (24, common), (36, title)):
+    for size, points in zip(sizes, (common, common, common, title)):
         assert points and points[-1] - points[0] < 65535
         yield size, points
 
@@ -62,7 +67,7 @@ def load_glyphs(rasterizer, size, points):
         yield metrics, bytes.fromhex(pixels)
 
 
-def generate(rasterizer, output):
+def generate(rasterizer, output, board):
     # The SFNT adjustment plus size selects the matching factory face cheaply.
     # It is a compatibility hint, not a file authentication check.
     font = FONT.read_bytes()
@@ -80,7 +85,8 @@ def generate(rasterizer, output):
     ]
     payload = bytearray()
     selection = []
-    for size, points in selected_characters():
+    suffix, sizes = PROFILES[board]
+    for size, points in selected_characters(sizes):
         start = len(payload)
         source += ["", f"const lv_font_fmt_txt_glyph_dsc_t kGlyphs{size}[] = {{", "    {}, // Missing glyph"]
         for (advance, width, height, x, y), bitmap in load_glyphs(rasterizer, size, points):
@@ -108,8 +114,8 @@ def generate(rasterizer, output):
     source += ["", "constexpr BitmapFace kFaces[] = {", *selection, "};", ""]
     for notice in ("NOTICE", "OFL.txt", "OFL-Latin.txt"):
         payload.extend(b"\n" + (FACTORY / notice).read_bytes())
-    (output / "system_ui_font_data.inc").write_text("\n".join(source))
-    (output / "system_ui_glyphs.bin").write_bytes(payload)
+    (output / f"system_ui_font_data{suffix}.inc").write_text("\n".join(source))
+    (output / f"system_ui_glyphs{suffix}.bin").write_bytes(payload)
     print(f"{len(payload)} bytes of bitmap and OFL notices")
 
 
@@ -117,5 +123,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rasterizer", type=Path)
     parser.add_argument("--output", type=Path, default=COMPONENT)
+    parser.add_argument("--board", choices=PROFILES, default="esp-mosaico")
     args = parser.parse_args()
-    generate(args.rasterizer.resolve(), args.output)
+    generate(args.rasterizer.resolve(), args.output, args.board)

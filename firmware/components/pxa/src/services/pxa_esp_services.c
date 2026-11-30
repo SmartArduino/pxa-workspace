@@ -562,9 +562,9 @@ static pxa_status_t initialize_storage(
                     PXA_ESP_SERVICES_ISSUE_NONE);
     }
     size_t root_size = strlen(root);
-    if (snprintf(root + root_size, sizeof(root) - root_size,
-                 "/.pxa-storage") >= (int)(sizeof(root) - root_size) ||
-        (mkdir(root, 0700) != 0 && errno != EEXIST)) {
+    const int suffix_size = snprintf(root + root_size, sizeof(root) - root_size,
+                                     "/.pxa-storage");
+    if (suffix_size < 0 || (size_t)suffix_size >= sizeof(root) - root_size) {
         return fail(result, "create-private-storage-root", PXA_STATUS_INTERNAL,
                     PXA_ESP_SERVICES_ISSUE_NONE);
     }
@@ -573,11 +573,12 @@ static pxa_status_t initialize_storage(
     config.max_value_bytes = CONFIG_PXA_PRIVATE_KV_MAX_VALUE_BYTES;
     config.quota_bytes = CONFIG_PXA_PRIVATE_KV_QUOTA_BYTES;
     {
-        char *owned_root = host->allocate(host->allocator_context, strlen(root) + 1u);
+        const size_t root_bytes = root_size + (size_t)suffix_size + 1u;
+        char *owned_root = host->allocate(host->allocator_context, root_bytes);
         if (owned_root == NULL)
             return fail(result, "allocate-storage-root", PXA_STATUS_RESOURCE_LIMIT,
                         PXA_ESP_SERVICES_ISSUE_NONE);
-        strcpy(owned_root, root);
+        memcpy(owned_root, root, root_bytes);
         config.root_path = owned_root;
     }
     services->storage_config = config;
@@ -586,8 +587,8 @@ static pxa_status_t initialize_storage(
     services->storage_mutex_ready = 1;
     services->storage_allocate = host->allocate;
     services->storage_allocator_context = host->allocator_context;
-    /* The activation arena belongs to the runtime owner. Reserve memory here;
-     * lazy disk initialization can then run entirely on the storage worker. */
+    /* The runtime owns the arena. Reserve memory here; the POSIX backend
+     * creates and opens the KV directory on first use on the worker. */
     workspace_size = pxa_posix_storage_workspace_size(&config);
     status = allocate_workspace(host, workspace_size,
         &services->posix_storage_workspace, result, "allocate-kv-backend");

@@ -92,12 +92,17 @@ static pxa_status_t visible(pxa_esp_installations_t *owner,const char *locator) 
         "apps",locator,path,sizeof(path));
     return status == PXA_STATUS_OK ? check_transfer_receipts(path) : status;
 }
-typedef struct {pxa_posix_app_home_visitor_fn visit;void *context;} visible_visit_t;
+typedef struct {
+    pxa_esp_installations_t *owner;
+    pxa_posix_app_home_visitor_fn visit;
+    void *context;
+} visible_visit_t;
 static int visit_visible(void *context,const pxa_posix_app_home_t *home) {
     visible_visit_t *scan=context;
     /* The enumerator has already authenticated the locator and resolved the
      * physical publisher directory for this installed record. */
-    return check_transfer_receipts(home->home)==PXA_STATUS_OK?scan->visit(scan->context,home):1;
+    return available(scan->owner)==PXA_STATUS_OK && check_transfer_receipts(home->home)==PXA_STATUS_OK
+        ?scan->visit(scan->context,home):1;
 }
 static pxa_status_t check_space(void *context,const char *home,
     const pxa_package_manifest_t *manifest,size_t manifest_bytes,uint8_t staged) {
@@ -226,7 +231,7 @@ pxa_status_t pxa_esp_installations_close(pxa_esp_installations_t **output) {
 pxa_status_t pxa_esp_installations_visit(pxa_esp_installations_t *owner,
     pxa_posix_app_home_visitor_fn visitor,void *context,size_t *invalid) {
     if(!visitor)return PXA_STATUS_INVALID_ARGUMENT;
-    visible_visit_t scan={visitor,context};
+    visible_visit_t scan={owner,visitor,context};
     pxa_status_t status=available(owner);
     /* Cache one verified publisher pair only for this read-only enumeration.
      * Mutations, activation and the next scan always authenticate afresh. */

@@ -283,6 +283,7 @@ int main(void) {
     host.work_epoch = 1;
     assert(initialize_storage(&services, &host, &result) == PXA_STATUS_OK);
     assert(access(path, F_OK) == 0);
+    assert(access(services.storage_config.root_path, F_OK) != 0 && errno == ENOENT);
     assert(services.posix_storage_workspace != NULL && services.posix_storage == NULL);
     assert(initialize_scheduler(&services, &host, &result) == PXA_STATUS_OK);
     assert(services.posix_storage == NULL && services.scheduler_store == NULL);
@@ -292,6 +293,7 @@ int main(void) {
     /* Backend initialization on the worker never allocates through the
      * runtime owner's activation arena, even on first use. */
     assert(lazy_storage_set(&services, key, value) == PXA_STATUS_OK);
+    assert(access(services.storage_config.root_path, F_OK) == 0);
     assert(allocation_count == count && services.posix_storage != NULL);
     fail_workspace = 0;
     assert(lazy_storage_set(&services, key, value) == PXA_STATUS_OK);

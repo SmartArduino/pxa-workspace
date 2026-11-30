@@ -27,6 +27,7 @@ typedef struct {
     int file;
     int directory;
     int spare_file;
+    off_t position,spare_position;
     uint32_t extent,spare_extent;
     uint8_t sparse,cached,dirty,failed;
     uint8_t spare_cached,spare_dirty;
@@ -56,15 +57,20 @@ static int valid_range(image_device_t *image,uint64_t offset,size_t bytes,size_t
     return bytes && offset%alignment==0 && bytes%alignment==0 &&
         offset<=image->device.geometry.disk_size && bytes<=image->device.geometry.disk_size-offset;
 }
-static esp_err_t raw_transfer(int file,void *data,uint64_t offset,size_t bytes,int writing) {
+static esp_err_t raw_transfer(int file,off_t *cursor,void *data,uint64_t offset,size_t bytes,int writing) {
     size_t transferred=0;
     /* This fd is exclusive to the image and LittleFS serializes operations.
      * FatFS pread/pwrite seek back to the saved cursor after every transfer;
      * growing an image from offset zero then repeatedly walks its full chain.
      * Keep the native cursor where the last operation left it instead. */
-    off_t position;
-    do {position=lseek(file,(off_t)offset,SEEK_SET);} while(position<0 && errno==EINTR);
-    if(position<0 || (uint64_t)position!=offset)return ESP_FAIL;
+    const int seek_needed=!cursor || *cursor<0 || (uint64_t)*cursor!=offset;
+    /* Any short or failed request invalidates the saved cursor. */
+    if(cursor)*cursor=-1;
+    if(seek_needed) {
+        off_t position;
+        do {position=lseek(file,(off_t)offset,SEEK_SET);} while(position<0 && errno==EINTR);
+        if(position<0 || (uint64_t)position!=offset)return ESP_FAIL;
+    }
     while(transferred<bytes) {
         ssize_t count=writing?
             write(file,(const uint8_t *)data+transferred,bytes-transferred):
@@ -73,6 +79,7 @@ static esp_err_t raw_transfer(int file,void *data,uint64_t offset,size_t bytes,i
         if(count<=0)return ESP_FAIL;
         transferred+=(size_t)count;
     }
+    if(cursor)*cursor=(off_t)(offset+bytes);
     return ESP_OK;
 }
 static size_t extent_bytes(image_device_t *image,uint32_t index) {
@@ -86,6 +93,7 @@ static esp_err_t close_extent(image_device_t *image) {
         if(pxa_esp_close(image->file))failed=1;
     }
     image->file=-1;image->cached=image->dirty=0;
+    image->position=-1;
     if(failed)image->failed=1;
     return failed?ESP_FAIL:ESP_OK;
 }
@@ -125,10 +133,13 @@ static int valid_extent(int fd,size_t size) {
 }
 static void swap_extents(image_device_t *image) {
     int file=image->file;uint32_t extent=image->extent;
+    off_t position=image->position;
     uint8_t cached=image->cached,dirty=image->dirty;
     image->file=image->spare_file;image->extent=image->spare_extent;
+    image->position=image->spare_position;
     image->cached=image->spare_cached;image->dirty=image->spare_dirty;
     image->spare_file=file;image->spare_extent=extent;
+    image->spare_position=position;
     image->spare_cached=cached;image->spare_dirty=dirty;
 }
 static esp_err_t select_extent(image_device_t *image,uint32_t index,int writing) {
@@ -153,7 +164,7 @@ static esp_err_t select_extent(image_device_t *image,uint32_t index,int writing)
         int failed=pxa_esp_unlinkat(image->directory,pending,0)!=0 && errno!=ENOENT;
         if(!failed)fd=pxa_esp_openat(image->directory,pending,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
         if(fd<0)failed=1;
-        if(!failed && (!available(image) || raw_transfer(fd,(void *)erased_block,0,bytes,1)!=ESP_OK))failed=1;
+        if(!failed && (!available(image) || raw_transfer(fd,NULL,(void *)erased_block,0,bytes,1)!=ESP_OK))failed=1;
         if(fd>=0) {
             if(!failed && fsync(fd))failed=1;
             if(pxa_esp_close(fd))failed=1;
@@ -174,7 +185,7 @@ static esp_err_t select_extent(image_device_t *image,uint32_t index,int writing)
 }
 static esp_err_t transfer(image_device_t *image,void *data,uint64_t offset,size_t bytes,int writing) {
     if(!available(image))return ESP_ERR_INVALID_STATE;
-    if(!image->sparse)return raw_transfer(image->file,data,offset,bytes,writing);
+    if(!image->sparse)return raw_transfer(image->file,&image->position,data,offset,bytes,writing);
     for(size_t at=0;at<bytes;) {
         uint32_t index=(uint32_t)((offset+at)/PXA_ESP_IMAGE_EXTENT_BYTES);
         size_t local=(size_t)((offset+at)%PXA_ESP_IMAGE_EXTENT_BYTES),amount=bytes-at;
@@ -183,7 +194,7 @@ static esp_err_t transfer(image_device_t *image,void *data,uint64_t offset,size_
         if(image->file<0)memset((uint8_t *)data+at,255,amount);
         else {
             if(writing)image->dirty=1;
-            if(raw_transfer(image->file,(uint8_t *)data+at,local,amount,writing)!=ESP_OK) {
+            if(raw_transfer(image->file,&image->position,(uint8_t *)data+at,local,amount,writing)!=ESP_OK) {
                 image->failed=1;return ESP_FAIL;
             }
         }
@@ -264,7 +275,7 @@ pxa_status_t pxa_esp_image_blockdev_prepare(int file,uint64_t epoch,uint64_t cap
     if(flags<0 || pxa_esp_fstat(file,&metadata)!=0)return PXA_STATUS_IO_ERROR;
     if((flags&O_ACCMODE)!=O_RDWR || (flags&O_APPEND) || !S_ISREG(metadata.st_mode) ||
         metadata.st_nlink>1 || metadata.st_size)return PXA_STATUS_DENIED;
-    image.file=file;image.epoch=epoch;image.device.geometry.disk_size=capacity;
+    image.file=file;image.position=-1;image.epoch=epoch;image.device.geometry.disk_size=capacity;
     if(!available(&image))return PXA_STATUS_UNAVAILABLE;
     /* A new private image is a sequential fill, often many MiB. Batch those
      * writes on FAT/SD instead of paying the per-write cost every 4 KiB.
@@ -309,7 +320,7 @@ pxa_status_t pxa_esp_image_blockdev_take(int file,uint64_t epoch,esp_blockdev_ha
     image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!image)image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_8BIT);
     if(!image)return PXA_STATUS_RESOURCE_LIMIT;
-    image->file=file;image->epoch=epoch;
+    image->file=file;image->position=-1;image->epoch=epoch;
     if(!available(image)) {heap_caps_free(image);return PXA_STATUS_UNAVAILABLE;}
     image->device.ctx=image;image->device.ops=&operations;
     image->device.device_flags.erase_before_write=1;
@@ -332,7 +343,7 @@ pxa_status_t pxa_esp_image_blockdev_prepare_sparse(int directory,uint64_t epoch,
     pxa_write_u32(header+60,pxa_container_crc32(header,60));
     fd=pxa_esp_openat(directory,"image.meta",O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
     if(fd<0)return PXA_STATUS_IO_ERROR;
-    int failed=raw_transfer(fd,header,0,sizeof(header),1)!=ESP_OK || fsync(fd);
+    int failed=raw_transfer(fd,NULL,header,0,sizeof(header),1)!=ESP_OK || fsync(fd);
     if(pxa_esp_close(fd))failed=1;
     if(failed)return PXA_STATUS_IO_ERROR;
     /* The initial superblock pair needs only the first extent. This allocation
@@ -353,7 +364,7 @@ pxa_status_t pxa_esp_image_blockdev_take_sparse(int directory,uint64_t epoch,
     if(pxa_esp_fstat(directory,&st) || !S_ISDIR(st.st_mode))return PXA_STATUS_DENIED;
     int fd=pxa_esp_openat(directory,"image.meta",O_RDONLY|O_CLOEXEC|O_NOFOLLOW,0);
     if(fd<0)return PXA_STATUS_DENIED;
-    int valid=valid_extent(fd,sizeof(header)) && raw_transfer(fd,header,0,sizeof(header),0)==ESP_OK;
+    int valid=valid_extent(fd,sizeof(header)) && raw_transfer(fd,NULL,header,0,sizeof(header),0)==ESP_OK;
     if(pxa_esp_close(fd))valid=0;
     if(!valid || memcmp(header,"PXABLK1\0",8) || pxa_read_u32(header+16)!=PXA_ESP_IMAGE_EXTENT_BYTES ||
        pxa_read_u32(header+60)!=pxa_container_crc32(header,60))return PXA_STATUS_DENIED;
@@ -364,6 +375,7 @@ pxa_status_t pxa_esp_image_blockdev_take_sparse(int directory,uint64_t epoch,
     if(!image)image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_8BIT);
     if(!image)return PXA_STATUS_RESOURCE_LIMIT;
     image->file=image->spare_file=-1;image->directory=directory;image->epoch=epoch;image->sparse=1;image->allocation=*allocation;
+    image->position=image->spare_position=-1;
     if(!available(image)) {heap_caps_free(image);return PXA_STATUS_UNAVAILABLE;}
     pxa_status_t recovered=recover_extents(directory,capacity);
     if(recovered!=PXA_STATUS_OK) {heap_caps_free(image);return recovered;}

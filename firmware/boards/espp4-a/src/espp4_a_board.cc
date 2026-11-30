@@ -251,6 +251,9 @@ bool Board::Initialize() {
         ESP_LOGI(kTag, "CPU clock: startup=200 MHz, runtime=%u MHz", unsigned(clock.freq_mhz));
     }
     if (!Espp4AInitializeUsb()) return false;
+    // Let the TF power-off interval run while initializing the display.
+    // Mount still waits for both the full discharge and the shared SDIO bus.
+    const int64_t sd_power_on_at = BeginSdPowerCycle();
     mutex_ = xSemaphoreCreateRecursiveMutex();
     // The DMA ISR must access this queue while Flash/PSRAM caches are disabled.
     frame_done_ = xSemaphoreCreateCountingStatic(3, 0, &frame_done_storage_);
@@ -304,7 +307,6 @@ bool Board::Initialize() {
     if (esp_lv_decoder_init(&decoder_) != ESP_OK || !Espp4AInitializeJpegImages(decoder_)) return false;
     boot_.Show(display_);
     InitialFrame();
-    const int64_t sd_power_on_at = BeginSdPowerCycle();
     if (!StartRadio()) return false;
     touch_ready_ = Touch();
     if (!touch_ready_) ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
@@ -869,6 +871,9 @@ void Board::MountSd(int64_t power_on_at_us) {
     host.slot = SDMMC_HOST_SLOT_0; host.max_freq_khz = 2500;
     host.do_transaction = espp4_a_sd_transaction;
     host.flags = SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_DEINIT_ARG;
+    // Unaligned buffers otherwise issue one command per 512-byte sector.
+    // IDF allocates this bounce buffer per transfer and can shrink it.
+    host.unaligned_multi_block_rw_max_chunk_size = 8;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4; slot.clk = GPIO_NUM_43; slot.cmd = GPIO_NUM_44;
     slot.d0 = GPIO_NUM_39; slot.d1 = GPIO_NUM_40; slot.d2 = GPIO_NUM_41; slot.d3 = GPIO_NUM_42;
