@@ -5496,6 +5496,9 @@ static void *thread_main(void *arg) {
     const pxa_board_port_t *board = pxa_board_current();
     if (board != NULL && board->prepare_catalog_storage != NULL)
         board->prepare_catalog_storage(board->context);
+    /* All startup volumes are registered and no Store transfers are running.
+     * Keep interrupted-download cleanup off the first-frame path. */
+    pxa_esp_store_cache_cleanup();
     const bool catalog_discovered = pxa_esp_package_store_discover();
     if (catalog_discovered) {
         size_t recovered=0,pending=0;
@@ -5829,7 +5832,6 @@ bool pxa_esp_host_initialize(void) {
     (void)pxa_esp_font_source_acquire(pxa_esp_system_font_path(),&g_host.ui_font_source);
 #endif
     pxa_esp_ime_initialize(allocate_instance_id,post_command,wake_runtime_thread);
-    pxa_esp_store_cache_cleanup();
 
     /* Retained LVGL UI backend. */
     memset(&ui_config, 0, sizeof(ui_config));

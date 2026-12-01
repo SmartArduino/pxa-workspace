@@ -196,13 +196,14 @@ int xPortGetCoreID() { return 1; }
 unsigned runtime_task_stack_size() { return 32000; }
 unsigned uxTaskGetStackHighWaterMark(void*) { return 8192; }
 using pxa_status_t=int;
-enum { Prepare=1, Discover, Recover, Builtins, Publish, Run };
+enum { Prepare=1, CleanupCache, Discover, Recover, Builtins, Publish, Run };
 std::vector<int> catalog_steps;
 bool discover_success;
 void prepare_catalog_storage(void* context) {
     assert(context==&board && g_host.runtime_task && initial_frames==1);
     catalog_steps.push_back(Prepare);
 }
+void pxa_esp_store_cache_cleanup() { catalog_steps.push_back(CleanupCache); }
 bool pxa_esp_package_store_discover() {
     assert(initial_frames==1 && g_host.runtime_task);
     catalog_steps.push_back(Discover);
@@ -267,7 +268,7 @@ int main() {
             thread_main(nullptr);
             std::vector<int> expected;
             if (present) expected.push_back(Prepare);
-            expected.push_back(Discover);
+            expected.insert(expected.end(), {CleanupCache, Discover});
             if (discovered) expected.insert(expected.end(), {Recover, Builtins});
             expected.insert(expected.end(), {Publish, Run});
             assert(catalog_steps==expected && !g_host.runtime_task);
