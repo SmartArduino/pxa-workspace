@@ -81,7 +81,6 @@ struct Camera {
     bool h264_mode = false;
     ppa_client_handle_t ppa = nullptr;
     uint8_t* preview_dma = nullptr;
-    void* allocation = nullptr;
     void* transform_allocation = nullptr;
     uint8_t* buffers[2]{};
     uint8_t* scaled = nullptr;
@@ -167,16 +166,19 @@ void Finish(void*) {
     }
     heap_caps_free(camera.h264_input); camera.h264_input = nullptr;
     if (camera.ppa) { (void)ppa_unregister_client(camera.ppa); camera.ppa = nullptr; }
-    camera.preview_dma = nullptr;
+    heap_caps_free(camera.preview_dma); camera.preview_dma = nullptr;
     if (camera.sccb) { (void)esp_sccb_del_i2c_io(camera.sccb); camera.sccb = nullptr; }
     if (camera.bus) { (void)i2c_del_master_bus(camera.bus); camera.bus = nullptr; }
     if (camera.xclk) {
         (void)esp_cam_sensor_xclk_stop(camera.xclk);
         (void)esp_cam_sensor_xclk_free(camera.xclk); camera.xclk = nullptr;
     }
-    heap_caps_free(camera.allocation); camera.allocation = nullptr;
+    for (auto& buffer : camera.buffers) {
+        heap_caps_free(buffer);
+        buffer=nullptr;
+    }
     heap_caps_free(camera.transform_allocation); camera.transform_allocation = nullptr;
-    camera.buffers[0] = camera.buffers[1] = camera.scaled = camera.last = nullptr;
+    camera.scaled = camera.last = nullptr;
     camera.completed.store(nullptr);
     camera.columns = nullptr;
     pxa_raster_asset_release(camera.pending_preview); camera.pending_preview = nullptr;
@@ -249,24 +251,25 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     }
     const size_t preview_bytes = camera.ppa ? align(espp4_a::kCameraPpaPreviewBytes) : 0;
     const size_t capture_bytes = 2 * camera.stride;
-    const size_t transform_bytes = camera.scaled_stride + preview_bytes + align(std::max(camera.width, camera.height) * 2);
-    const size_t bytes = capture_bytes + transform_bytes;
-    // Keep the fixed CSI pair contiguous for cache ownership, but allocate
-    // transform storage separately. Recording/playback can fragment PSRAM:
-    // reopening must not require one contiguous 13 MiB portrait buffer.
-    camera.allocation = heap_caps_aligned_alloc(alignment, capture_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    camera.transform_allocation = heap_caps_aligned_alloc(alignment, transform_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!camera.allocation || !camera.transform_allocation) {
-        ESP_LOGW(kTag, "DMA storage unavailable: capture=%u transform=%u largest=%u",
-            unsigned(capture_bytes), unsigned(transform_bytes),
-            unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+    const size_t transform_bytes = camera.scaled_stride + align(std::max(camera.width, camera.height) * 2);
+    const size_t bytes = capture_bytes + transform_bytes + preview_bytes;
+    // Each DMA buffer owns its cache lines. Reopening after playback need only
+    // find separate frame-sized blocks in PSRAM, including portrait transforms.
+    constexpr auto caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    for (auto& buffer : camera.buffers)
+        buffer=static_cast<uint8_t*>(heap_caps_aligned_alloc(alignment,camera.stride,caps));
+    camera.transform_allocation = heap_caps_aligned_alloc(alignment,transform_bytes,caps);
+    if (preview_bytes)
+        camera.preview_dma=static_cast<uint8_t*>(heap_caps_aligned_alloc(alignment,preview_bytes,caps));
+    if (!camera.buffers[0] || !camera.buffers[1] || !camera.transform_allocation ||
+        (preview_bytes && !camera.preview_dma)) {
+        ESP_LOGW(kTag, "DMA storage unavailable: frame=%u transform=%u preview=%u largest=%u",
+            unsigned(camera.stride), unsigned(transform_bytes), unsigned(preview_bytes),
+            unsigned(heap_caps_get_largest_free_block(caps)));
         return PXA_STATUS_RESOURCE_LIMIT;
     }
-    camera.buffers[0] = static_cast<uint8_t*>(camera.allocation);
-    camera.buffers[1] = camera.buffers[0] + camera.stride;
     camera.scaled = static_cast<uint8_t*>(camera.transform_allocation);
-    camera.preview_dma = camera.ppa ? camera.scaled + camera.scaled_stride : nullptr;
-    camera.columns = reinterpret_cast<uint16_t*>(camera.scaled + camera.scaled_stride + preview_bytes);
+    camera.columns = reinterpret_cast<uint16_t*>(camera.scaled + camera.scaled_stride);
     espp4_a::CameraColumns(camera.columns, camera.crop_width, camera.portrait ? camera.height : camera.width);
 #if PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST
     // Opt-in RAM/DMA differential proof uses its OWN source before CSI exists.
@@ -333,9 +336,12 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     }
     if ((error = esp_cam_ctlr_enable(camera.controller)) != ESP_OK) return Error("CSI enable", error);
     camera.enabled = true;
-    if (camera.ppa && (error = esp_cache_msync(camera.buffers[0], 2 * camera.stride,
-        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE)) != ESP_OK)
-        return Error("CSI cache prepare", error);
+    if (camera.ppa)
+        for (auto* buffer : camera.buffers) {
+            error = esp_cache_msync(buffer,camera.stride,
+                ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+            if (error != ESP_OK) return Error("CSI cache prepare", error);
+        }
     if ((error = esp_cam_ctlr_start(camera.controller)) != ESP_OK) return Error("CSI start", error);
     camera.started = true;
     int stream = 1;
