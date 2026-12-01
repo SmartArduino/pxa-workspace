@@ -76,6 +76,7 @@ typedef struct {
     bool archived;
     bool ambiguous;
     uint64_t mount_epoch; /* Zero for the legacy installation layout. */
+    uint32_t file_view_types;
 } pxa_host_package_info_t;
 
 typedef struct {

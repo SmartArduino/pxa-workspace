@@ -140,6 +140,7 @@ typedef struct {
     uint8_t enabled;
     uint8_t has_private_data;
     uint8_t input_method;
+    uint32_t file_view_types;
 } pxa_esp_package_entry_t;
 
 typedef struct {
@@ -725,6 +726,7 @@ static void update_installed_metadata(
     const pxa_package_manifest_t *manifest) {
     if (entry == NULL || manifest == NULL) return;
     entry->input_method = 0;
+    entry->file_view_types = manifest->file_view_types;
     for (uint16_t i = 0; i < manifest->component_count; ++i)
         if (pxa_ime_is_provider(&manifest->components[i])) entry->input_method = 1;
     update_entry_metadata(entry, manifest);
@@ -4422,6 +4424,7 @@ static void fill_package_record(const pxa_esp_package_entry_t *entry,
     if (entry->installed) {
         record->has_release_sequence = entry->has_release_sequence != 0;
         record->release_sequence = entry->release_sequence;
+        record->file_view_types = entry->file_view_types;
         record->permission_count = entry->permission_count;
         record->granted_permission_count = entry->granted_permission_count;
     }

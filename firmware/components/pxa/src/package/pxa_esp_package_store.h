@@ -65,6 +65,7 @@ typedef struct {
     bool archived;
     bool ambiguous;
     uint64_t mount_epoch;
+    uint32_t file_view_types;
 } pxa_esp_package_record_t;
 
 typedef bool (*pxa_esp_package_record_visitor_fn)(

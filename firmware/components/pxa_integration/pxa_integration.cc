@@ -1352,6 +1352,29 @@ bool FileSize(void*, const char* path, uint64_t* size, bool* done) {
     return true;
 }
 
+bool LoadFileDefault(void*, uint32_t type, pxsys_reference_file_handler_key_t* choice) {
+    nvs_handle_t handle;
+    if (nvs_open(kPreferencesNamespace, NVS_READONLY, &handle) != ESP_OK) return false;
+    char key[13];
+    std::snprintf(key, sizeof(key), "view%08lx", static_cast<unsigned long>(type));
+    size_t size = sizeof(*choice);
+    const esp_err_t status = nvs_get_blob(handle, key, choice, &size);
+    nvs_close(handle);
+    return status == ESP_OK && size == sizeof(*choice);
+}
+
+bool SaveFileDefault(void*, uint32_t type, const pxsys_reference_file_handler_key_t* choice) {
+    nvs_handle_t handle;
+    if (nvs_open(kPreferencesNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
+    char key[13];
+    std::snprintf(key, sizeof(key), "view%08lx", static_cast<unsigned long>(type));
+    esp_err_t status = choice ? nvs_set_blob(handle, key, choice, sizeof(*choice))
+                              : nvs_erase_key(handle, key);
+    if (status == ESP_OK) status = nvs_commit(handle);
+    nvs_close(handle);
+    return status == ESP_OK || (!choice && status == ESP_ERR_NVS_NOT_FOUND);
+}
+
 bool RequestFileInstall(void*, const char* path) {
     char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
     return path != nullptr && BuildAbsolutePath(path, absolute, sizeof(absolute)) &&
@@ -1623,6 +1646,8 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.app_permission_list = ListAppPermissions;
         ui_config.app_permission_set = SetAppPermission;
         ui_config.file_list = ListFiles;
+        ui_config.file_default_load = LoadFileDefault;
+        ui_config.file_default_save = SaveFileDefault;
         ui_config.file_action = ManageFile;
         ui_config.file_install = RequestFileInstall;
         ui_config.file_size = FileSize;

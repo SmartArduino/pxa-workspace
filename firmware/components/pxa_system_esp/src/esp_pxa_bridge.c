@@ -16,6 +16,8 @@
 #include "pxa/pxa_host.h"
 #include "pxa/ui.h"
 #include "pxsys/pxa_gateway_wire.h"
+#include "pxsys/intent_wire.h"
+#include "pxa/file_view.h"
 #include "pxsys/pxa_runtime.h"
 
 #define PXSYS_ESP_PXA_MAGIC UINT32_C(0x50584550)
@@ -45,6 +47,7 @@ typedef struct esp_pxa_instance {
     uint8_t started;
     uint8_t start_cancelled;
     uint8_t host_closing;
+    uint8_t launch_is_file;
     pxsys_stop_reason_t start_stop_reason;
 } esp_pxa_instance_t;
 
@@ -299,6 +302,30 @@ static esp_pxa_instance_t* find_runtime_event_instance(
     return NULL;
 }
 
+static bool file_view_path(const pxsys_message_t* message, pxsys_bytes_t* path) {
+    pxsys_intent_t intent;
+    pxsys_app_identity_t target;
+    if (message->caller != NULL || pxsys_intent_wire_decode(message->payload.data,
+            message->payload.size, &intent, &target) != PXSYS_STATUS_OK ||
+        intent.action.size != sizeof(PXSYS_INTENT_ACTION_VIEW) - 1u ||
+        memcmp(intent.action.data, PXSYS_INTENT_ACTION_VIEW, intent.action.size) ||
+        intent.arguments.size < 2 || intent.arguments.size >= PXA_FILE_VIEW_PATH_BYTES ||
+        intent.arguments.data[0] != '/' ||
+        memchr(intent.arguments.data, 0, intent.arguments.size) != NULL)
+        return false;
+    *path = intent.arguments;
+    return true;
+}
+
+static bool post_file_view(esp_pxa_instance_t* instance, pxsys_bytes_t path) {
+    uint8_t request[8u + PXA_FILE_VIEW_PATH_BYTES];
+    pxa_write_u64(request, instance->host_instance_id);
+    memcpy(request + 8u, path.data, path.size);
+    request[8u + path.size] = 0;
+    return pxa_host_post_app_system_event(instance->identity_key,
+        PXA_SYSTEM_FILE_VIEW_EVENT, request, 9u + path.size);
+}
+
 static void write_u16(uint8_t* output, uint16_t value) {
     output[0] = (uint8_t)value;
     output[1] = (uint8_t)(value >> 8);
@@ -484,6 +511,7 @@ pxsys_status_t pxsys_esp_pxa_bridge_sync(pxsys_esp_pxa_bridge_t* bridge) {
             pxsys_string_from_cstr(PXSYS_APP_METADATA_ICON_KEY);
         descriptor.version = pxsys_string_from_cstr(package->version);
         descriptor.runtime_id = pxsys_string_from_cstr(PXSYS_ESP_PXA_RUNTIME_ID);
+        descriptor.file_view_types = package->file_view_types;
         descriptor.flags = PXSYS_APP_FLAG_SINGLE_INSTANCE |
                            PXSYS_APP_FLAG_LAUNCHER;
         if (!package->built_in)
@@ -691,10 +719,10 @@ static void process_runtime_event(void* context) {
             }
             pxsys_status_t launch_status =
                 launch_event != NULL &&
-                        pxa_host_post_app_system_event(
-                            instance->identity_key,
-                            PXA_HOST_SYSTEM_INTENT_EVENT,
-                            launch_event, launch_event_size)
+                    (instance->launch_is_file
+                        ? post_file_view(instance, (pxsys_bytes_t){launch_event, launch_event_size})
+                        : pxa_host_post_app_system_event(instance->identity_key,
+                            PXA_HOST_SYSTEM_INTENT_EVENT, launch_event, launch_event_size))
                     ? PXSYS_STATUS_OK
                     : PXSYS_STATUS_UNAVAILABLE;
             if (launch_status != PXSYS_STATUS_OK && launch_event != NULL) {
@@ -1327,8 +1355,19 @@ static pxsys_status_t backend_start(void* context, void* backend_instance,
     pxsys_esp_pxa_bridge_t* bridge = (pxsys_esp_pxa_bridge_t*)context;
     if (instance == NULL || instance->launch_event != NULL)
         return PXSYS_STATUS_INVALID_ARGUMENT;
-    instance->launch_event =
-        encode_intent_event(bridge, launch, &instance->launch_event_size);
+    instance->launch_is_file = launch && (launch->flags & PXSYS_INTENT_FLAG_OPEN_FILE);
+    if (instance->launch_is_file) {
+        pxsys_bytes_t path;
+        if (!file_view_path(launch, &path)) return PXSYS_STATUS_DENIED;
+        instance->launch_event = bridge->allocator.allocate(bridge->allocator.context, path.size);
+        if (instance->launch_event != NULL) {
+            memcpy(instance->launch_event, path.data, path.size);
+            instance->launch_event_size = path.size;
+        }
+    } else {
+        instance->launch_event =
+            encode_intent_event(bridge, launch, &instance->launch_event_size);
+    }
     if (instance->launch_event == NULL)
         return PXSYS_STATUS_NO_MEMORY;
     /* Guest startup can configure its window before the runtime reports that
@@ -1397,6 +1436,11 @@ static pxsys_status_t backend_deliver(void* context, void* backend_instance,
     if (!pxa_host_runtime_is_instance_active(
             instance->identity_key, instance->host_instance_id))
         return PXSYS_STATUS_UNAVAILABLE;
+    if (message->flags & PXSYS_INTENT_FLAG_OPEN_FILE) {
+        pxsys_bytes_t path;
+        if (!file_view_path(message, &path)) return PXSYS_STATUS_DENIED;
+        return post_file_view(instance, path) ? PXSYS_STATUS_OK : PXSYS_STATUS_UNAVAILABLE;
+    }
     encoded = encode_intent_event(bridge, message, &encoded_size);
     if (encoded == NULL)
         return PXSYS_STATUS_NO_MEMORY;

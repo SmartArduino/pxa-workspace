@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "mbedtls/md.h"
 #include "pxa/wire.h"
+#include "pxa/file_view.h"
 #include "pxa/posix/pxa_file_browser.h"
 #ifdef PXA_FS_IMPORT_LVGL
 #include "pxa/lvgl/pxa_lvgl_file_picker.h"
@@ -585,6 +586,31 @@ pxa_status_t pxa_esp_fs_roots_create(const pxa_esp_fs_roots_config_t *config,pxa
 void pxa_esp_fs_roots_bind(pxa_esp_fs_roots_t *r,pxa_fs_service_t *service) {
     if(r) r->service=service;
 }
+pxa_status_t pxa_esp_fs_roots_open_view(pxa_esp_fs_roots_t *r, pxa_component_t component,
+    const char *logical, pxa_handle64_t *handle, uint64_t *size) {
+    if (!r || !r->service) return PXA_STATUS_UNSUPPORTED;
+    if (!logical || logical[0] != '/' || !logical[1]) return PXA_STATUS_INVALID_ARGUMENT;
+    char native[sizeof(CONFIG_PXA_MOUNT_POINT) + PXA_FILE_VIEW_PATH_BYTES];
+    const int n = snprintf(native, sizeof(native), "%s%s", CONFIG_PXA_MOUNT_POINT, logical);
+    if (n < 0 || (size_t)n >= sizeof(native)) return PXA_STATUS_LIMIT_EXCEEDED;
+    pxa_volume_info_t volume;
+    pxa_status_t status = pxa_esp_storage_resolve_volume(native, &volume);
+    if (status != PXA_STATUS_OK) return status;
+    char mount[PXA_ESP_STORAGE_PATH_BYTES];
+    status = pxa_esp_storage_volume_path(volume.mount_epoch, mount, sizeof(mount));
+    if (status != PXA_STATUS_OK) return status;
+    const size_t prefix = strlen(mount);
+    if (strncmp(native, mount, prefix) || native[prefix] != '/' || !native[prefix + 1])
+        return PXA_STATUS_DENIED;
+    void *resource;
+    pxa_fs_entry_t info;
+    status = pxa_scoped_fs_open_trusted(r->fs, volume.mount_epoch, native + prefix + 1,
+                                      PXA_FS_KIND_REGULAR, &resource, &info);
+    if (status != PXA_STATUS_OK) return status;
+    *size = info.size;
+    return pxa_fs_publish_view_file(r->service, component, resource, handle);
+}
+
 uint64_t pxa_esp_fs_roots_features(const pxa_esp_fs_roots_t *r) {
     if(!r) return 0;
     return PXA_FS_FEATURE_SCOPED_ROOTS | r->api.features |

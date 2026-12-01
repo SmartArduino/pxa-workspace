@@ -99,6 +99,7 @@
 #include "pxa_host_controller_state.h"
 #include "pxa_host_main_loop.h"
 #include "pxa/event_port.h"
+#include "pxa/file_view.h"
 #include "pxa_esp_store_policy.h"
 #include "pxa_package_identity_match.h"
 #include "pxa/pxa_esp_system_font.h"
@@ -614,6 +615,39 @@ static void complete_system_request(pxa_host_system_response_t *response) {
     free(response);
 }
 
+/* The queue carries a private instance id and path. Only the read handle
+ * and display name cross into the application. */
+static void post_file_view(pxa_component_t component, pxa_bytes_t request) {
+    if (request.size < 10 || request.size > 8u + PXA_FILE_VIEW_PATH_BYTES ||
+        pxa_read_u64(request.data) != g_host.activation.active_instance_id)
+        return;
+    const char *path = (const char *)request.data + 8u;
+    const size_t length = request.size - 9u;
+    if (path[length] || memchr(path, 0, length)) return;
+    const char *name = strrchr(path, '/');
+    if (!name || !*++name) return;
+    const size_t name_size = (size_t)(path + length - name);
+    if (name_size > PXA_FILE_VIEW_NAME_BYTES) return;
+    uint8_t payload[PXA_FILE_VIEW_RESULT_BYTES + PXA_FILE_VIEW_NAME_BYTES];
+    pxa_handle64_t handle = 0;
+    uint64_t size = 0;
+    pxa_status_t status = pxa_esp_fs_roots_open_view(g_host.activation.services.fs_roots,
+        component, path, &handle, &size);
+    pxa_write_u32(payload, (uint32_t)status);
+    size_t payload_size = 4;
+    if (status == PXA_STATUS_OK) {
+        pxa_write_u64(payload + 4, handle);
+        pxa_write_u64(payload + 12, size);
+        memcpy(payload + PXA_FILE_VIEW_RESULT_BYTES, name, name_size);
+        payload_size = PXA_FILE_VIEW_RESULT_BYTES + name_size;
+    }
+    status = pxa_event_post_message(g_host.activation.runtime, component,
+        PXA_HOST_SYSTEM_SERVICE_ID, PXA_SYSTEM_FILE_VIEW_EVENT, 0,
+        (pxa_bytes_t){payload, payload_size}, 1, 0);
+    if (status != PXA_STATUS_OK && handle)
+        (void)pxa_handle_close64(g_host.activation.runtime, component, handle);
+}
+
 static void post_system_event(pxa_host_system_event_t *event) {
     pxa_component_t component;
     if (event == NULL) return;
@@ -626,10 +660,13 @@ static void post_system_event(pxa_host_system_event_t *event) {
             free(event);
             return;
         }
-        (void)pxa_event_post_message(
-            g_host.activation.runtime, component,
-            PXA_HOST_SYSTEM_SERVICE_ID, event->opcode, event->request_token,
-            (pxa_bytes_t){event->payload, event->payload_size}, 1, 0);
+        if (event->opcode == PXA_SYSTEM_FILE_VIEW_EVENT)
+            post_file_view(component, (pxa_bytes_t){event->payload, event->payload_size});
+        else
+            (void)pxa_event_post_message(
+                g_host.activation.runtime, component,
+                PXA_HOST_SYSTEM_SERVICE_ID, event->opcode, event->request_token,
+                (pxa_bytes_t){event->payload, event->payload_size}, 1, 0);
         drain_active_events();
     }
     free(event);
@@ -6475,6 +6512,7 @@ static bool project_host_package(const pxa_esp_package_record_t *record,
     package->archived = record->archived;
     package->ambiguous = record->ambiguous;
     package->mount_epoch = record->mount_epoch;
+    package->file_view_types = record->file_view_types;
     package->permission_count = record->permission_count;
     package->granted_permission_count = record->granted_permission_count;
     return projection->count < projection->capacity;
