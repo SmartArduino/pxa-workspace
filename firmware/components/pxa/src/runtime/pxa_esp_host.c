@@ -6,6 +6,7 @@
  * thread. Replaces the legacy C++ runtime host. */
 
 #include "pxa_esp_host.h"
+#include "pxa_esp_aot_companion.h"
 #include "pxa_esp_ime.h"
 
 #if defined(ESP_PLATFORM)
@@ -3241,6 +3242,13 @@ failed:
     return status;
 }
 
+static pxa_status_t open_aot_companion(
+    void *context, pxa_bytes_t path, pxa_wamr_artifact_reader_t *output) {
+    (void)context;
+    return pxa_esp_open_aot_companion(g_host.activation.active_manifest,
+                                      g_host.activation.active_package_root, path, output);
+}
+
 static pxa_status_t initialize_engine(uint16_t max_components) {
     pxa_wamr_engine_config_t config;
     size_t workspace_size;
@@ -3260,6 +3268,7 @@ static pxa_status_t initialize_engine(uint16_t max_components) {
     memset(&config, 0, sizeof(config));
     config.struct_size = sizeof(config);
     config.open_artifact = pxa_wamr_open_artifact_file;
+    config.open_aot_fast = open_aot_companion;
     config.now_us = host_now_us;
     config.prepare_start = prepare_start;
     config.cooperate = host_cooperate;
