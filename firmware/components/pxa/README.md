@@ -14,11 +14,11 @@ old JSON manifest, `PxaRuntime`, `PxaAppStore`, `PxaUiHost` and PXA-Wire
 implementation are not part of this tree.
 
 `CONFIG_PXA_ENABLED` enables the platform entry point. At boot,
-`pxa_host_initialize()` initializes the managed Package root, recovers
-interrupted slot transactions, and authenticates the signed Packages in
-`CONFIG_PXA_MOUNT_POINT/CONFIG_PXA_BUILTIN_PACKAGE_ROOT`. Factory Packages run
-directly from that product-owned source; they are not copied into
-`CONFIG_PXA_STATE_ROOT` at boot. Packages installed from Inbox sources use the
+`pxa_host_initialize()` prepares the managed Package root. After system UI
+attachment, the runtime task recovers interrupted transactions and scans the
+installed and factory Packages while the system prepares its first frame.
+PXADB reports `pxa=starting` until the catalog is available. Factory Packages
+run directly from `CONFIG_PXA_MOUNT_POINT/CONFIG_PXA_BUILTIN_PACKAGE_ROOT`. Packages installed from Inbox sources use the
 mutable managed directory
 `CONFIG_PXA_MOUNT_POINT/CONFIG_PXA_STATE_ROOT/packages/<publisher-root-hex>~<app-id>/`.
 Installation temporarily uses

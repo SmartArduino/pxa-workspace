@@ -5444,20 +5444,21 @@ static void *thread_main(void *arg) {
              (int)xPortGetCoreID(), (int)CONFIG_PXA_RUNTIME_TASK_AFFINITY,
              (int)CONFIG_PXA_RUNTIME_TASK_PRIORITY,
              (unsigned)runtime_task_stack_size());
-    /* The catalog scan reads flash and therefore needs an internal-RAM stack.
-     * Reuse the runtime task's stack during bootstrap instead of allocating a
-     * second 10 KiB task after SRAM has already become fragmented. Launch
-     * requests may queue concurrently and are processed once this returns. */
-    {
+    /* Start after the shell's first frame and reuse the existing internal
+     * stack. Catalog readers stay out until discovery has authenticated the
+     * homes and resolved duplicate identities. */
+    const bool catalog_discovered = pxa_esp_package_store_discover();
+    if (catalog_discovered) {
         size_t recovered=0,pending=0;
         pxa_status_t status=pxa_esp_package_store_recover_transfers(&recovered,&pending);
         if(status!=PXA_STATUS_OK || recovered || pending)
             ESP_LOGI(PXA_ESP_HOST_TAG,"Transfer bootstrap: recovered=%u pending=%u status=%ld stack_free=%uB",
                 (unsigned)recovered,(unsigned)pending,(long)status,(unsigned)uxTaskGetStackHighWaterMark(NULL));
+        pxa_esp_package_store_sync_builtins();
     }
-    pxa_esp_package_store_sync_builtins();
+    pxa_host_catalog_bootstrapped(catalog_discovered);
     ESP_LOGI(PXA_ESP_HOST_TAG,
-             "Built-in Package bootstrap stack: min_free=%u bytes",
+             "Package bootstrap stack: min_free=%u bytes",
              (unsigned)(uxTaskGetStackHighWaterMark(NULL) *
                         sizeof(StackType_t)));
     run();
@@ -5552,6 +5553,7 @@ static void runtime_retry_cb(void* arg) {
     if (s_runtime_retry_left == 0) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Runtime stack never fit internal RAM; runtime unavailable");
+        pxa_host_catalog_bootstrapped(false);
         return;
     }
     if (s_runtime_retry_left % 5 == 0) {
@@ -5911,7 +5913,7 @@ bool pxa_esp_host_initialize(void) {
     pxa_esp_ui_shell_bind();
     g_host.initialized = 1;
     ESP_LOGI(PXA_ESP_HOST_TAG,
-             "Host initialized; built-in sync waits for runtime start (stack=%u bytes)",
+             "Host initialized; package discovery waits for runtime start (stack=%u bytes)",
              (unsigned)runtime_task_stack_size());
     return true;
 

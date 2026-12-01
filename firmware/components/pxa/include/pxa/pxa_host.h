@@ -201,6 +201,8 @@ void pxa_host_input_method_timing(pxa_host_input_method_timing_t *output);
 /* Public C facade over the ESP PXA host. */
 bool pxa_host_initialize(void);
 bool pxa_host_start_runtime(void);
+/* WOULD_BLOCK while the boot catalog is being assembled. */
+pxa_status_t pxa_host_package_catalog_status(void);
 bool pxa_host_scan_packages(void);
 bool pxa_host_refresh_inbox(void);
 bool pxa_host_stage_package_file(const char *source_path);

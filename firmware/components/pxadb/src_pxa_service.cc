@@ -591,30 +591,33 @@ bool IsSystemWriteUnlocked() {
            static_cast<uint64_t>(esp_timer_get_time()) < expiry;
 }
 
-bool IsWritableFsPath(const char* relative, bool system_unlocked = IsSystemWriteUnlocked()) {
-    if (relative == nullptr) return false;
-#if CONFIG_PXA_ENABLED
-    if (pxa_esp_storage_debug_path(relative, system_unlocked, nullptr, 0)) return true;
-#endif
-    if (strncmp(relative, ".pxadb-upload", sizeof(".pxadb-upload") - 1) == 0) return false;
-    if (strcmp(relative, kPxaStateRoot) == 0 ||
-        (strncmp(relative, kPxaInboxRoot, sizeof(kPxaInboxRoot) - 1) == 0 &&
-         (relative[sizeof(kPxaInboxRoot) - 1] == '\0' ||
-          relative[sizeof(kPxaInboxRoot) - 1] == '/'))) {
-        return true;
-    }
-    // The factory tree is read-only until FSUNLOCK. The mount root itself and
-    // the two managed subtrees stay in place even while unlocked.
-    return system_unlocked &&
-           strncmp(relative, "system/", 7) == 0 &&
-           !pxadb::protected_system_directory(relative);
-}
-
 bool IsPxaInboxPath(const char* relative) {
     return relative != nullptr &&
            strncmp(relative, kPxaInboxRoot, sizeof(kPxaInboxRoot) - 1) == 0 &&
            (relative[sizeof(kPxaInboxRoot) - 1] == '\0' ||
             relative[sizeof(kPxaInboxRoot) - 1] == '/');
+}
+
+bool IsWritableFsPath(const char* relative, bool system_unlocked = IsSystemWriteUnlocked()) {
+    if (relative == nullptr) return false;
+    if (IsPxaInboxPath(relative)) {
+#if CONFIG_PXA_ENABLED
+        // Boot recovery owns the legacy receive directory until it finishes.
+        return pxa_host_package_catalog_status() != PXA_STATUS_WOULD_BLOCK;
+#else
+        return true;
+#endif
+    }
+#if CONFIG_PXA_ENABLED
+    if (pxa_esp_storage_debug_path(relative, system_unlocked, nullptr, 0)) return true;
+#endif
+    if (strncmp(relative, ".pxadb-upload", sizeof(".pxadb-upload") - 1) == 0) return false;
+    if (strcmp(relative, kPxaStateRoot) == 0) return true;
+    // The factory tree is read-only until FSUNLOCK. The mount root itself and
+    // the two managed subtrees stay in place even while unlocked.
+    return system_unlocked &&
+           strncmp(relative, "system/", 7) == 0 &&
+           !pxadb::protected_system_directory(relative);
 }
 
 bool TrackInboxStaging(const char* relative) {
@@ -1724,13 +1727,17 @@ void SendHello(unsigned long sequence) {
 
 void SendInfo(unsigned long sequence) {
     const esp_app_desc_t* app = esp_app_get_description();
+#if CONFIG_PXA_ENABLED
+    const auto catalog_status = pxa_host_package_catalog_status();
+#endif
     char payload[1024] = {};
     snprintf(payload, sizeof(payload), "target=%s;serial=%s;version=%s;free_heap=%u;pxa=%s",
              CONFIG_IDF_TARGET, DeviceSerial(),
              app == nullptr ? "unknown" : app->version,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
 #if CONFIG_PXA_ENABLED
-             pxa_host_ready() ? "ready" : "unavailable"
+             catalog_status == PXA_STATUS_OK ? "ready" :
+             catalog_status == PXA_STATUS_WOULD_BLOCK ? "starting" : "unavailable"
 #else
              "disabled"
 #endif
@@ -1761,7 +1768,8 @@ void SendInfo(unsigned long sequence) {
                  int(name.size), reinterpret_cast<const char*>(name.data));
     }
     pxa_volume_info_t storage={};
-    if(pxa_esp_storage_resolve_volume(CONFIG_PXA_MOUNT_POINT,&storage)==PXA_STATUS_OK &&
+    if(catalog_status!=PXA_STATUS_WOULD_BLOCK &&
+        pxa_esp_storage_resolve_volume(CONFIG_PXA_MOUNT_POINT,&storage)==PXA_STATUS_OK &&
         // INFO drives upload admission. Its free-space value must include
         // recent uninstalls and filesystem writes, not a cached mount sample.
         // This runs on the PXADB worker, outside the application Host path.
@@ -2949,6 +2957,16 @@ void HandleCommand(char* line) {
     }
 #endif
     if (!AdmitMutation(sequence, command, argument)) return;
+#if CONFIG_PXA_ENABLED
+    const auto catalog_status = pxa_host_package_catalog_status();
+    if (catalog_status != PXA_STATUS_OK &&
+        (!strcmp(command, "PACKAGES") || !strcmp(command, "PACKAGE") ||
+         !strcmp(command, "PERMISSIONS") || !strcmp(command, "FSINSTALL"))) {
+        SendFrame(sequence, "ERR", catalog_status == PXA_STATUS_WOULD_BLOCK
+            ? "package_catalog_starting" : "pxa_unavailable");
+        return;
+    }
+#endif
     if (strcmp(command, "HELLO") == 0) {
         ResetControlSession(true);
         SendHello(sequence);
