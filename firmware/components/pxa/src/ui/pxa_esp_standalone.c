@@ -9,6 +9,7 @@
 
 #include "esp_log.h"
 #include "lvgl.h"
+#include "pxa/lvgl/pxa_lvgl_default_app_icon.h"
 
 #include "pxa_esp_host.h"
 #include "../runtime/pxa_esp_ime.h"
@@ -142,22 +143,20 @@ static void update_launch(void *context) {
     lv_obj_set_scrollable(g_launch_overlay, false);
     lv_obj_move_to_index(g_launch_overlay, 0);
 
+    lv_display_t *display = lv_obj_get_display(g_launch_overlay);
+    const int32_t short_side = LV_MIN(lv_display_get_horizontal_resolution(display),
+                                      lv_display_get_vertical_resolution(display));
+    const int32_t icon_size = LV_MIN(short_side, LV_CLAMP(48, short_side / 6, 80));
     lv_obj_t *icon;
     if (g_launch_icon.image_dsc != NULL) {
-        lv_display_t *display = lv_obj_get_display(g_launch_overlay);
-        const int32_t short_side = LV_MIN(lv_display_get_horizontal_resolution(display),
-                                          lv_display_get_vertical_resolution(display));
-        const int32_t icon_size = LV_MIN(short_side, LV_CLAMP(48, short_side / 6, 80));
         icon = lv_image_create(g_launch_overlay);
         lv_obj_set_size(icon, icon_size, icon_size);
         lv_image_set_src(icon, g_launch_icon.image_dsc);
         lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
     } else {
-        icon = lv_label_create(g_launch_overlay);
-        lv_label_set_text(icon, LV_SYMBOL_LIST);
-        lv_obj_set_style_text_color(icon,
-                                    system_color(PXA_UI_THEME_PRIMARY), 0);
-        lv_obj_set_style_text_font(icon, pxa_esp_ui_shell_icon_font(), 0);
+        icon = pxa_lvgl_default_app_icon_create(g_launch_overlay, icon_size,
+            system_color(PXA_UI_THEME_TERTIARY_CONTAINER),
+            system_color(PXA_UI_THEME_ON_TERTIARY_CONTAINER));
     }
     lv_obj_center(icon);
 #if CONFIG_PXSYS_REFERENCE_UI_ANIMATIONS

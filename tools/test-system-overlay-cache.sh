@@ -28,3 +28,10 @@ read -ra libraries <<< "$(pkg-config --libs sdl2 freetype2)"
 "${CC:-clang}" "${flags[@]}" "$root/firmware/components/pxa/tests/system_overlay_cache_test.c" \
     "$lvgl_library" "${libraries[@]}" -lm -pthread -o "$build/overlay-cache"
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$build/overlay-cache"
+
+"${CC:-clang}" "${flags[@]}" -ffunction-sections -fdata-sections \
+    -I"$root/firmware/components/pxa/src/runtime" -I"$root/firmware/components/pxa/src/package" \
+    -I"$root/deps/pxa-system/libpxa/adapters/include" \
+    "$root/firmware/components/pxa/tests/launch_icon_test.c" "$lvgl_library" \
+    -Wl,--gc-sections "${libraries[@]}" -lm -pthread -o "$build/launch-icon"
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$build/launch-icon"
