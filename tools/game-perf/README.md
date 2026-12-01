@@ -11,8 +11,8 @@ bounded by the same 8-byte linear-memory-base alignment already assumed by the
 compiler's constant-address path. Unknown or unaligned offsets retain alignment 1.
 Wasm alignment hints are not treated as guarantees.
 
-Two alternative alignment patches are available against the same clean pinned
-checkout (apply one):
+Two alternative alignment patches are available against the prepared PXA
+compiler source (apply one):
 
 - `wamr-base-alignment.patch` describes the runtime's aligned linear-memory base
   with LLVM pointer-load metadata. Unlike the early known-bits query, this lets
@@ -30,9 +30,9 @@ LLVM dependencies:
 ```sh
 task_out="$PWD/local/artifacts/game-perf/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$task_out"
-git -C deps/pxa-system/wamr worktree add --detach "$task_out/wamr" "$(python3 deps/pxa-system/tools/wamr/metadata.py commit)"
-git -C "$task_out/wamr" apply --check "$PWD/tools/game-perf/wamr-base-alignment.patch"
-git -C "$task_out/wamr" apply "$PWD/tools/game-perf/wamr-base-alignment.patch"
+python3 deps/pxa-system/tools/wamr/prepare_overlay.py \
+  --source deps/pxa-system/wamr --output "$task_out/wamr" --profile compiler \
+  --extra-patch tools/game-perf/wamr-base-alignment.patch
 cmake -S "$task_out/wamr/wamr-compiler" -B "$task_out/wamrc" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DWAMR_BUILD_TARGET=X86_64 -DWAMR_BUILD_WITH_CUSTOM_LLVM=1 \
   -DLLVM_DIR="$PWD/deps/pxa-system/.pxa/llvm-344b928e67bfc1d07cb150609c55548e86a9bf19/build/lib/cmake/llvm"

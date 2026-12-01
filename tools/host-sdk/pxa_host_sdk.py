@@ -147,7 +147,8 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
         for name in pins:
             nested = system_dest / name
             nested.mkdir(parents=True, exist_ok=True)
-            paths = ["CMakeLists.txt", "core", "build-scripts", "LICENSE"] if name == "wamr" else []
+            paths = ["CMakeLists.txt", "core", "build-scripts", "LICENSE",
+                     "ATTRIBUTIONS.md", "idf_component.yml"] if name == "wamr" else []
             export_git(system / name, nested, paths)
         header = root / "firmware/components/pxa/include/pxa/host_sdk_version.h"
         header.write_text(f'#pragma once\n#define PXA_HOST_SDK_PXA_VERSION "{version}"\n#define PXA_HOST_SDK_VERSION "{kit_version}"\n'

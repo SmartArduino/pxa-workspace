@@ -60,6 +60,8 @@ def main():
     bootstrap = sdk / "tools/package/build_wamrc.sh"
     recipe = {
         "profile": args.profile, "wamr": config,
+        "compiler_patch_key": capture(sys.executable, sdk / "tools/wamr/metadata.py",
+                                      "compiler_patch_key"),
         "patches": {p.name: sha(p) for p in patches},
         "bootstrap": sha(bootstrap), "builder": sha(Path(__file__)),
         "sdk": str(sdk),
@@ -85,9 +87,6 @@ def main():
                 raise RuntimeError("Unrecorded source directory exists; choose a new --output directory")
             subprocess.run(["git", "-C", str(sdk / "wamr"), "worktree", "add",
                             "--detach", str(source), config["commit"]], check=True, stdout=sys.stderr)
-            for patch in patches:
-                subprocess.run(["git", "-C", str(source), "apply", "--check", str(patch)], check=True)
-                subprocess.run(["git", "-C", str(source), "apply", str(patch)], check=True)
             save(prepared, {"recipe": recipe, "source": source_state(source)})
         if artifact.exists():
             record = json.loads(artifact.read_text())
@@ -96,8 +95,11 @@ def main():
             print(compiler)
             return
         env = os.environ.copy()
+        patch_list = output / "patches.list"
+        patch_list.write_text("".join(f"{patch}\n" for patch in patches))
         env.update(PXA_WAMR_SOURCE_DIR=str(source), PXA_WAMR_BUILD_DIR=str(build),
                    PXA_WAMR_LOCK_FILE=str(output / "bootstrap.lock"),
+                   PXA_WAMR_EXTRA_PATCH_LIST=str(patch_list),
                    PXA_WAMR_JOBS=str(args.jobs))
         subprocess.run(["bash", str(bootstrap)], env=env, check=True, stdout=sys.stderr)
         # Also completes an interrupted build if bootstrap found its executable.

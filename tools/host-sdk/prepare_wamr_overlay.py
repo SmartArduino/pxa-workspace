@@ -9,8 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-from pathlib import Path, PurePosixPath
-import shutil
+from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True  # Imports must not add files to the immutable SDK.
@@ -18,14 +17,17 @@ from pxa_host_sdk import verify
 
 
 def prepare(root: Path, source: Path, output: Path,
-            metadata: Path, series: Path) -> list[Path]:
-    root, source, output, metadata, series = (
-        p.resolve() for p in (root, source, output, metadata, series))
+            metadata: Path, series: Path | None = None,
+            profile: str | None = None) -> list[Path]:
+    root, source, output, metadata = (
+        p.resolve() for p in (root, source, output, metadata))
+    series = series.resolve() if series else None
     system = root / 'deps/pxa-system'
     allowed_series = {system / 'platforms/esp-idf/wamr/patches/series',
                       system / 'tools/wamr/patches/series'}
     if source != system / 'wamr' or metadata != system / 'config/wamr.json' or \
-            series not in allowed_series:
+            (profile is None and series not in allowed_series) or \
+            (profile is not None and profile not in ('runtime', 'esp-idf')):
         raise ValueError('Overlay input must come from the verified Host SDK')
     if output.is_relative_to(root) or root.is_relative_to(output):
         raise ValueError('WAMR overlay must be outside the immutable SDK')
@@ -38,6 +40,15 @@ def prepare(root: Path, source: Path, output: Path,
     core = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = core  # dataclasses resolves the defining module.
     spec.loader.exec_module(core)
+    if profile is not None:
+        core.materialize(source, output, metadata, profile)
+        verify(root)
+        return []
+    if hasattr(core, 'prepare_files'):
+        return core.prepare_files(source, output, metadata, series)
+    # Older, already exported SDKs used patch overlays without a PXA base patch.
+    from pathlib import PurePosixPath
+    import shutil
     names = [line.strip() for line in series.read_text().splitlines()
              if line.strip() and not line.lstrip().startswith('#')]
     if not names:
@@ -72,15 +83,17 @@ def main() -> int:
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--metadata', type=Path, required=True)
-    parser.add_argument('--series', type=Path, required=True)
+    parser.add_argument('--series', type=Path)
+    parser.add_argument('--profile', choices=('runtime', 'esp-idf'))
     args = parser.parse_args()
     try:
         written = prepare(Path(__file__).resolve().parents[2], args.source,
-                          args.output, args.metadata, args.series)
+                          args.output, args.metadata, args.series, args.profile)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(f'PXA Host SDK WAMR overlay: {error}', file=sys.stderr)
         return 1
-    print(f'Prepared verified archive WAMR overlay at {args.output} ({len(written)} files)')
+    print(f'Prepared verified archive WAMR at {args.output}'
+          + (f' ({len(written)} patched files)' if not args.profile else ''))
     return 0
 
 

@@ -34,15 +34,16 @@ class ArchiveOverlayTest(unittest.TestCase):
         self.core = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = self.core
         spec.loader.exec_module(self.core)
-        for series in (self.series, loader_series):
-            for name in series.read_text().splitlines():
-                if not name.strip() or name.lstrip().startswith('#'):
-                    continue
-                for patch in self.core.parse_patch(series.parent / name):
-                    relative = Path('wamr') / patch.path
-                    dest = self.system / relative
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(self.upstream / relative, dest)
+        base = self.system / 'tools/wamr/patches/pxa-runtime.patch'
+        files_to_copy = [Path('CMakeLists.txt'), Path('LICENSE')]
+        for path in [base, *self.core.series_patches(self.series),
+                     *self.core.series_patches(loader_series)]:
+            files_to_copy.extend(patch.path for patch in self.core.parse_patch(path))
+        for path in files_to_copy:
+            relative = Path('wamr') / path
+            dest = self.system / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.upstream / relative, dest)
         files = {p.relative_to(self.root).as_posix(): {'sha256': sdk.digest(p.read_bytes()), 'mode': 0o644}
                  for p in self.root.rglob('*') if p.is_file()}
         manifest = {'schema': sdk.SCHEMA, 'sources': {'wamr': json.loads(self.metadata.read_text())['commit']},
@@ -90,6 +91,15 @@ class ArchiveOverlayTest(unittest.TestCase):
         for output in [self.system / 'wamr', self.root.parent]:
             with self.subTest(output=output), self.assertRaisesRegex(ValueError, 'outside'):
                 overlay.prepare(self.root, self.system / 'wamr', output, self.metadata, self.series)
+
+    def test_prepared_esp_component_keeps_patch_and_attribution(self):
+        overlay.prepare(self.root, self.system / 'wamr', self.output,
+                        self.metadata, profile='esp-idf')
+        self.assertTrue((self.output / '.pxa-source').is_file())
+        self.assertIn('esp32s31', (self.output / 'idf_component.yml').read_text())
+        self.assertEqual((self.output / 'LICENSE').read_bytes(),
+                         (self.system / 'wamr/LICENSE').read_bytes())
+        sdk.verify(self.root)
 
 
 if __name__ == '__main__':

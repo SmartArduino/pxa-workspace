@@ -303,13 +303,6 @@ endif()
 
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32S31 OR CONFIG_IDF_TARGET_ESP32P4)
     include("${PXSYS_ROOT}/platforms/esp-idf/cmake/pxsys_wamr.cmake")
-    if(DEFINED PXA_HOST_SDK_ROOT)
-        # Archives have verified provenance, but deliberately contain no .git.
-        set(PXSYS_WAMR_OVERLAY_TOOL
-            "${PXA_HOST_SDK_ROOT}/tools/host-sdk/prepare_wamr_overlay.py")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            "${PXSYS_WAMR_OVERLAY_TOOL}")
-    endif()
     pxsys_configure_wamr_esp_idf(__idf_wamr)
 endif()
 
