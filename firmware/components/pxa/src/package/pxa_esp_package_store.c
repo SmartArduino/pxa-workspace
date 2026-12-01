@@ -144,7 +144,6 @@ typedef struct {
 } pxa_esp_package_entry_t;
 
 typedef struct {
-    uint8_t initialized;
     uint8_t legacy_ready;
     bool transfer_cleanup_pending;
     pxa_app_locators_t locators;
@@ -178,7 +177,9 @@ typedef struct {
 } pxa_esp_package_store_t;
 
 static pxa_esp_package_store_t *g_store;
+static bool g_store_ready;
 static bool schedule_removed_home_reclamation(void);
+static pxa_status_t migrate_storage(const char *identity, char *root_out, size_t capacity);
 
 static int manifest_workspace_for_encoded(const uint8_t *encoded,
                                           size_t encoded_size,
@@ -186,7 +187,7 @@ static int manifest_workspace_for_encoded(const uint8_t *encoded,
                                           size_t *workspace_size_out);
 
 static bool store_is_initialized(void) {
-    return g_store != NULL && g_store->initialized;
+    return __atomic_load_n(&g_store_ready, __ATOMIC_ACQUIRE);
 }
 
 static bool allocate_store(void) {
@@ -1460,7 +1461,7 @@ static void normalize_publisher_directories(void) {
                     g_store->entries[j].mount_epoch==volume->mount_epoch &&
                     !memcmp(entry->publisher_key_id,g_store->entries[j].publisher_key_id,32)) {has_apps=true;break;}
                 if(has_apps)status=pxa_esp_publisher_bind(root,&volume->id,"apps",entry->publisher_key_id,entry->publisher_handle);
-                if(status==PXA_STATUS_OK)status=pxa_esp_publisher_reserve(root,&volume->id,"media",entry->publisher_key_id,entry->publisher_handle,!g_store->initialized);
+                if(status==PXA_STATUS_OK)status=pxa_esp_publisher_reserve(root,&volume->id,"media",entry->publisher_key_id,entry->publisher_handle,!store_is_initialized());
                 if(status!=PXA_STATUS_OK && status!=PXA_STATUS_NOT_FOUND && status!=PXA_STATUS_BUSY)
                     ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Publisher directory retained: publisher=%s status=%ld",entry->publisher_handle,(long)status);
             }
@@ -1714,11 +1715,10 @@ static pxa_status_t discard_receiving_entries(void) {
 }
 
 bool pxa_esp_package_store_initialize(void) {
-    uint32_t started_ms = esp_log_timestamp(), phase_ms;
     pxa_posix_installer_config_t config;
     pxa_status_t installer_status;
     size_t workspace_size;
-    if (store_is_initialized()) return true;
+    if (g_store != NULL) return true;
     if (!allocate_store()) return false;
     snprintf(g_store->state_root, sizeof(g_store->state_root), "%s/%s",
              CONFIG_PXA_MOUNT_POINT, CONFIG_PXA_STATE_ROOT);
@@ -1795,13 +1795,24 @@ bool pxa_esp_package_store_initialize(void) {
         ESP_LOGE(PXA_ESP_PACKAGE_TAG, "Package store lock allocation failed");
         return initialization_failed("allocate-locks");
     }
+    /* The debug transport can accept ordinary uploads as soon as the shell
+     * is visible. Remove its old temporary file before that can happen. */
+    if (g_store->legacy_ready)
+        (void)unlink(CONFIG_PXA_MOUNT_POINT "/.pxadb-upload");
+    return true;
+}
+
+bool pxa_esp_package_store_discover(void) {
+    const uint32_t started_ms = esp_log_timestamp();
+    uint32_t phase_ms;
+    if (store_is_initialized()) return true;
+    if (g_store == NULL) return false;
     if(g_store->legacy_ready) {
         phase_ms = esp_log_timestamp();
-        installer_status = pxa_posix_installer_recover_pending(g_store->installer);
+        pxa_status_t installer_status = pxa_posix_installer_recover_pending(g_store->installer);
         if (installer_status != PXA_STATUS_OK)
             ESP_LOGW(PXA_ESP_PACKAGE_TAG, "Some pending transactions need recovery: %d", (int)installer_status);
         (void)discard_receiving_entries();
-        (void)unlink(CONFIG_PXA_MOUNT_POINT "/.pxadb-upload");
         scan_installed();
         (void)scan_inbox(1);
         ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Catalog legacy: %lu ms", (unsigned long)(esp_log_timestamp()-phase_ms));
@@ -1812,13 +1823,12 @@ bool pxa_esp_package_store_initialize(void) {
     phase_ms = esp_log_timestamp();
     normalize_publisher_directories();
     ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Catalog publisher paths: %lu ms", (unsigned long)(esp_log_timestamp()-phase_ms));
-    g_store->initialized = 1;
     for(size_t i=0;i<g_store->entry_count;++i) {
         pxa_esp_package_entry_t *entry=&g_store->entries[i];char relative[130],root[PXA_ESP_PACKAGE_MAX_PATH];uint16_t flags=0;
         if(!g_store->legacy_ready || entry->volume_local)continue;
         if(pxa_app_locators_find(&g_store->locators,entry->publisher_key_id,entry->id,&flags,relative,sizeof(relative))==PXA_STATUS_OK &&
            (flags&(PXA_LOCATOR_PACKAGE_MOVING|PXA_LOCATOR_DATA_MOVING))) {
-            pxa_status_t recovered=pxa_esp_package_store_migrate_storage(entry->identity,root,sizeof(root));
+            pxa_status_t recovered=migrate_storage(entry->identity,root,sizeof(root));
             if(recovered!=PXA_STATUS_OK)ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Locator recovery pending for %s: %ld",entry->identity,(long)recovered);
             if(!g_store->locators.ready)return initialization_failed("recover-app-locators");
         }
@@ -1826,6 +1836,7 @@ bool pxa_esp_package_store_initialize(void) {
     ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Package store ready (%d installed)",
              (int)g_store->entry_count);
     ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Catalog total: %lu ms", (unsigned long)(esp_log_timestamp()-started_ms));
+    __atomic_store_n(&g_store_ready, true, __ATOMIC_RELEASE);
     schedule_removed_home_reclamation();
     return true;
 }
@@ -3565,11 +3576,8 @@ static pxa_status_t migration_move(void *context,const char *from,const char *to
 #endif
     return PXA_STATUS_OK;
 }
-/* Only the activation owner calls this, after stopping the old app. Each move
- * is preceded by a durable intent; boot/relaunch can finish an interrupted move.
- * Legacy adapters remain available for packages without a publisher profile. */
-pxa_status_t pxa_esp_package_store_migrate_storage(const char *identity,char *root_out,size_t capacity) {
-    if(!store_is_initialized() || !identity || !root_out || !capacity)return PXA_STATUS_INVALID_ARGUMENT;
+/* Boot discovery and activation share the same durable locator recovery. */
+static pxa_status_t migrate_storage(const char *identity,char *root_out,size_t capacity) {
     if(!take_lock(g_store->transaction_lock))return PXA_STATUS_UNAVAILABLE;
     if(!take_lock(g_store->metadata_lock)){release_lock(g_store->transaction_lock);return PXA_STATUS_UNAVAILABLE;}
     uint16_t flags=0;
@@ -3618,6 +3626,12 @@ migration_done:
                  identity,(long)status,stage,(unsigned)flags);
     }
     return status;
+}
+
+pxa_status_t pxa_esp_package_store_migrate_storage(const char *identity,char *root_out,size_t capacity) {
+    if (!store_is_initialized() || !identity || !root_out || !capacity)
+        return PXA_STATUS_INVALID_ARGUMENT;
+    return migrate_storage(identity, root_out, capacity);
 }
 
 /* Called with metadata lock held. An exact identity can also address retained
@@ -4761,7 +4775,7 @@ bool pxa_esp_package_store_refresh_permission_summary_with_storage(const char *i
 }
 
 pxa_posix_installer_t *pxa_esp_package_store_installer(void) {
-    return g_store != NULL ? g_store->installer : NULL;
+    return store_is_initialized() ? g_store->installer : NULL;
 }
 
 #endif /* ESP_PLATFORM */

@@ -697,12 +697,12 @@ class PxaDbClient:
                                                        deadline)
                 return self._collect_serial_frames(sequence, terminal_kinds, command, deadline)
             except PxaDbRejectedError as error:
-                # The firmware rejects this command before dispatch while a
-                # previous connection's transfer namespace is being cleaned.
-                # A fresh sequence is safe here; never replay a timed-out
-                # command or extend the caller's original deadline.
+                # These replies arrive before dispatch, while the package
+                # catalog starts or an earlier transfer is being cleaned up.
+                # Retry with a fresh sequence inside the original deadline.
                 remaining = deadline - time.monotonic()
-                if str(error) != "package_cleanup_pending" or remaining <= 0:
+                if (str(error) not in ("package_cleanup_pending", "package_catalog_starting")
+                        or remaining <= 0):
                     raise
                 time.sleep(min(.1, remaining))
                 if time.monotonic() >= deadline:

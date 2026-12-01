@@ -13,6 +13,7 @@ Environment:
   PXA_APP_SOURCE_ROOT    External App source root; it must contain <app-id>/
   PXA_SIGNING_KEY        Signing key accepted by the imported package tool
   PXA_PACKAGE_TARGET     Package target; esp32s3, esp32s31, esp32p4, or simulator (default: board target)
+  PXA_PACKAGE_AOT_LZ4    Set to 1 to include a signed LZ4 acceleration file for large AOT artifacts
   PXA_BUILD_JOBS         Host compile/AOT concurrency, 1-64 (default: up to 8)
   PXA_BUILD_CACHE_DIR    Reuse CMake object files across App builds
 EOF

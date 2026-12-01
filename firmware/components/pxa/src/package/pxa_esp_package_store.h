@@ -109,7 +109,10 @@ typedef void (*pxa_esp_package_store_sync_fn)(void *user_data);
  * optional adapter for retained legacy Flash installations. Canonical
  * identity is (publisher root, App ID); native mount paths are not identities. */
 
+/* Prepare the repository before the shell starts. The runtime owner then
+ * authenticates and recovers the catalog before exposing its contents. */
 bool pxa_esp_package_store_initialize(void);
+bool pxa_esp_package_store_discover(void);
 /* Called when a built-in scan changes entries, after releasing the metadata
  * and transaction locks. */
 void pxa_esp_package_store_set_sync_callback(

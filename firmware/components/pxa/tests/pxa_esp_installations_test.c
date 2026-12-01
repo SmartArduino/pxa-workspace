@@ -43,6 +43,7 @@ static pxa_status_t capacity(void *ctx,const char *path,uint64_t *total,uint64_t
     (void)path;*total=16000000;*free_bytes=ctx?15000000:0;*known=3;return PXA_STATUS_OK;
 }
 static unsigned signature_checks;
+static unsigned resolved_storage_opens;
 static pxa_status_t counted_verify(void *context,pxa_bytes_t key,pxa_bytes_t domain,
     pxa_bytes_t manifest,pxa_bytes_t signature) {
     ++signature_checks;return pxa_openssl_p256_verify(context,key,domain,manifest,signature);
@@ -65,6 +66,12 @@ pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *home,uint64_
     *out=calloc(1,sizeof(**out));assert(*out);
     assert(!pxa_posix_app_home_path(home,PXA_POSIX_APP_HOME_PRIVATE,(*out)->root,sizeof((*out)->root)));
     (*out)->data_generation=home->record.data_generation;return PXA_STATUS_OK;
+}
+pxa_status_t pxa_esp_app_storage_create_resolved(const pxa_posix_app_home_t *home,uint64_t epoch,
+    uint64_t bytes,const char *resolved_home,pxa_esp_app_storage_t **out) {
+    assert(resolved_home && !strcmp(resolved_home,home->home));
+    ++resolved_storage_opens;
+    return pxa_esp_app_storage_create(home,epoch,bytes,NULL,out);
 }
 pxa_status_t pxa_esp_app_storage_root(pxa_esp_app_storage_t *storage,const char **root) {
     assert(storage);++prepare_calls;*root=NULL;
@@ -174,6 +181,7 @@ int main(int argc,char **argv) {
     assert(discovered==1 && !invalid && !launch_owner->config.installer_workspace);
     assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
     assert(launch_storage && !launch_owner->config.installer_workspace && !signature_checks);
+    assert(resolved_storage_opens==1);
     assert(!pxa_esp_app_storage_close(&launch_storage));
     /* A complete launch must authenticate the mapping again and quarantine
      * even malformed transfer receipts before reading the install record. */
@@ -181,6 +189,8 @@ int main(int argc,char **argv) {
     assert(snprintf(duplicate,sizeof(duplicate),"%s/apps/%.64s",namespace_root,locator)<(int)sizeof(duplicate));
     assert(!mkdir(duplicate,0700));
     assert(pxa_esp_installations_load_prepared(owner,locator,&result,&home)==PXA_STATUS_DENIED);
+    assert(pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage)==PXA_STATUS_DENIED);
+    assert(!launch_storage && resolved_storage_opens==1);
     assert(!rmdir(duplicate));
     path(receipt,sizeof(receipt),home.home,PXA_ESP_TRANSFER_SLOT_0 ".pending");
     file=open(receipt,O_WRONLY|O_CREAT|O_EXCL,0600);assert(file>=0 && !close(file));
@@ -220,6 +230,7 @@ int main(int argc,char **argv) {
     assert(write(file,"PXI",3)==3 && !close(file));
     assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
     assert(launch_storage && launch_owner->config.installer_workspace && signature_checks>0 && prepare_calls==1);
+    assert(resolved_storage_opens==1);
     assert(!pxa_esp_app_storage_close(&launch_storage));
     assert(!pxa_esp_installations_close(&launch_owner));
     assert(access(pending_install,F_OK)<0 && errno==ENOENT);
