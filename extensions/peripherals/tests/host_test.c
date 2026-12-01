@@ -151,7 +151,9 @@ static pxa_status_t module(void *ctx, uint16_t port, pxa_peripheral_module_t *ou
 }
 static pxa_status_t port_open(void *ctx, uint64_t owner, uint16_t port, uint16_t mode,
     uint32_t parameter, uint16_t address, void **out) {
-    (void)ctx; assert(owner >> 32); assert(port == 3 && (camera_mode ? mode == 7 && !parameter && !address : mode == 3 && parameter == 100000 && address == 0x20));
+    (void)ctx; assert(owner >> 32);
+    assert(port == 3 && (camera_mode ? mode == 7 && (!parameter || parameter == (PXA_CAMERA_H264_PROFILE_ID | 1u)) && !address :
+        mode == 3 && parameter == 100000 && address == 0x20));
     ++opens; if (!backend_null_open) *out = &opens; return backend_open_status;
 }
 static int32_t io(void *ctx, void *device, uint32_t op, uint8_t *bytes, size_t size) {
@@ -614,6 +616,45 @@ int main(void) {
     assert(pxa_handle_get64(runtime, component, camera_handle, PXA_PERIPHERALS_RESOURCE_TYPE, &parent) == PXA_STATUS_NOT_FOUND);
 
     pxa_peripherals_service_set_foreground(service, component);
+    // Timestamped H.264 frame resources and snapshots can overlap.
+    pxa_write_u16(hello+22,9);
+    assert(!call(component,PXA_PERIPHERALS_SERVICE_ID,1,hello,24));
+    memset(packet,0,20);
+    pxa_write_u16(packet,3); pxa_write_u16(packet+2,7);
+    pxa_write_u32(packet+4,PXA_CAMERA_H264_PROFILE_ID | 1u);
+    pxa_write_u64(packet+12,fresh_camera_permission);
+    assert(!call(component,PXA_PERIPHERALS_SERVICE_ID,4,packet,20));
+    camera_handle=pxa_read_u64(reply.payload.data+4);
+    pxa_write_u64(packet,camera_handle); packet[8]=1;
+    assert(call(component,PXA_PERIPHERALS_SERVICE_ID,6,packet,9)==PXA_STATUS_UNSUPPORTED);
+    assert(call(component,PXA_PERIPHERALS_SERVICE_ID,9,packet,9)==PXA_STATUS_UNSUPPORTED);
+    pxa_write_u16(hello+22,10);
+    assert(!call(component,PXA_PERIPHERALS_SERVICE_ID,1,hello,24));
+    assert(!call(component,PXA_PERIPHERALS_SERVICE_ID,6,packet,9));
+    frame_handle=pxa_read_u64(reply.payload.data+4);
+    preview_block=1;
+    assert(call(component,PXA_PERIPHERALS_SERVICE_ID,9,packet,8)==PXA_STATUS_BUSY);
+    assert(call(component,PXA_PERIPHERALS_SERVICE_ID,9,packet,9)==PXA_STATUS_WOULD_BLOCK);
+    assert(!pxa_peripherals_service_pending(service));
+    assert(!call(component,PXA_PERIPHERALS_SERVICE_ID,9,packet,9));
+    assert(!pxa_handle_close64(runtime,component,pxa_read_u64(reply.payload.data+4)) && !image_allocations);
+    fi=(pxa_vision_frame_info_t){PXA_VISION_H264,8,9,123456};
+    assert(pxa_vision_encode(frame_bytes,&fi));
+    memcpy(frame_bytes+PXA_VISION_HEADER_BYTES,"AVCframe",8);
+    frame_length=32; frame_offset=0; frame_chunk=7;
+    size_t header_bytes=0;
+    while (header_bytes<PXA_VISION_HEADER_BYTES) {
+        int32_t n=read_resource(component,frame_handle,data+header_bytes,5);
+        assert(n>0 || n==PXA_STATUS_WOULD_BLOCK);
+        if (n>0) header_bytes+=(size_t)n;
+    }
+    pxa_vision_frame_info_t decoded_frame;
+    assert(pxa_vision_decode(data,&decoded_frame) && decoded_frame.monotonic_us==123456 && decoded_frame.sequence==9);
+    assert(read_resource(component,frame_handle,data,sizeof(data))==8 && !memcmp(data,"AVCframe",8));
+    assert(read_resource(component,frame_handle,data,sizeof(data))==0);
+    assert(!pxa_handle_close64(runtime,component,frame_handle));
+    assert(!pxa_handle_close64(runtime,component,camera_handle));
+
     pxa_write_u16(hello+22, 6);
     assert(call(component, PXA_PERIPHERALS_SERVICE_ID, 1, hello, 24) == PXA_STATUS_OK);
     pxa_resource_t file_resource={NULL,&file_ops,file_close}; pxa_handle64_t file_handle;

@@ -20,5 +20,10 @@ struct PxaBoardVisionDriver {
     pxa_status_t (*preview)(void*, pxa_raster_asset_t**) = nullptr;
     // JPEG-only cameras can decode the already captured bytes on this worker.
     pxa_status_t (*preview_jpeg)(void*, const uint8_t*, size_t, pxa_raster_asset_t**) = nullptr;
+    // Optional continuous H.264 producer. A first stream read starts it, and
+    // closing the port stops it. Writes into a free aligned slot and may
+    // return an independent immutable preview for the same capture.
+    pxa_status_t (*capture_video)(void*, uint8_t*, size_t, size_t*, uint64_t* capture_us,
+        pxa_raster_asset_t** preview) = nullptr;
 };
 bool pxa_board_vision_port_initialize(const PxaBoardVisionDriver*);

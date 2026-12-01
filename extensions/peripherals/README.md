@@ -1,4 +1,4 @@
-# PXA peripherals extension 0.9
+# PXA peripherals extension 0.10
 
 `org.doit.peripherals` provides logical GPIO, I²C, UART and module-slot discovery.
 It is optional and separate from standard Sensor, Audio, Storage and Haptics.
@@ -8,7 +8,7 @@ including `sdk/Peripherals.cmake`. Host builds use `pxa_peripherals`.
 Service/resource ID 33026 is allocated in this workspace's extension registry;
 identity is UUID `26531fa8-55a1-446a-b917-316c58b06582`. Always start with
 `co_await pxa::ext::peripherals::open(ctx)`: HELLO verifies this identity and
-negotiates 0.1–0.9. RGB ports require 0.2 and vision streams require 0.3. The Host still accepts 0.1 clients,
+negotiates 0.1–0.10. RGB ports require 0.2 and vision streams require 0.3. The Host still accepts 0.1 clients,
 hiding RGB ports from LIST and rejecting their OPEN attempts, while GPIO/I²C/
 UART/slot behavior stays compatible. Clients limited to 0.2 cannot list or open
 vision ports. Version ranges compare (major, minor) lexicographically;
@@ -181,6 +181,19 @@ keep encoded data and decoded pixels on the Host. Its READ strips the PXVF
 header, returns the finite payload, and then EOF. WouldBlock preserves partial
 header and payload progress. A port allows one frame resource at a time.
 Raw port reads return Busy until that resource closes.
+
+Starting at 0.10, `Client::frame(port, true)` prepends the validated PXVF
+header to the finite payload. A recorder can use its monotonic timestamp
+instead of measuring when the application drained the frame. On platforms
+with a continuous H.264 producer this is the sensor capture timestamp. The
+default form still returns payload bytes only.
+
+`Client::preview(port, false)` asks for an available native image without
+waiting for it or reserving the port. WouldBlock means that the caller should
+keep displaying its previous image. This form can run during an open H.264
+frame read. On ESPP4-A the first H.264 read starts capture into two bounded
+output slots. Encoding pauses when both slots are occupied. The preview uses
+the latest completed image and lets the app skip intermediate preview frames.
 
 The frame inherits the camera permission and component ownership. Revocation,
 backgrounding and component teardown close both resources. Closing a fully

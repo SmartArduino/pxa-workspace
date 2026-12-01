@@ -106,9 +106,16 @@ class Client {
 public:
     explicit Client(Context& ctx, std::uint16_t minor = PXA_PERIPHERALS_MINOR) noexcept : ctx_(&ctx), minor_(minor) {}
     std::uint16_t version_minor() const noexcept { return minor_; }
-    Task<Asset> preview(Port& port) {
-        if (minor_ < 7) return Task<Asset>::failed(Error::unsupported);
+    // wait=false requests the latest available preview without reserving the port.
+    Task<Asset> preview(Port& port, bool wait = true) {
+        if (minor_ < (wait ? 7 : 10)) return Task<Asset>::failed(Error::unsupported);
         if (!port || port.ctx_ != ctx_) return Task<Asset>::failed(Error::invalid_argument);
+        if (!wait) {
+            std::array<std::byte,9> packet{};
+            wire::put64(packet.data(),port.handle());
+            packet[8] = std::byte(PXA_PERIPHERALS_PREVIEW_SNAPSHOT);
+            return preview_impl(*this,packet);
+        }
         std::array<std::byte,8> packet{};
         wire::put64(packet.data(),port.handle());
         return preview_impl(*this,packet);
@@ -193,9 +200,16 @@ public:
         wire::put64(packet.data()+12, permission.handle());
         return open_impl(*this, packet);
     }
-    Task<FrameStream> frame(Port& port) {
-        if (minor_ < 4) return Task<FrameStream>::failed(Error::unsupported);
+    // include_header prepends the validated PXVF header for timestamped recording.
+    Task<FrameStream> frame(Port& port, bool include_header = false) {
+        if (minor_ < (include_header ? 10 : 4)) return Task<FrameStream>::failed(Error::unsupported);
         if (!port || port.ctx_ != ctx_) return Task<FrameStream>::failed(Error::invalid_argument);
+        if (include_header) {
+            std::array<std::byte, 9> packet{};
+            wire::put64(packet.data(), port.handle());
+            packet[8] = std::byte(PXA_PERIPHERALS_FRAME_WITH_HEADER);
+            return frame_impl(*this, packet, PXA_PERIPHERALS_FRAME_STREAM);
+        }
         std::array<std::byte, 8> packet{};
         wire::put64(packet.data(), port.handle());
         return frame_impl(*this, packet, PXA_PERIPHERALS_FRAME_STREAM);
@@ -217,7 +231,8 @@ public:
         return frame_impl(*this, packet, PXA_PERIPHERALS_JPEG_FILE_FRAME);
     }
 private:
-    static Task<Asset> preview_impl(Client self, std::array<std::byte,8> packet) {
+    template<std::size_t N>
+    static Task<Asset> preview_impl(Client self, std::array<std::byte,N> packet) {
         auto response=co_await self.ctx_->request(service_id,PXA_PERIPHERALS_CAMERA_PREVIEW,packet,true);
         if (!response) co_return std::unexpected(response.error());
         auto body=wire::result_body(response->payload);

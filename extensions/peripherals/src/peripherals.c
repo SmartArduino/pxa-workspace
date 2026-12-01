@@ -12,7 +12,7 @@ typedef struct {
     pxa_component_t component;
     pxa_authority_t authority;
     void *device;
-    uint8_t opened, jpeg, preview_pending;
+    uint8_t opened, jpeg, h264, preview_pending;
     pxa_handle64_t frame;
 } peripheral_resource_t;
 typedef struct {
@@ -31,7 +31,7 @@ typedef struct {
     uint8_t header[PXA_VISION_HEADER_BYTES];
     size_t header_used;
     uint32_t remaining;
-    uint8_t complete, failed;
+    uint8_t complete, failed, include_header, header_sent;
     uint8_t file_slice;
     uint64_t file_offset, file_cookie, next_file_cookie;
     uint16_t file_size, file_used, file_requested;
@@ -228,6 +228,13 @@ static int32_t read_frame(void *context, uint32_t operation, uint8_t *output, si
             goto malformed;
         frame->remaining = info.size;
     }
+    if (frame->include_header && frame->header_sent < sizeof(frame->header)) {
+        size_t count = sizeof(frame->header) - frame->header_sent;
+        if (count > capacity) count = capacity;
+        memcpy(output, frame->header + frame->header_sent, count);
+        frame->header_sent += (uint8_t)count;
+        return (int32_t)count;
+    }
     // Coalesce native 256-byte transfers into one bounded Core STREAM read.
     // The call budget also bounds backends that return very short fragments.
     const unsigned calls = minor_for(s, frame->component) >= 8 ? 64 : 16;
@@ -282,9 +289,12 @@ static pxa_status_t open_file_frame(pxa_peripherals_service_t *s, pxa_component_
 }
 static pxa_status_t open_frame(pxa_peripherals_service_t *s, pxa_component_t component,
                                const pxa_message_view_t *m, size_t *result_size) {
-    if (minor_for(s, component) < 4) return PXA_STATUS_UNSUPPORTED;
+    const uint16_t minor = minor_for(s, component);
+    if (minor < 4) return PXA_STATUS_UNSUPPORTED;
     if (!s->foreground || component != s->foreground) return PXA_STATUS_DENIED;
-    if (m->payload.size != 8) return PXA_STATUS_INVALID_ARGUMENT;
+    const int include_header = m->payload.size == 9 && m->payload.data[8] == PXA_PERIPHERALS_FRAME_WITH_HEADER;
+    if (m->payload.size != 8 && !include_header) return PXA_STATUS_INVALID_ARGUMENT;
+    if (include_header && minor < 10) return PXA_STATUS_UNSUPPORTED;
     pxa_resource_t resource;
     const pxa_handle64_t handle = pxa_read_u64(m->payload.data);
     pxa_status_t status = pxa_handle_get64(s->runtime, component, handle,
@@ -301,6 +311,7 @@ static pxa_status_t open_frame(pxa_peripherals_service_t *s, pxa_component_t com
     frame_stream_t *frame = &s->frames[index];
     memset(frame, 0, sizeof(*frame));
     frame->service = s; frame->component = component; frame->parent = handle;
+    frame->include_header = include_header;
     resource = (pxa_resource_t){frame, &frame_ops, close_frame};
     status = pxa_handle_open64(s->runtime, component, PXA_RESOURCE_STREAM,
                                parent->authority, &resource, &frame->handle);
@@ -344,9 +355,10 @@ static pxa_status_t preview_result(peripheral_resource_t *parent, uint8_t *outpu
 static pxa_status_t camera_preview(pxa_peripherals_service_t *s, pxa_component_t component,
     const pxa_message_view_t *m, size_t *result_size, int *deferred) {
     pxa_resource_t native;
-    if (m->payload.size != 8) return PXA_STATUS_INVALID_ARGUMENT;
+    const int snapshot = m->payload.size == 9 && m->payload.data[8] == PXA_PERIPHERALS_PREVIEW_SNAPSHOT;
+    if (m->payload.size != 8 && !snapshot) return PXA_STATUS_INVALID_ARGUMENT;
     if (component != s->foreground) return PXA_STATUS_DENIED;
-    if (minor_for(s, component) < 7 || !s->assets || !s->backend.camera_preview)
+    if (minor_for(s, component) < (snapshot ? 10 : 7) || !s->assets || !s->backend.camera_preview)
         return PXA_STATUS_UNSUPPORTED;
     pxa_status_t status = pxa_handle_get64(s->runtime, component, pxa_read_u64(m->payload.data),
                                           PXA_PERIPHERALS_RESOURCE_TYPE, &native);
@@ -354,7 +366,8 @@ static pxa_status_t camera_preview(pxa_peripherals_service_t *s, pxa_component_t
     peripheral_resource_t *parent = native.context;
     if (!parent || parent->service != s) return PXA_STATUS_DENIED;
     if (!parent->opened || !parent->jpeg) return PXA_STATUS_UNSUPPORTED;
-    if (parent->frame || parent->preview_pending) return PXA_STATUS_BUSY;
+    if ((parent->frame && !(snapshot && parent->h264)) || parent->preview_pending) return PXA_STATUS_BUSY;
+    if (snapshot) return preview_result(parent, s->scratch, result_size);
     pending_t *pending = NULL;
     for (size_t i = 0; i < PXA_PERIPHERALS_MAX_PENDING; ++i) {
         if (!s->pending[i].token) { pending = &s->pending[i]; break; }
@@ -406,6 +419,7 @@ static pxa_status_t open_resource(pxa_peripherals_service_t *s, pxa_component_t 
     }
     r->service = s; r->component = component; r->authority = authority;
     r->jpeg = port->kind == PXA_PERIPHERALS_VISION && !strcmp(port->name, "camera.jpeg");
+    r->h264 = r->jpeg && (pxa_read_u32(payload.data+4) & PXA_CAMERA_H264_PROFILE_ID);
     r->frame = 0;
     r->device = NULL; r->opened = 0;
     // Bind authority and reserve a Core handle before native side effects.

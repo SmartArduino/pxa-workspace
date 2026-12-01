@@ -52,6 +52,18 @@ static pxa_status_t PreviewJpeg(void* context, const uint8_t* bytes, size_t size
     assert(size==600 && bytes[0]==0 && bytes[599]==uint8_t(599));
     return PreviewImage(context,output);
 }
+static unsigned video_captures;
+static pxa_status_t CaptureVideo(void* context, uint8_t* bytes, size_t capacity, size_t* size,
+                                 uint64_t* capture_us, pxa_raster_asset_t** preview) {
+    ++video_captures;
+    assert(capacity >= 600 && reinterpret_cast<uintptr_t>(bytes) % 128 == 0);
+    *size = 600;
+    *capture_us = video_captures * 40000;
+    std::memset(bytes, int(video_captures), *size);
+    if (preview) assert(PreviewImage(context, preview) == PXA_STATUS_OK);
+    if (block) { entered = true; while (!released) std::this_thread::yield(); }
+    return PXA_STATUS_OK;
+}
 int main() {
     const PxaBoardVisionDriver driver{nullptr, true, false, Prepare, Capture, Finish};
 #if PXA_BOARD_VISION_STACK_EXTERNAL
@@ -240,5 +252,58 @@ int main() {
     assert(vision.capacity==PXA_VISION_MAX_JPEG_HD+PXA_VISION_HEADER_BYTES);
     assert(!Pump());
     backend.close(nullptr,next); assert(!Pump() && !allocations);
-    puts("Vision native: permission, bounded memory, immutable JPEG delivery during preview, skipped previews, prefetch failure, capture/close race and cleanup passed");
+
+    const pxa_camera_profile_t h264{PXA_CAMERA_H264_PROFILE_ID | 1u,PXA_VISION_H264,1280,720,0,
+        PXA_VISION_MAX_H264,40000,0};
+    vision.driver.profiles=&h264;
+    vision.driver.preview=PreviewImage;
+    vision.driver.capture_video=CaptureVideo;
+    assert(backend.open(nullptr,10,3,7,h264.id,0,&next)==PXA_STATUS_OK && Pump());
+    assert(!Pump() && allocations==1 && !video_captures);
+    assert(backend.io(nullptr,next,PXA_IO_READ,bytes,sizeof(bytes))==PXA_STATUS_WOULD_BLOCK);
+    assert(backend.camera_preview(nullptr,next,&image)==PXA_STATUS_WOULD_BLOCK);
+    assert(Pump() && allocations==2 && video_captures==1);
+    assert(backend.io(nullptr,next,PXA_IO_READ,bytes,PXA_VISION_HEADER_BYTES)==PXA_VISION_HEADER_BYTES);
+    assert(pxa_vision_decode(bytes,&info) && info.format==PXA_VISION_H264 && info.monotonic_us==40000);
+    const auto first_sequence = info.sequence;
+    block=true; entered=released=false;
+    std::thread encoding([] { assert(Pump()); });
+    while (!entered) std::this_thread::yield();
+    assert(backend.camera_preview(nullptr,next,&image)==PXA_STATUS_OK);
+    pxa_raster_asset_release(image);
+    for (size_t offset=0;offset<600;) {
+        const auto n=backend.io(nullptr,next,PXA_IO_READ,bytes,sizeof(bytes));
+        assert(n>0);
+        for (int32_t i=0;i<n;++i) assert(bytes[i]==1);
+        offset+=size_t(n);
+    }
+    released=true; encoding.join(); block=false;
+    assert(!Pump() && video_captures==3 && vision.queued==2);
+    assert(!Pump() && video_captures==3); // Backpressure preserves reference frames in order.
+    assert(backend.io(nullptr,next,PXA_IO_READ,bytes,PXA_VISION_HEADER_BYTES)==PXA_VISION_HEADER_BYTES);
+    assert(pxa_vision_decode(bytes,&info) && info.sequence==first_sequence+1 && info.monotonic_us==80000);
+    assert(backend.camera_preview(nullptr,next,&image)==PXA_STATUS_WOULD_BLOCK);
+    assert(!Pump() && video_captures==3);
+    assert(backend.camera_preview(nullptr,next,&image)==PXA_STATUS_OK);
+    pxa_raster_asset_release(image);
+    backend.close(nullptr,next); assert(!Pump() && !preview_images && !allocations);
+
+    assert(backend.open(nullptr,11,3,7,h264.id,0,&next)==PXA_STATUS_OK && Pump());
+    assert(backend.io(nullptr,next,PXA_IO_READ,bytes,sizeof(bytes))==PXA_STATUS_WOULD_BLOCK);
+    deny_memory=true;
+    assert(!Pump() && allocations==1 && vision.queued==1 && video_captures==4);
+    assert(!Pump() && video_captures==4);
+    backend.close(nullptr,next); assert(!Pump() && !preview_images && !allocations);
+    deny_memory=false;
+    assert(backend.open(nullptr,12,3,7,h264.id,0,&next)==PXA_STATUS_OK && Pump());
+    assert(backend.io(nullptr,next,PXA_IO_READ,bytes,sizeof(bytes))==PXA_STATUS_WOULD_BLOCK);
+    assert(backend.camera_preview(nullptr,next,&image)==PXA_STATUS_WOULD_BLOCK);
+    block=true; entered=released=false;
+    std::thread closing_video([] { assert(Pump()); });
+    while (!entered) std::this_thread::yield();
+    backend.close(nullptr,next);
+    assert(backend.open(nullptr,13,3,7,h264.id,0,&handle)==PXA_STATUS_BUSY && allocations==2);
+    released=true; closing_video.join(); block=false;
+    assert(!Pump() && !preview_images && !allocations);
+    puts("Vision native: bounded concurrent H.264 and preview, frame order and backpressure, JPEG delivery, close and cleanup passed");
 }

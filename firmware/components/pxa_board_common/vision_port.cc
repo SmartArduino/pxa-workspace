@@ -38,20 +38,29 @@ static_assert(PXA_BOARD_VISION_TASK_PRIORITY < configMAX_PRIORITIES);
 #endif
 static_assert(PXA_BOARD_VISION_STACK_BYTES >= 4096);
 namespace {
+constexpr uint64_t kVideoPreviewPeriodUs = 75000;
+struct FrameSlot {
+    void* storage = nullptr;
+    uint8_t* bytes = nullptr;
+    size_t used = 0;
+};
 struct State {
     PxaBoardVisionDriver driver{};
     bool live = false, closing = false, prepared = false, allocated = false;
     bool requested = false, preview_requested = false, preview_enabled = false;
     pxa_raster_asset_t* image = nullptr;
+    pxa_status_t preview_error = PXA_STATUS_OK;
     size_t jpeg_size = 0;
     bool reuse_jpeg = false;
     pxa_status_t status = PXA_STATUS_WOULD_BLOCK;
     uint16_t format = 0;
     const pxa_camera_profile_t* profile = nullptr;
     uint32_t sequence = 0;
-    uint8_t* bytes = nullptr;
-    void* storage = nullptr;
-    size_t capacity = 0, used = 0, offset = 0;
+    FrameSlot frames[2];
+    size_t capacity = 0, offset = 0;
+    unsigned head = 0, queued = 0, depth = 1;
+    bool fast_video = false, streaming = false, video_queue_ready = false;
+    uint64_t next_preview_us = 0;
     SemaphoreHandle_t mutex = nullptr;
     TaskHandle_t task = nullptr;
     StaticSemaphore_t mutex_storage;
@@ -107,7 +116,8 @@ pxa_status_t Open(void*, uint64_t owner, uint16_t port, uint16_t mode,
     vision.live = true; vision.status = PXA_STATUS_WOULD_BLOCK;
     vision.format = profile ? profile->encoding : port == 3 ? PXA_VISION_JPEG : PXA_VISION_JSON;
     vision.profile = profile;
-    vision.requested = !vision.driver.preview && !vision.driver.preview_jpeg;
+    vision.fast_video = vision.format == PXA_VISION_H264 && vision.driver.capture_video;
+    vision.requested = !vision.fast_video && !vision.driver.preview && !vision.driver.preview_jpeg;
     *output = &vision;
     Unlock(); Notify(); return PXA_STATUS_OK;
 }
@@ -123,21 +133,37 @@ int32_t Io(void*, void* device, uint32_t operation, uint8_t* bytes, size_t size)
     if (operation != PXA_IO_READ) return PXA_STATUS_UNSUPPORTED;
     if (!xSemaphoreTake(vision.mutex, 0)) return PXA_STATUS_WOULD_BLOCK;
     if (!vision.live) { Unlock(); return PXA_STATUS_UNAVAILABLE; }
-    if (vision.status != PXA_STATUS_OK) { const auto error = vision.status; Unlock(); return error; }
-    if (!vision.used) {
+    if (vision.status != PXA_STATUS_OK && !vision.queued) {
+        const auto error = vision.status; Unlock(); return error;
+    }
+    if (!vision.queued) {
+        if (vision.fast_video) {
+            const bool start = !vision.streaming;
+            vision.streaming = true;
+            Unlock();
+            if (start) Notify();
+            return PXA_STATUS_WOULD_BLOCK;
+        }
         // A caller may record several JPEGs without consuming every preview.
         auto* stale = vision.image;
         vision.image = nullptr;
         vision.requested = true;
         Unlock(); pxa_raster_asset_release(stale); Notify(); return PXA_STATUS_WOULD_BLOCK;
     }
-    const auto copied = std::min(size, vision.used - vision.offset);
-    std::memcpy(bytes, vision.bytes + vision.offset, copied);
+    auto& frame = vision.frames[vision.head];
+    const auto copied = std::min(size, frame.used - vision.offset);
+    std::memcpy(bytes, frame.bytes + vision.offset, copied);
     vision.offset += copied;
-    const bool drained = vision.offset == vision.used;
-    if (drained) vision.offset = vision.used = 0;
+    const bool drained = vision.offset == frame.used;
+    if (drained) {
+        vision.offset = 0;
+        frame.used = 0;
+        vision.head = (vision.head + 1) % vision.depth;
+        --vision.queued;
+    }
+    const bool wake = drained && (vision.streaming || (!vision.driver.preview && !vision.driver.preview_jpeg));
     Unlock();
-    if (drained && !vision.driver.preview && !vision.driver.preview_jpeg) Notify();
+    if (wake) Notify();
     return static_cast<int32_t>(copied);
 }
 pxa_status_t Start(void*, void*, uint64_t, const uint8_t*, uint16_t, uint16_t) { return PXA_STATUS_UNSUPPORTED; }
@@ -157,8 +183,13 @@ pxa_status_t Preview(void*, void* device, pxa_raster_asset_t** output) {
     if (!xSemaphoreTake(vision.mutex, 0)) return PXA_STATUS_WOULD_BLOCK;
     if (!vision.live) { Unlock(); return PXA_STATUS_UNAVAILABLE; }
     if (vision.status != PXA_STATUS_OK) { const auto status=vision.status; Unlock(); return status; }
-    if (vision.used || vision.requested) { Unlock(); return PXA_STATUS_BUSY; }
+    if (!vision.streaming && (vision.queued || vision.requested)) { Unlock(); return PXA_STATUS_BUSY; }
     vision.preview_enabled = true;
+    if (vision.preview_error != PXA_STATUS_OK) {
+        const auto status = vision.preview_error;
+        vision.preview_error = PXA_STATUS_OK;
+        Unlock(); return status;
+    }
     if (vision.image) {
         *output=vision.image; vision.image=nullptr;
         Unlock(); return PXA_STATUS_OK;
@@ -169,16 +200,96 @@ pxa_status_t Preview(void*, void* device, pxa_raster_asset_t** output) {
 pxa_status_t MakePreview(pxa_raster_asset_t** image) {
     if (vision.driver.preview) return vision.driver.preview(vision.driver.context,image);
     auto status = PXA_STATUS_OK;
+    auto* bytes = vision.frames[0].bytes;
     if (!vision.reuse_jpeg) {
-        status=vision.driver.read(vision.driver.context,vision.bytes+PXA_VISION_HEADER_BYTES,
+        status=vision.driver.read(vision.driver.context,bytes+PXA_VISION_HEADER_BYTES,
             vision.capacity-PXA_VISION_HEADER_BYTES,&vision.jpeg_size);
     }
     if (status==PXA_STATUS_OK && (!vision.jpeg_size || vision.jpeg_size>vision.capacity-PXA_VISION_HEADER_BYTES))
         status=PXA_STATUS_PROTOCOL_ERROR;
     if (status==PXA_STATUS_OK) status=vision.driver.preview_jpeg(vision.driver.context,
-        vision.bytes+PXA_VISION_HEADER_BYTES,vision.jpeg_size,image);
+        bytes+PXA_VISION_HEADER_BYTES,vision.jpeg_size,image);
     if (status==PXA_STATUS_OK) vision.reuse_jpeg=false;
     return status;
+}
+void AllocateFrame(FrameSlot& frame) {
+    const auto* allocator = pxa_esp_device_resource_allocator(PXA_MEMORY_EXTERNAL, PXA_MEMORY_FRAME);
+    // Align the payload independently of its stream header for direct codec DMA.
+    frame.storage = pxa_memory_allocate(allocator, vision.capacity + 127u);
+    if (frame.storage) {
+        frame.bytes = reinterpret_cast<uint8_t*>(
+            (reinterpret_cast<uintptr_t>(frame.storage) + PXA_VISION_HEADER_BYTES + 127u) & ~uintptr_t(127u))
+            - PXA_VISION_HEADER_BYTES;
+    }
+}
+pxa_status_t FinishFrame(FrameSlot& frame, pxa_status_t status, uint16_t format,
+                        size_t size, uint64_t timestamp) {
+    if (status == PXA_STATUS_OK) {
+        const pxa_vision_frame_info_t info{format, static_cast<uint32_t>(size), ++vision.sequence, timestamp};
+        if (size > vision.capacity - PXA_VISION_HEADER_BYTES || !pxa_vision_encode(frame.bytes, &info))
+            status = PXA_STATUS_PROTOCOL_ERROR;
+    }
+    if (status == PXA_STATUS_WOULD_BLOCK) status = PXA_STATUS_UNAVAILABLE;
+    if (status != PXA_STATUS_OK) ESP_LOGW("PxaVision", "Capture failed: %ld", long(status));
+    return status;
+}
+// Called with the mutex held. A full queue applies backpressure before encoding,
+// preserving already published inter-frame references and partially read frames.
+bool PumpVideo() {
+    if (!vision.video_queue_ready) {
+        Unlock();
+        AllocateFrame(vision.frames[1]);
+        xSemaphoreTake(vision.mutex, portMAX_DELAY);
+        vision.depth = vision.frames[1].bytes ? 2 : 1;
+        vision.video_queue_ready = true;
+        if (vision.closing) { Unlock(); return true; }
+    }
+    const bool full = vision.queued == vision.depth;
+    const uint64_t now = esp_timer_get_time();
+    const bool sample = vision.preview_enabled && now >= vision.next_preview_us;
+    if (full && !vision.preview_requested) { Unlock(); return false; }
+    auto& slot = vision.frames[(vision.head + vision.queued) % vision.depth];
+    if (full || sample) vision.next_preview_us = now + kVideoPreviewPeriodUs;
+    Unlock();
+
+    pxa_raster_asset_t* image = nullptr;
+    size_t size = 0;
+    uint64_t capture_us = 0;
+    auto status = PXA_STATUS_OK;
+    auto preview_status = PXA_STATUS_OK;
+    if (full) {
+        // A waiting preview can still make progress when an older application
+        // waits for it before draining the queued video.
+        preview_status = MakePreview(&image);
+    } else {
+        status = vision.driver.capture_video(vision.driver.context, slot.bytes + PXA_VISION_HEADER_BYTES,
+            vision.capacity - PXA_VISION_HEADER_BYTES, &size, &capture_us, sample ? &image : nullptr);
+        status = FinishFrame(slot, status, PXA_VISION_H264, size, capture_us);
+    }
+
+    xSemaphoreTake(vision.mutex, portMAX_DELAY);
+    if (!vision.closing) {
+        if (!full) {
+            vision.status = status;
+            if (status == PXA_STATUS_OK) {
+                slot.used = PXA_VISION_HEADER_BYTES + size;
+                ++vision.queued;
+            }
+        }
+        if (image) {
+            std::swap(vision.image, image);
+            vision.preview_requested = false;
+        }
+        if (full && preview_status != PXA_STATUS_OK) {
+            vision.preview_error = preview_status;
+            vision.preview_requested = false;
+        }
+    }
+    const bool again = vision.closing || (vision.status == PXA_STATUS_OK && vision.queued < vision.depth);
+    Unlock();
+    pxa_raster_asset_release(image);
+    pxa_host_io_notify();
+    return again;
 }
 // Exactly one worker calls Pump. Publication and at-most-256-byte reads use
 // the short mutex; capture, allocation and release happen outside it. A close
@@ -189,35 +300,40 @@ bool Pump() {
         Unlock();
         if (vision.allocated) vision.driver.finish(vision.driver.context);
         pxa_raster_asset_release(vision.image);
-        pxa_memory_release(vision.storage);
+        for (auto& frame : vision.frames) pxa_memory_release(frame.storage);
         xSemaphoreTake(vision.mutex, portMAX_DELAY);
-        vision.bytes = nullptr; vision.storage = nullptr; vision.used = vision.offset = vision.capacity = 0;
+        for (auto& frame : vision.frames) frame = {};
+        vision.offset = vision.capacity = 0;
+        vision.head = vision.queued = 0; vision.depth = 1;
+        vision.streaming = vision.video_queue_ready = false;
+        vision.next_preview_us = 0;
         vision.image = nullptr; vision.requested = vision.preview_requested = false;
+        vision.preview_error = PXA_STATUS_OK;
         vision.preview_enabled = false;
         vision.jpeg_size=0; vision.reuse_jpeg=false;
         vision.prepared = vision.allocated = vision.closing = false;
         Unlock(); pxa_host_io_notify(); return false;
     }
-    if (!vision.live || (vision.status != PXA_STATUS_OK && vision.status != PXA_STATUS_WOULD_BLOCK) || vision.used || vision.image) {
+    if (!vision.live || (vision.status != PXA_STATUS_OK && vision.status != PXA_STATUS_WOULD_BLOCK)) {
+        Unlock(); return false;
+    }
+    if (vision.streaming) return PumpVideo();
+    if (vision.queued || vision.image) {
         Unlock(); return false;
     }
     const bool prepare = !vision.prepared;
     const bool preview = vision.preview_requested;
-    if (!prepare && (vision.driver.preview || vision.driver.preview_jpeg) && !preview && !vision.requested) { Unlock(); return false; }
+    if (!prepare && (vision.fast_video || vision.driver.preview || vision.driver.preview_jpeg) &&
+        !preview && !vision.requested) { Unlock(); return false; }
     vision.requested = false;
     const auto format = vision.format;
     Unlock();
     if (prepare) {
         vision.capacity = (vision.profile ? vision.profile->max_frame_bytes :
             format == PXA_VISION_JPEG ? PXA_VISION_MAX_JPEG : PXA_VISION_MAX_JSON) + PXA_VISION_HEADER_BYTES;
-        const auto* allocator = pxa_esp_device_resource_allocator(PXA_MEMORY_EXTERNAL, PXA_MEMORY_FRAME);
-        // Align the payload, not its wire header, for direct hardware JPEG DMA.
-        vision.storage = pxa_memory_allocate(allocator, vision.capacity + 127u);
-        vision.bytes = vision.storage ? reinterpret_cast<uint8_t*>(
-            (reinterpret_cast<uintptr_t>(vision.storage) + PXA_VISION_HEADER_BYTES + 127u) & ~uintptr_t(127u))
-            - PXA_VISION_HEADER_BYTES : nullptr;
+        AllocateFrame(vision.frames[0]);
         vision.allocated = true; // finish also rolls back partial preparation.
-        const auto status = !vision.bytes ? PXA_STATUS_RESOURCE_LIMIT :
+        const auto status = !vision.frames[0].bytes ? PXA_STATUS_RESOURCE_LIMIT :
             (vision.profile && vision.driver.prepare_profile ?
                 vision.driver.prepare_profile(vision.driver.context, *vision.profile) :
                 vision.driver.prepare(vision.driver.context, format));
@@ -238,17 +354,10 @@ bool Pump() {
         Unlock(); pxa_raster_asset_release(image); pxa_host_io_notify(); return closing;
     }
     size_t size = 0;
-    auto status = vision.driver.read(vision.driver.context, vision.bytes + PXA_VISION_HEADER_BYTES,
+    auto& slot = vision.frames[0];
+    auto status = vision.driver.read(vision.driver.context, slot.bytes + PXA_VISION_HEADER_BYTES,
                                     vision.capacity - PXA_VISION_HEADER_BYTES, &size);
-    const pxa_vision_frame_info_t info{format, static_cast<uint32_t>(size), ++vision.sequence,
-                                     static_cast<uint64_t>(esp_timer_get_time())};
-    if (status == PXA_STATUS_OK && (size > vision.capacity - PXA_VISION_HEADER_BYTES ||
-        size > UINT32_MAX || !pxa_vision_encode(vision.bytes, &info)))
-        status = PXA_STATUS_PROTOCOL_ERROR;
-    // Drivers must return a frame or a terminal error after their deadline;
-    // a WOULD_BLOCK result here is not a busy-loop retry contract.
-    if (status == PXA_STATUS_WOULD_BLOCK) status = PXA_STATUS_UNAVAILABLE;
-    if (status != PXA_STATUS_OK) ESP_LOGW("PxaVision", "Capture failed: %ld", long(status));
+    status = FinishFrame(slot, status, format, size, esp_timer_get_time());
     xSemaphoreTake(vision.mutex, portMAX_DELAY);
     bool closing = vision.closing;
     if (!closing) {
@@ -256,7 +365,7 @@ bool Pump() {
         vision.requested = false;
         vision.status = status;
         vision.jpeg_size=size; vision.reuse_jpeg=status==PXA_STATUS_OK;
-        if (status == PXA_STATUS_OK) { vision.used = PXA_VISION_HEADER_BYTES + size; vision.offset = 0; }
+        if (status == PXA_STATUS_OK) { slot.used = PXA_VISION_HEADER_BYTES + size; vision.queued = 1; }
     }
     const bool prefetch = !closing && status==PXA_STATUS_OK && vision.preview_enabled &&
         (format==PXA_VISION_JPEG || (format==PXA_VISION_H264 && vision.driver.preview));
