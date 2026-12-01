@@ -57,6 +57,9 @@ typedef struct {
      * and buffer handoff before returning. Zero mask means native-only. */
     uint8_t supported_rotations;
     bool (*set_display_rotation)(void* context, uint8_t rotation);
+    /* Optional storage setup on the runtime task before catalog discovery.
+     * Product startup has already presented the first system frame. */
+    void (*prepare_catalog_storage)(void* context);
 } pxa_board_port_t;
 
 typedef struct {

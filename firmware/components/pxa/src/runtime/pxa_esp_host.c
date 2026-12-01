@@ -5493,6 +5493,9 @@ static void *thread_main(void *arg) {
     /* Start after the shell's first frame and reuse the existing internal
      * stack. Catalog readers stay out until discovery has authenticated the
      * homes and resolved duplicate identities. */
+    const pxa_board_port_t *board = pxa_board_current();
+    if (board != NULL && board->prepare_catalog_storage != NULL)
+        board->prepare_catalog_storage(board->context);
     const bool catalog_discovered = pxa_esp_package_store_discover();
     if (catalog_discovered) {
         size_t recovered=0,pending=0;

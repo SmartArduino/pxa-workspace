@@ -112,6 +112,7 @@ public:
     }
     bool Capture(uint16_t*, size_t, bool, pxadb::TestControlCaptureInfo* = nullptr);
     bool Diagnostics();
+    void PrepareCatalogStorage();
     bool SetRotation(uint8_t rotation);
     uint32_t LogicalWidth() const { return pxa_display_logical_width(kWidth, kHeight, rotation_.load()); }
     uint32_t LogicalHeight() const { return pxa_display_logical_height(kWidth, kHeight, rotation_.load()); }
@@ -217,6 +218,7 @@ private:
     TaskHandle_t ui_task_ = nullptr;
     std::atomic<bool> wifi_init_done_{false};
     int64_t radio_deadline_us_ = 0;
+    int64_t sd_power_on_at_us_ = 0;
     bool screen_on_ = true, audio_ready_ = false;
     std::atomic<bool> wifi_enabled_{true};
     pxa_board_common::LedcBacklight light_;
@@ -258,7 +260,7 @@ bool Board::Initialize() {
     if (!Espp4AInitializeUsb()) return false;
     // Let the TF power-off interval run while initializing the display.
     // Mount still waits for both the full discharge and the shared SDIO bus.
-    const int64_t sd_power_on_at = BeginSdPowerCycle();
+    sd_power_on_at_us_ = BeginSdPowerCycle();
     mutex_ = xSemaphoreCreateRecursiveMutex();
     // The DMA ISR must access this queue while Flash/PSRAM caches are disabled.
     frame_done_ = xSemaphoreCreateCountingStatic(3, 0, &frame_done_storage_);
@@ -334,12 +336,6 @@ bool Board::Initialize() {
         // Nested native-widget redraws (for example Sibo's learning pages)
         // exceed 9 KiB in LVGL's style/event traversal.
         "espp4_ui", 16384, this, 4, &ui_task_, 0) != pdPASS) return false;
-    // Mount before Host discovery when there is a card. An empty slot can
-    // proceed to the first desktop frame while the radio is still starting.
-    if (sd_power_on_at != 0) {
-        if (WaitForRadio()) MountSd(sd_power_on_at);
-        else ESP_LOGW(kTag, "Radio SDMMC initialization pending; TF mount deferred");
-    }
     ESP_LOGI(kTag, "ST7102 480x854 DSI 440Mbps / BOOT GPIO35 / UART0 %u",
              unsigned(CONFIG_ESP_CONSOLE_UART_BAUDRATE));
     if (touch_ready_ && !RegisterInteraction())
@@ -372,6 +368,14 @@ bool Board::WaitForRadio() {
            esp_timer_get_time() < radio_deadline_us_)
         vTaskDelay(pdMS_TO_TICKS(10));
     return wifi_init_done_.load(std::memory_order_acquire);
+}
+
+void Board::PrepareCatalogStorage() {
+    const int64_t power_on_at = sd_power_on_at_us_;
+    sd_power_on_at_us_ = 0;
+    if (power_on_at == 0) return;
+    if (WaitForRadio()) MountSd(power_on_at);
+    else ESP_LOGW(kTag, "Radio SDMMC initialization timed out; TF card unavailable");
 }
 
 void Board::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* data) {
@@ -1289,6 +1293,7 @@ const pxa_board_port_t port = {
     .unlock_display = [](void*) { board.Unlock(); },
     .supported_rotations = 15,
     .set_display_rotation = [](void*, uint8_t rotation) { return board.SetRotation(rotation); },
+    .prepare_catalog_storage = [](void*) { board.PrepareCatalogStorage(); },
 };
 }
 extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&port); }
