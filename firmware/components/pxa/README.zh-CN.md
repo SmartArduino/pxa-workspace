@@ -27,6 +27,10 @@ firmware/components/pxa/tests/test_host.sh
 
 ## Package 布局
 
+开机时 `pxa_host_initialize()` 准备 Package 存储。系统显示首帧后，
+运行时任务在后台恢复未完成事务并扫描已安装和出厂 Package。
+目录就绪前，PXADB 的 `INFO` 返回 `pxa=starting`。
+
 出厂 Package 位于 `CONFIG_PXA_MOUNT_POINT/CONFIG_PXA_BUILTIN_PACKAGE_ROOT`。可变安装
 目录使用发布者根摘要和 App ID 组成的身份：
 

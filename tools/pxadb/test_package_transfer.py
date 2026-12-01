@@ -123,17 +123,35 @@ class PackageTransferTest(unittest.TestCase):
         with self.assertRaisesRegex(pxadb.PxaDbError, "insufficient_storage"):
             pxadb.begin_file_upload(client, "FSPUT path 5 hash", 30)
 
-    def test_package_run_cleanup_wait_is_bounded_and_timeouts_are_not_replayed(self):
+    def test_package_run_waits_for_catalog_before_dispatch(self):
         client = object.__new__(pxadb.PxaDbClient)
         client.timeout, client.sequence = 30, 0
         client._write_command = mock.Mock()
-        client._collect_serial_frames = mock.Mock(side_effect=pxadb.PxaDbRejectedError("package_cleanup_pending"))
-        with mock.patch.object(pxadb.time, "monotonic", side_effect=[10, 11]), mock.patch.object(pxadb.time, "sleep") as sleep:
-            with self.assertRaisesRegex(pxadb.PxaDbRejectedError, "package_cleanup_pending"):
-                client.request("PACKAGE run hello", timeout=.5)
-            sleep.assert_not_called()
-        self.assertEqual(client._write_command.call_count, 1)
-        client._write_command.reset_mock()
+        ready = [pxadb.Frame(2, "OK", "queued")]
+        client._collect_serial_frames = mock.Mock(side_effect=[
+            pxadb.PxaDbRejectedError("package_catalog_starting"), ready,
+        ])
+        with mock.patch.object(pxadb.time, "sleep"), mock.patch.object(pxadb.time, "monotonic", return_value=10):
+            self.assertEqual(client.request("PACKAGE run hello", timeout=3), ready)
+        self.assertEqual(client._write_command.call_args_list,
+                         [mock.call(1, "PACKAGE run hello"), mock.call(2, "PACKAGE run hello")])
+        self.assertEqual([call.args[-1] for call in client._collect_serial_frames.call_args_list], [13, 13])
+
+    def test_package_run_wait_is_bounded_and_timeouts_are_not_replayed(self):
+        client = object.__new__(pxadb.PxaDbClient)
+        client.timeout, client.sequence = 30, 0
+        client._write_command = mock.Mock()
+        client._collect_serial_frames = mock.Mock()
+        for reason in ("package_cleanup_pending", "package_catalog_starting"):
+            with self.subTest(reason=reason):
+                client._collect_serial_frames.side_effect = pxadb.PxaDbRejectedError(reason)
+                with mock.patch.object(pxadb.time, "monotonic", side_effect=[10, 11]), \
+                     mock.patch.object(pxadb.time, "sleep") as sleep:
+                    with self.assertRaisesRegex(pxadb.PxaDbRejectedError, reason):
+                        client.request("PACKAGE run hello", timeout=.5)
+                    sleep.assert_not_called()
+                self.assertEqual(client._write_command.call_count, 1)
+                client._write_command.reset_mock()
         client._collect_serial_frames.side_effect = pxadb.PxaDbError("timed out")
         with self.assertRaisesRegex(pxadb.PxaDbError, "timed out"):
             client.request("PACKAGE run hello")

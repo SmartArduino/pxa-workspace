@@ -1814,12 +1814,16 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
 #if PXA_START_RUNTIME_BEFORE_PXADB
     // Pai Touch needs the larger contiguous runtime stack before allocating
     // the debugger's internal stack. Both stacks must remain flash-safe.
-    if (!pxa_host_start_runtime()) return false;
+    const bool runtime_started = pxa_host_start_runtime();
 #endif
 #if CONFIG_PXADB_ENABLED
     // PXADB task stacks need contiguous internal RAM; reserve them before
     // the Guest runtime starts allocating its own tasks.
-    if (pxa_board_performance_get(PXSYS_REFERENCE_PXADB)) {
+    if (pxa_board_performance_get(PXSYS_REFERENCE_PXADB)
+#if PXA_START_RUNTIME_BEFORE_PXADB
+        && runtime_started
+#endif
+    ) {
         const esp_err_t result = pxadb::Start();
         if (result != ESP_OK)
             ESP_LOGW(kTag, "PXADB startup failed: %s; free_sram=%u largest_sram=%u",
@@ -1830,18 +1834,15 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     }
 #endif
-    // Report the saved presentation time after diagnostics switches the UART
-    // rate, so the final marker is not interrupted by the baud-rate change.
+    // Report the saved presentation time after any diagnostic UART rate change.
     ESP_LOGI(kTag, "Startup UI ready at %lu ms", static_cast<unsigned long>(ui_ready_ms));
 #if !PXA_START_RUNTIME_BEFORE_PXADB
-    if (!pxa_host_start_runtime()) {
+    const bool runtime_started = pxa_host_start_runtime();
+#endif
+    if (!runtime_started) {
         pxadb::Stop();
         return false;
     }
-#endif
-    /* The runtime performs the initial built-in package scan on its own task.
-     * Do not repeat it here: this startup task must return so the UI can keep
-     * presenting while Wi-Fi associates and the catalog is populated. */
     ESP_LOGI(kTag, "PXA System started through board port");
     return true;
 }

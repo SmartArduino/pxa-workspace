@@ -8,6 +8,7 @@ set(PXA_SRCS
     "src/runtime/pxa_host_clock_slots.c"
     "src/runtime/pxa_host_pointer_mailbox.c"
     "src/runtime/pxa_esp_host.c"
+    "src/runtime/pxa_esp_aot_companion.c"
     "src/runtime/pxa_esp_ime.c"
     "src/services/pxa_esp_audio.c"
     "src/services/pxa_esp_assets.c"

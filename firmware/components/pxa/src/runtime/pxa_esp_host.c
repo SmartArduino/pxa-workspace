@@ -6,6 +6,7 @@
  * thread. Replaces the legacy C++ runtime host. */
 
 #include "pxa_esp_host.h"
+#include "pxa_esp_aot_companion.h"
 #include "pxa_esp_ime.h"
 
 #if defined(ESP_PLATFORM)
@@ -3278,6 +3279,13 @@ failed:
     return status;
 }
 
+static pxa_status_t open_aot_companion(
+    void *context, pxa_bytes_t path, pxa_wamr_artifact_reader_t *output) {
+    (void)context;
+    return pxa_esp_open_aot_companion(g_host.activation.active_manifest,
+                                      g_host.activation.active_package_root, path, output);
+}
+
 static pxa_status_t initialize_engine(uint16_t max_components) {
     pxa_wamr_engine_config_t config;
     size_t workspace_size;
@@ -3297,6 +3305,7 @@ static pxa_status_t initialize_engine(uint16_t max_components) {
     memset(&config, 0, sizeof(config));
     config.struct_size = sizeof(config);
     config.open_artifact = pxa_wamr_open_artifact_file;
+    config.open_aot_fast = open_aot_companion;
     config.now_us = host_now_us;
     config.prepare_start = prepare_start;
     config.cooperate = host_cooperate;
@@ -5481,20 +5490,27 @@ static void *thread_main(void *arg) {
              (int)xPortGetCoreID(), (int)CONFIG_PXA_RUNTIME_TASK_AFFINITY,
              (int)CONFIG_PXA_RUNTIME_TASK_PRIORITY,
              (unsigned)runtime_task_stack_size());
-    /* The catalog scan reads flash and therefore needs an internal-RAM stack.
-     * Reuse the runtime task's stack during bootstrap instead of allocating a
-     * second 10 KiB task after SRAM has already become fragmented. Launch
-     * requests may queue concurrently and are processed once this returns. */
-    {
+    /* Start after the shell's first frame and reuse the existing internal
+     * stack. Catalog readers stay out until discovery has authenticated the
+     * homes and resolved duplicate identities. */
+    const pxa_board_port_t *board = pxa_board_current();
+    if (board != NULL && board->prepare_catalog_storage != NULL)
+        board->prepare_catalog_storage(board->context);
+    /* All startup volumes are registered and no Store transfers are running.
+     * Keep interrupted-download cleanup off the first-frame path. */
+    pxa_esp_store_cache_cleanup();
+    const bool catalog_discovered = pxa_esp_package_store_discover();
+    if (catalog_discovered) {
         size_t recovered=0,pending=0;
         pxa_status_t status=pxa_esp_package_store_recover_transfers(&recovered,&pending);
         if(status!=PXA_STATUS_OK || recovered || pending)
             ESP_LOGI(PXA_ESP_HOST_TAG,"Transfer bootstrap: recovered=%u pending=%u status=%ld stack_free=%uB",
                 (unsigned)recovered,(unsigned)pending,(long)status,(unsigned)uxTaskGetStackHighWaterMark(NULL));
+        pxa_esp_package_store_sync_builtins();
     }
-    pxa_esp_package_store_sync_builtins();
+    pxa_host_catalog_bootstrapped(catalog_discovered);
     ESP_LOGI(PXA_ESP_HOST_TAG,
-             "Built-in Package bootstrap stack: min_free=%u bytes",
+             "Package bootstrap stack: min_free=%u bytes",
              (unsigned)(uxTaskGetStackHighWaterMark(NULL) *
                         sizeof(StackType_t)));
     run();
@@ -5589,6 +5605,7 @@ static void runtime_retry_cb(void* arg) {
     if (s_runtime_retry_left == 0) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Runtime stack never fit internal RAM; runtime unavailable");
+        pxa_host_catalog_bootstrapped(false);
         return;
     }
     if (s_runtime_retry_left % 5 == 0) {
@@ -5815,7 +5832,6 @@ bool pxa_esp_host_initialize(void) {
     (void)pxa_esp_font_source_acquire(pxa_esp_system_font_path(),&g_host.ui_font_source);
 #endif
     pxa_esp_ime_initialize(allocate_instance_id,post_command,wake_runtime_thread);
-    pxa_esp_store_cache_cleanup();
 
     /* Retained LVGL UI backend. */
     memset(&ui_config, 0, sizeof(ui_config));
@@ -5948,7 +5964,7 @@ bool pxa_esp_host_initialize(void) {
     pxa_esp_ui_shell_bind();
     g_host.initialized = 1;
     ESP_LOGI(PXA_ESP_HOST_TAG,
-             "Host initialized; built-in sync waits for runtime start (stack=%u bytes)",
+             "Host initialized; package discovery waits for runtime start (stack=%u bytes)",
              (unsigned)runtime_task_stack_size());
     return true;
 
