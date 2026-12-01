@@ -1814,6 +1814,9 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
         pxa_integration_stop();
         return false;
     }
+    if (board->show_initial_frame != nullptr)
+        board->show_initial_frame(board->context);
+    const uint32_t ui_ready_ms = esp_log_timestamp();
     if (board->configure_diagnostics != nullptr &&
         !board->configure_diagnostics(board->context))
         ESP_LOGW(kTag, "Board diagnostics are unavailable");
@@ -1840,15 +1843,11 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     }
 #endif
+    // Report the saved presentation time after any diagnostic UART rate change.
+    ESP_LOGI(kTag, "Startup UI ready at %lu ms", static_cast<unsigned long>(ui_ready_ms));
 #if !PXA_START_RUNTIME_BEFORE_PXADB
     const bool runtime_started = pxa_host_start_runtime();
 #endif
-    // The runtime can scan the catalog while the attached shell paints its
-    // first frame. Catalog readers still wait for the completed recovery.
-    if (board->show_initial_frame != nullptr)
-        board->show_initial_frame(board->context);
-    const uint32_t ui_ready_ms = esp_log_timestamp();
-    ESP_LOGI(kTag, "Startup UI ready at %lu ms", static_cast<unsigned long>(ui_ready_ms));
     if (!runtime_started) {
         pxadb::Stop();
         return false;
