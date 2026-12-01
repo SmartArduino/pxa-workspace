@@ -105,7 +105,7 @@ pxa_status_t Open(void*, uint64_t owner, uint16_t port, uint16_t mode,
     if (!xSemaphoreTake(vision.mutex, 0)) return PXA_STATUS_WOULD_BLOCK;
     if (vision.live || vision.closing) { Unlock(); return PXA_STATUS_BUSY; }
     vision.live = true; vision.status = PXA_STATUS_WOULD_BLOCK;
-    vision.format = port == 3 ? PXA_VISION_JPEG : PXA_VISION_JSON;
+    vision.format = profile ? profile->encoding : port == 3 ? PXA_VISION_JPEG : PXA_VISION_JSON;
     vision.profile = profile;
     vision.requested = !vision.driver.preview && !vision.driver.preview_jpeg;
     *output = &vision;
@@ -152,7 +152,8 @@ void Close(void*, void* device) {
 pxa_status_t Preview(void*, void* device, pxa_raster_asset_t** output) {
     *output = nullptr;
     if (device != &vision || (!vision.driver.preview && !vision.driver.preview_jpeg) ||
-        vision.format != PXA_VISION_JPEG) return PXA_STATUS_UNSUPPORTED;
+        (vision.format != PXA_VISION_JPEG &&
+         (vision.format != PXA_VISION_H264 || !vision.driver.preview))) return PXA_STATUS_UNSUPPORTED;
     if (!xSemaphoreTake(vision.mutex, 0)) return PXA_STATUS_WOULD_BLOCK;
     if (!vision.live) { Unlock(); return PXA_STATUS_UNAVAILABLE; }
     if (vision.status != PXA_STATUS_OK) { const auto status=vision.status; Unlock(); return status; }
@@ -207,9 +208,8 @@ bool Pump() {
     const auto format = vision.format;
     Unlock();
     if (prepare) {
-        vision.capacity = (format == PXA_VISION_JPEG ?
-            (vision.profile ? vision.profile->max_frame_bytes : PXA_VISION_MAX_JPEG) :
-            PXA_VISION_MAX_JSON) + PXA_VISION_HEADER_BYTES;
+        vision.capacity = (vision.profile ? vision.profile->max_frame_bytes :
+            format == PXA_VISION_JPEG ? PXA_VISION_MAX_JPEG : PXA_VISION_MAX_JSON) + PXA_VISION_HEADER_BYTES;
         const auto* allocator = pxa_esp_device_resource_allocator(PXA_MEMORY_EXTERNAL, PXA_MEMORY_FRAME);
         // Align the payload, not its wire header, for direct hardware JPEG DMA.
         vision.storage = pxa_memory_allocate(allocator, vision.capacity + 127u);
@@ -258,7 +258,8 @@ bool Pump() {
         vision.jpeg_size=size; vision.reuse_jpeg=status==PXA_STATUS_OK;
         if (status == PXA_STATUS_OK) { vision.used = PXA_VISION_HEADER_BYTES + size; vision.offset = 0; }
     }
-    const bool prefetch = !closing && status==PXA_STATUS_OK && vision.preview_enabled && format==PXA_VISION_JPEG;
+    const bool prefetch = !closing && status==PXA_STATUS_OK && vision.preview_enabled &&
+        (format==PXA_VISION_JPEG || (format==PXA_VISION_H264 && vision.driver.preview));
     Unlock();
     pxa_host_io_notify();
     if (!prefetch) return closing;

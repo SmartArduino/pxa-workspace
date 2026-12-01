@@ -11,6 +11,8 @@
 #include <driver/i2c_master.h>
 #include <driver/isp.h>
 #include <driver/jpeg_encode.h>
+#include <esp_h264_enc_single_hw.h>
+#include <esp_h264_alloc.h>
 #include <esp_cam_ctlr.h>
 #include <esp_cam_ctlr_csi.h>
 #include <esp_cam_sensor.h>
@@ -63,6 +65,8 @@ constexpr pxa_camera_profile_t kProfiles[] = {
     {14, PXA_VISION_JPEG, 720, 1280, 70, PXA_VISION_MAX_JPEG, 40000, 0},
     {15, PXA_VISION_JPEG, 1080, 1920, 60, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_NATIVE_SIZE},
     {16, PXA_VISION_JPEG, 1080, 1920, 82, PXA_VISION_MAX_JPEG_HD, 40000, PXA_CAMERA_PROFILE_NATIVE_SIZE},
+    {PXA_CAMERA_H264_PROFILE_ID | 17u, PXA_VISION_H264, 1280, 720, 0, PXA_VISION_MAX_H264, 40000, 0},
+    {PXA_CAMERA_H264_PROFILE_ID | 18u, PXA_VISION_H264, 720, 1280, 0, PXA_VISION_MAX_H264, 40000, 0},
 };
 struct Camera {
     i2c_master_bus_handle_t bus = nullptr;
@@ -72,6 +76,9 @@ struct Camera {
     esp_cam_ctlr_handle_t controller = nullptr;
     isp_proc_handle_t isp = nullptr;
     jpeg_encoder_handle_t encoder = nullptr;
+    esp_h264_enc_handle_t h264 = nullptr;
+    uint8_t* h264_input = nullptr;
+    bool h264_mode = false;
     ppa_client_handle_t ppa = nullptr;
     uint8_t* preview_dma = nullptr;
     void* allocation = nullptr;
@@ -153,6 +160,12 @@ void Finish(void*) {
     camera.isp_enabled = false;
     if (camera.isp) { (void)esp_isp_del_processor(camera.isp); camera.isp = nullptr; }
     if (camera.encoder) { (void)jpeg_del_encoder_engine(camera.encoder); camera.encoder = nullptr; }
+    if (camera.h264) {
+        (void)esp_h264_enc_close(camera.h264);
+        (void)esp_h264_enc_del(camera.h264);
+        camera.h264 = nullptr;
+    }
+    heap_caps_free(camera.h264_input); camera.h264_input = nullptr;
     if (camera.ppa) { (void)ppa_unregister_client(camera.ppa); camera.ppa = nullptr; }
     camera.preview_dma = nullptr;
     if (camera.sccb) { (void)esp_sccb_del_i2c_io(camera.sccb); camera.sccb = nullptr; }
@@ -174,7 +187,7 @@ pxa_status_t CameraDmaImageSelftest();
 #endif
 pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     Finish(nullptr);
-    if (profile.id < 1 || profile.id > sizeof(kProfiles) / sizeof(kProfiles[0])) return PXA_STATUS_UNSUPPORTED;
+    camera.h264_mode = profile.encoding == PXA_VISION_H264;
     camera.width = profile.width; camera.height = profile.height; camera.quality = profile.quality;
     camera.portrait = espp4_a::CameraPortrait(camera.width, camera.height);
     camera.ppa_failed = false;
@@ -224,12 +237,15 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     const bool native = espp4_a::CameraNativePixels(camera.width, camera.height);
     const bool direct_native = native && !camera.portrait;
     const bool shared_preview = (camera.portrait ? camera.height : camera.width) == espp4_a::kCameraPreviewWidth;
-    camera.scaled_stride = direct_native || shared_preview ? 0 : align(size_t(camera.width) * camera.height * 2);
-    if (native) {
+    camera.scaled_stride = direct_native || shared_preview || camera.h264_mode ? 0 : align(size_t(camera.width) * camera.height * 2);
+    if (native || camera.h264_mode) {
         ppa_client_config_t ppa_config{};
         ppa_config.oper_type = PPA_OPERATION_SRM;
         const auto registered = ppa_register_client(&ppa_config, &camera.ppa);
-        if (registered != ESP_OK) ESP_LOGW(kTag, "PPA preview unavailable: %s", esp_err_to_name(registered));
+        if (registered != ESP_OK) {
+            if (camera.h264_mode) return Error("PPA capture", registered);
+            ESP_LOGW(kTag, "PPA preview unavailable: %s", esp_err_to_name(registered));
+        }
     }
     const size_t preview_bytes = camera.ppa ? align(espp4_a::kCameraPpaPreviewBytes) : 0;
     const size_t capture_bytes = 2 * camera.stride;
@@ -311,8 +327,10 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     if ((error = esp_isp_wbg_enable(isp)) != ESP_OK) return Error("white balance enable", error);
     camera.wbg = true; camera.red_gain = camera.blue_gain = 256;
     if ((error = esp_isp_wbg_set_wb_gain(isp, {256, 256, 256})) != ESP_OK) return Error("white balance gain", error);
-    jpeg_encode_engine_cfg_t jpeg{}; jpeg.timeout_ms = 500;
-    if ((error = jpeg_new_encoder_engine(&jpeg, &camera.encoder)) != ESP_OK) return Error("JPEG create", error);
+    if (!camera.h264_mode) {
+        jpeg_encode_engine_cfg_t jpeg{}; jpeg.timeout_ms = 500;
+        if ((error = jpeg_new_encoder_engine(&jpeg, &camera.encoder)) != ESP_OK) return Error("JPEG create", error);
+    }
     if ((error = esp_cam_ctlr_enable(camera.controller)) != ESP_OK) return Error("CSI enable", error);
     camera.enabled = true;
     if (camera.ppa && (error = esp_cache_msync(camera.buffers[0], 2 * camera.stride,
@@ -322,7 +340,7 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     camera.started = true;
     int stream = 1;
     if ((error = esp_cam_sensor_ioctl(camera.sensor, ESP_CAM_SENSOR_IOC_S_STREAM, &stream)) != ESP_OK) return Error("sensor stream", error);
-    ESP_LOGI(kTag, "GC4023 CSI RAW10 1920x1080 25 fps -> RGB565/HW JPEG %ux%u q%u, buffers=%u", camera.width, camera.height, camera.quality, unsigned(bytes));
+    ESP_LOGI(kTag, "GC4023 CSI RAW10 1920x1080 25 fps -> RGB565/HW %s %ux%u q%u, buffers=%u", camera.h264_mode ? "H264" : "JPEG", camera.width, camera.height, camera.quality, unsigned(bytes));
     return PXA_STATUS_OK;
 }
 pxa_status_t Prepare(void* context, uint16_t format) {
@@ -489,6 +507,75 @@ pxa_status_t MakePreview(const uint16_t* source, pxa_raster_asset_t** output) {
             camera.stale_drops, static_cast<unsigned long>(camera.completions.load()), static_cast<unsigned long>(camera.errors.load()));
     return PXA_STATUS_OK;
 }
+// Espressif requests contiguous SRAM for codec reference and deblocking
+// pixels. The P4 video DMA can also address unencrypted PSRAM. Keep its DMA
+// descriptors and small control allocations in SRAM.
+std::atomic<TaskHandle_t> h264_open_task{nullptr};
+bool CanUseH264Psram(uint32_t n, uint32_t bytes, uint32_t caps) {
+    return caps == ESP_H264_MEM_INTERNAL_DMA && n == 1 && bytes >= 4096 &&
+        h264_open_task.load(std::memory_order_relaxed) == xTaskGetCurrentTaskHandle();
+}
+pxa_status_t CaptureH264(const uint16_t* source, uint8_t* output, size_t capacity, size_t* size) {
+    const uint32_t raw_bytes = camera.width * camera.height * 3 / 2;
+    if (!camera.h264) {
+        esp_h264_enc_cfg_hw_t config{};
+        config.pic_type = ESP_H264_RAW_FMT_O_UYY_E_VYY;
+        config.gop = config.fps = 25;
+        config.res = {uint16_t(camera.width), uint16_t(camera.height)};
+        config.rc = {2000000, 22, 42};
+        camera.h264_input = static_cast<uint8_t*>(heap_caps_aligned_alloc(
+            camera.cache_alignment, raw_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!camera.h264_input) return PXA_STATUS_RESOURCE_LIMIT;
+        h264_open_task.store(xTaskGetCurrentTaskHandle(), std::memory_order_relaxed);
+        auto result = esp_h264_enc_hw_new(&config, &camera.h264);
+        h264_open_task.store(nullptr, std::memory_order_relaxed);
+        if (result == ESP_H264_ERR_OK) result = esp_h264_enc_open(camera.h264);
+        if (result != ESP_H264_ERR_OK) {
+            ESP_LOGW(kTag, "H264 open: %d", int(result));
+            return result == ESP_H264_ERR_MEM ? PXA_STATUS_RESOURCE_LIMIT : PXA_STATUS_IO_ERROR;
+        }
+    }
+    // PPA scales and rotates CSI pixels directly into the encoder's packed
+    // YUV420 format. 11/16 of the centered crop rounds down to 1280x720.
+    constexpr unsigned crop_width = 1862, crop_height = 1048;
+    ppa_srm_oper_config_t transform{};
+    transform.in.buffer = source;
+    transform.in.pic_w = kSensorWidth; transform.in.pic_h = kSensorHeight;
+    transform.in.block_w = crop_width; transform.in.block_h = crop_height;
+    transform.in.block_offset_x = (kSensorWidth - crop_width) / 2;
+    transform.in.block_offset_y = (kSensorHeight - crop_height) / 2;
+    transform.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    transform.out.buffer = camera.h264_input; transform.out.buffer_size = raw_bytes;
+    transform.out.pic_w = camera.width; transform.out.pic_h = camera.height;
+    transform.out.srm_cm = PPA_SRM_COLOR_MODE_YUV420;
+    transform.out.yuv_range = PPA_COLOR_RANGE_LIMIT;
+    transform.out.yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT601;
+    transform.rotation_angle = camera.portrait ? PPA_SRM_ROTATION_ANGLE_270 : PPA_SRM_ROTATION_ANGLE_0;
+    transform.scale_x = transform.scale_y = 11.0f / 16.0f;
+    transform.mode = PPA_TRANS_MODE_BLOCKING;
+    if (const auto status = ppa_do_scale_rotate_mirror(camera.ppa, &transform); status != ESP_OK)
+        return Error("PPA H264 input", status);
+    // PPA writes RAM. Discard stale CPU lines before the encoder's DMA
+    // synchronization helper can write back the input cache.
+    if (const auto status = esp_cache_msync(camera.h264_input, raw_bytes, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+        status != ESP_OK) return Error("H264 input cache", status);
+    camera.completed.store(nullptr, std::memory_order_release);
+    esp_h264_enc_in_frame_t input{{camera.h264_input, raw_bytes}, camera.captures * 40};
+    esp_h264_enc_out_frame_t encoded{};
+    encoded.raw_data = {output, uint32_t(capacity)};
+    const int64_t begin = esp_timer_get_time();
+    const auto status = esp_h264_enc_process(camera.h264, &input, &encoded);
+    camera.encode_us += esp_timer_get_time() - begin;
+    if (++camera.captures % 30 == 1)
+        ESP_LOGI(kTag, "H264 capture: %ux%u bytes=%lu hardware_us=%lld", camera.width, camera.height,
+                 static_cast<unsigned long>(encoded.length), esp_timer_get_time() - begin);
+    if (status != ESP_H264_ERR_OK || !encoded.length || encoded.length > capacity) {
+        ESP_LOGW(kTag, "H264 encode: %d, output=%lu", int(status), static_cast<unsigned long>(encoded.length));
+        return status == ESP_H264_ERR_OVERFLOW ? PXA_STATUS_LIMIT_EXCEEDED : PXA_STATUS_IO_ERROR;
+    }
+    *size = encoded.length;
+    return PXA_STATUS_OK;
+}
 pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
     if (!output || !size || !camera.started) return PXA_STATUS_INVALID_ARGUMENT;
     *size = 0;
@@ -497,6 +584,11 @@ pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
     auto status = AcquireFrame(&source);
     if (status != PXA_STATUS_OK) return status;
     const auto preview_status = MakePreview(source, &camera.pending_preview);
+    if (camera.h264_mode) {
+        status = CaptureH264(source, output, capacity, size);
+        if (status != PXA_STATUS_OK) camera.completed.store(nullptr, std::memory_order_release);
+        return status;
+    }
     const auto* input = reinterpret_cast<const uint8_t*>(source);
     const bool native = camera.width == kSensorWidth && camera.height == kSensorHeight;
     const bool shared_preview = (camera.portrait ? camera.height : camera.width) == espp4_a::kCameraPreviewWidth;
@@ -563,4 +655,23 @@ bool Espp4AInitializeCamera() {
     const PxaBoardVisionDriver driver{nullptr, true, false, Prepare, Capture, Finish,
         kProfiles, sizeof(kProfiles) / sizeof(kProfiles[0]), PrepareProfile, Preview, PxaBoardVisionPreviewJpeg};
     return pxa_board_vision_port_initialize(&driver);
+}
+
+extern "C" void* __real_esp_h264_aligned_malloc(uint32_t, uint32_t, uint32_t, uint32_t*, uint32_t);
+extern "C" void* __real_esp_h264_aligned_calloc(uint32_t, uint32_t, uint32_t, uint32_t*, uint32_t);
+
+extern "C" void* __wrap_esp_h264_aligned_malloc(uint32_t alignment, uint32_t n, uint32_t bytes,
+                                               uint32_t* allocated, uint32_t caps) {
+    void* result = __real_esp_h264_aligned_malloc(alignment,n,bytes,allocated,caps);
+    if (!result && CanUseH264Psram(n,bytes,caps))
+        result = __real_esp_h264_aligned_malloc(alignment,n,bytes,allocated,ESP_H264_MEM_SPIRAM);
+    return result;
+}
+
+extern "C" void* __wrap_esp_h264_aligned_calloc(uint32_t alignment, uint32_t n, uint32_t bytes,
+                                               uint32_t* allocated, uint32_t caps) {
+    void* result = __real_esp_h264_aligned_calloc(alignment,n,bytes,allocated,caps);
+    if (!result && CanUseH264Psram(n,bytes,caps))
+        result = __real_esp_h264_aligned_calloc(alignment,n,bytes,allocated,ESP_H264_MEM_SPIRAM);
+    return result;
 }

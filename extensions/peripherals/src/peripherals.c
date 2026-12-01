@@ -221,8 +221,10 @@ static int32_t read_frame(void *context, uint32_t operation, uint8_t *output, si
         frame->header_used += (size_t)count;
         if (frame->header_used < sizeof(frame->header)) return PXA_STATUS_WOULD_BLOCK;
         pxa_vision_frame_info_t info;
-        if (!pxa_vision_decode(frame->header, &info) || info.format != PXA_VISION_JPEG ||
-            info.size > PXA_VISION_JPEG_LIMIT(minor_for(s, frame->component)))
+        if (!pxa_vision_decode(frame->header, &info)) goto malformed;
+        const uint16_t minor = minor_for(s, frame->component);
+        if (info.format != PXA_VISION_JPEG ?
+            info.format != PXA_VISION_H264 || minor < 9 : info.size > PXA_VISION_JPEG_LIMIT(minor))
             goto malformed;
         frame->remaining = info.size;
     }
@@ -389,6 +391,8 @@ static pxa_status_t open_resource(pxa_peripherals_service_t *s, pxa_component_t 
     if (port->flags & PXA_PERIPHERALS_RESERVED) return PXA_STATUS_UNAVAILABLE;
     if (port->kind == PXA_PERIPHERALS_VISION && pxa_read_u32(payload.data+4) && minor_for(s, component) < 5)
         return PXA_STATUS_UNSUPPORTED;
+    if (port->kind == PXA_PERIPHERALS_VISION && (pxa_read_u32(payload.data+4) & PXA_CAMERA_H264_PROFILE_ID) &&
+        minor_for(s, component) < 9) return PXA_STATUS_UNSUPPORTED;
     status = pxa_permission_resolve64(s->permissions, component, pxa_read_u64(payload.data+12),
         (pxa_bytes_t){permission, sizeof(permission)-1},
         (pxa_bytes_t){(const uint8_t *)port->name, strlen(port->name)}, &authority);
@@ -441,16 +445,21 @@ static pxa_status_t camera_profiles(pxa_peripherals_service_t *s, pxa_component_
         pxa_read_u16(m->payload.data), profiles, PXA_CAMERA_MAX_PROFILES, &count));
     if (status) return status;
     if (!count || count > PXA_CAMERA_MAX_PROFILES) return PXA_STATUS_PROTOCOL_ERROR;
-    const uint32_t limit = PXA_VISION_JPEG_LIMIT(minor_for(s, component));
+    const uint16_t minor = minor_for(s, component);
+    const uint32_t limit = PXA_VISION_JPEG_LIMIT(minor);
     for (size_t i = 0; i < count; ++i) {
         const pxa_camera_profile_t *p = &profiles[i];
-        if (!p->id || p->encoding != PXA_VISION_JPEG || p->quality > 100 ||
+        const int h264 = p->encoding == PXA_VISION_H264;
+        if (!p->id || (!h264 && p->encoding != PXA_VISION_JPEG) ||
+            h264 != !!(p->id & PXA_CAMERA_H264_PROFILE_ID) || p->quality > 100 ||
+            (h264 && (!p->width || p->max_frame_bytes > PXA_VISION_MAX_H264 ||
+                      (p->flags & PXA_CAMERA_PROFILE_DEFAULT))) ||
             (!p->width != !p->height) || (!p->width && !(p->flags & PXA_CAMERA_PROFILE_NATIVE_SIZE)) ||
             !p->max_frame_bytes || p->max_frame_bytes > PXA_VISION_MAX_JPEG_HD || (p->flags & ~3u))
             return PXA_STATUS_PROTOCOL_ERROR;
         for (size_t j = 0; j < i; ++j) if (profiles[j].id == p->id) return PXA_STATUS_PROTOCOL_ERROR;
         defaults += !!(p->flags & PXA_CAMERA_PROFILE_DEFAULT);
-        if (p->max_frame_bytes > limit) continue;
+        if (h264 ? minor < 9 : p->max_frame_bytes > limit) continue;
         if (p->flags & PXA_CAMERA_PROFILE_NATIVE_SIZE) fallback = visible;
         visible_defaults += !!(p->flags & PXA_CAMERA_PROFILE_DEFAULT);
         uint8_t *out = s->scratch + 2 + visible++ * 24;

@@ -181,5 +181,23 @@
     "license_sha256": "7388df95f8998ce3ec751af5efcdae9316d54ecbcae76485fa95d8f3d8130fc6",
     "selected": "Apache-2.0 AND BSD-2-Clause",
     "evidence": "User-supplied esp_openh264 1.0.0. Package grant covers the Espressif wrapper and PIE kernels under Apache-2.0 and Cisco OpenH264 2.6.0 under BSD-2-Clause. Archive imports reviewed against ESP-IDF and its C/C++ runtimes. Local opt-in distribution with original package notice and Cisco attribution."
+  },
+  {
+    "root": "firmware",
+    "archive_pattern": "managed_components/espressif__esp_h264/sw/libs/esp32p4/libtinyh264\\.a",
+    "archive_sha256": "7bd11a447d7f3fe1862b4dc9dcbd27966b6f3e660cd814211353017f68496500",
+    "license": "managed_components/espressif__esp_h264/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "Apache-2.0",
+    "evidence": "Espressif esp_h264 1.5.1 bundles tinyh264 c768ef6. Preserve vendor license and upstream attribution. The P4 camera uses the Apache-2.0 hardware encoder and the linker selects no objects from this software archive."
+  },
+  {
+    "root": "firmware",
+    "archive_pattern": "managed_components/espressif__esp_h264/sw/libs/esp32p4/libopenh264\\.a",
+    "archive_sha256": "adcd250020b97b6dd78fd73e5fdeea6cda06bd968ac0aeacb1b9d349c98835ac",
+    "license": "managed_components/espressif__esp_h264/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "BSD-2-Clause",
+    "evidence": "Espressif esp_h264 1.5.1 bundles Cisco OpenH264 v2.2.0. Preserve vendor license and upstream attribution. The P4 camera uses the Apache-2.0 hardware encoder and the linker selects no objects from this software archive."
   }
 ]

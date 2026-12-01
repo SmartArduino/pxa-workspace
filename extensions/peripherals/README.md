@@ -1,4 +1,4 @@
-# PXA peripherals extension 0.8
+# PXA peripherals extension 0.9
 
 `org.doit.peripherals` provides logical GPIO, I²C, UART and module-slot discovery.
 It is optional and separate from standard Sensor, Audio, Storage and Haptics.
@@ -8,7 +8,7 @@ including `sdk/Peripherals.cmake`. Host builds use `pxa_peripherals`.
 Service/resource ID 33026 is allocated in this workspace's extension registry;
 identity is UUID `26531fa8-55a1-446a-b917-316c58b06582`. Always start with
 `co_await pxa::ext::peripherals::open(ctx)`: HELLO verifies this identity and
-negotiates 0.1–0.8. RGB ports require 0.2 and vision streams require 0.3. The Host still accepts 0.1 clients,
+negotiates 0.1–0.9. RGB ports require 0.2 and vision streams require 0.3. The Host still accepts 0.1 clients,
 hiding RGB ports from LIST and rejecting their OPEN attempts, while GPIO/I²C/
 UART/slot behavior stays compatible. Clients limited to 0.2 cannot list or open
 vision ports. Version ranges compare (major, minor) lexicographically;
@@ -113,8 +113,8 @@ Every frame is a 24-byte header and exactly one payload. Header offsets:
 |---|---|
 | 0 | ASCII `PXVF` (4 bytes) |
 | 4 | Header version u16 = 1 |
-| 6 | Format u16: JPEG=1, JSON=2 |
-| 8 | Payload bytes u32, nonzero; JPEG ≤262144 (0.1–0.7), ≤1048576 (0.8); JSON ≤8192 |
+| 6 | Format u16: JPEG=1, JSON=2, H.264 Annex B=3 (0.9) |
+| 8 | Payload bytes u32, nonzero; JPEG ≤262144 (0.1–0.7), ≤1048576 (0.8+); JSON ≤8192; H.264 ≤524288 |
 | 12 | Sequence u32 (wraps modulo 2³²) |
 | 16 | Capture-completion monotonic microseconds u64, not UTC |
 
@@ -140,8 +140,8 @@ their own buffers and ports when backgrounded.
 `Client::camera_profiles(port, output)` queries cached Host capabilities without
 starting the sensor. A profile record is exactly 24 little-endian bytes, ordered
 as ID u32, encoding/width/height/quality u16 each, max-frame-bytes/period-us/flags
-u32 each. At most 16 unique nonzero IDs are returned, with exactly one default.
-Encoding is currently JPEG=1. Quality zero means native or unspecified. Period
+u32 each. At most 18 unique nonzero IDs are returned in 0.9, with exactly one
+JPEG default. Older versions receive at most 16 JPEG profiles. Quality zero means native or unspecified. Period
 zero means unspecified, otherwise it is a suggested sampling interval in
 microseconds, without a guaranteed frame rate. Flags are default=1 and
 native-size=2. Native-size profiles may report width=height=0, meaning that the
@@ -150,7 +150,13 @@ sensor coprocessor chooses its current dimensions. Read the actual JPEG size.
 Version 0.8 permits JPEG profiles up to 1 MiB. Older sessions only receive
 profiles within their 256 KiB limit; if the board default is filtered, a retained
 native-size profile (or the first profile) becomes the advertised default.
-FrameStream reads are bounded to 16 KiB in 0.8 and 4 KiB in older sessions.
+FrameStream reads are bounded to 16 KiB in 0.8+ and 4 KiB in older sessions.
+
+Version 0.9 permits H.264 profiles with the high bit of the profile ID set.
+They use the same scope and session as JPEG and require explicitly selecting an
+advertised profile. Each payload is one Annex B access unit. H.264 sessions
+can use a native preview when the board provides it. Read the encoded frame
+into the recorder or Video decoder. JPEG file slices remain JPEG-only.
 
 Pass the selected ID as OPEN's parameter. Zero keeps the existing default
 behavior. Nonzero camera parameters require negotiation of 0.5. Unknown IDs
@@ -160,7 +166,7 @@ its buffers. Resource exhaustion is reported by OPEN, never silently replaced
 with a lower resolution. No sensor registers or board GPIO appear in the App.
 
 Profiles describe the format delivered to applications. A sensor's RGB565 or YUV input
-can be encoded by its Host to JPEG. The API reports that delivered JPEG format.
+can be encoded by its Host. The API reports the delivered bitstream format.
 PAI Touch currently offers three JPEG dimensions/quality combinations. Watcher
 exposes its native Himax JPEG configuration without claiming arbitrary sensor
 reconfiguration. Other encodings need an explicitly negotiated extension version
@@ -168,7 +174,7 @@ and an implementation on the selected board.
 
 ## JPEG frame resources (0.4)
 
-`Client::frame(port)` borrows one complete JPEG from an open `camera.jpeg`
+`Client::frame(port)` borrows one encoded frame from an open `camera.jpeg`
 port. The returned move-only `FrameStream` is a standard readable Core STREAM
 resource. Pass it to `ctx.assets().decode_image(std::move(frame), options)` to
 keep encoded data and decoded pixels on the Host. Its READ strips the PXVF

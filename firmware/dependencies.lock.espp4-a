@@ -71,6 +71,20 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.5.11
+  espressif/esp_h264:
+    component_hash: 6cbda8cbf318aa041c5fc0f5b01f690857f7fdfd9796fa35f51826190ab6d993
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    version: 1.5.1
   espressif/esp_lcd_touch:
     component_hash: 3f85a7d95af876f1a6ecca8eb90a81614890d0f03a038390804e5a77e2caf862
     dependencies:
@@ -297,6 +311,7 @@ direct_dependencies:
 - espressif/esp_audio_codec
 - espressif/esp_cam_sensor
 - espressif/esp_codec_dev
+- espressif/esp_h264
 - espressif/esp_lcd_touch_st7123
 - espressif/esp_lv_decoder
 - espressif/esp_lvgl_port
@@ -307,6 +322,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: c59b5163613aa9ae3992cce55012d4bf7a0159fb7d349a218ce3c1b04af173ab
+manifest_hash: 7e23e45b93bcda097855e9f895988a423bafe7a487f46e15aecf9732ea28954d
 target: esp32p4
 version: 3.0.0

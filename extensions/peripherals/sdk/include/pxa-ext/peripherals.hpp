@@ -38,7 +38,7 @@ struct Received {
     std::span<const std::byte> data() const noexcept { return {bytes.data(), size}; }
 };
 struct FrameStreamTag {};
-// One finite JPEG payload. It can be consumed by the Host image decoder or
+// One finite encoded camera frame. It can be consumed by the Host image decoder or
 // read into app memory when a photograph is saved. Closing an incomplete
 // frame closes its camera port, so later reads cannot start mid-frame.
 class FrameStream {
@@ -134,7 +134,10 @@ public:
             const auto* p = body->data() + 2 + i * 24;
             CameraProfile value{wire::get32(p), wire::get16(p+4), wire::get16(p+6),
                 wire::get16(p+8), wire::get16(p+10), wire::get32(p+12), wire::get32(p+16), wire::get32(p+20)};
-            if (!value.id || value.encoding != PXA_VISION_JPEG || value.quality > 100 ||
+            const bool h264 = value.encoding == PXA_VISION_H264 && self.minor_ >= 9;
+            if (!value.id || (!h264 && value.encoding != PXA_VISION_JPEG) ||
+                h264 != bool(value.id & PXA_CAMERA_H264_PROFILE_ID) || value.quality > 100 ||
+                (h264 && (!value.width || value.max_frame_bytes > PXA_VISION_MAX_H264 || value.is_default())) ||
                 (!value.width != !value.height) || (!value.width && !value.native_size()) ||
                 !value.max_frame_bytes || value.max_frame_bytes > PXA_VISION_JPEG_LIMIT(self.minor_) || (value.flags & ~3u))
                 co_return std::unexpected(Error::protocol_error);

@@ -19,7 +19,8 @@ static inline uint64_t pxa_vision_get_le(const uint8_t *p, unsigned n) {
 }
 static inline int pxa_vision_valid_size(uint16_t format, uint32_t size) {
     return size && ((format == PXA_VISION_JPEG && size <= PXA_VISION_MAX_JPEG_HD) ||
-        (format == PXA_VISION_JSON && size <= PXA_VISION_MAX_JSON));
+        (format == PXA_VISION_JSON && size <= PXA_VISION_MAX_JSON) ||
+        (format == PXA_VISION_H264 && size <= PXA_VISION_MAX_H264));
 }
 static inline int pxa_vision_encode(uint8_t header[PXA_VISION_HEADER_BYTES],
     const pxa_vision_frame_info_t *info) {
