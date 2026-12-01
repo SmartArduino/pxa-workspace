@@ -72,12 +72,11 @@ static void close_companion(void *context) {
 
 static pxa_status_t decode_block(companion_reader_t *reader, uint8_t *output,
                                  uint16_t expanded, uint16_t stored) {
-    uint8_t *input = stored == expanded ? output : reader->input;
-    pxa_status_t status = read_exact(&reader->source, reader->stored_offset, input, stored);
+    pxa_status_t status = read_exact(&reader->source, reader->stored_offset, reader->input, stored);
     if (status != PXA_STATUS_OK) return status;
     reader->stored_offset += stored;
-    if (input != output && LZ4_decompress_safe((const char *)input, (char *)output,
-                                                stored, expanded) != expanded)
+    if (LZ4_decompress_safe((const char *)reader->input, (char *)output,
+                            stored, expanded) != expanded)
         return PXA_STATUS_IO_ERROR;
     return PXA_STATUS_OK;
 }
@@ -90,34 +89,34 @@ static pxa_status_t read_companion(void *context, uint64_t offset, uint8_t *outp
         return PXA_STATUS_IO_ERROR;
     if (!capacity) return PXA_STATUS_OK;
 
-    size_t written = 0;
-    while (written < capacity) {
-        const uint8_t *item = reader->table + reader->block_index * BLOCK_DESCRIPTOR_BYTES;
-        const uint16_t expanded = u16(item);
-        const uint16_t stored = u16(item + 2);
-        size_t remaining = capacity - written;
-        if (!reader->block_offset && remaining >= expanded) {
-            pxa_status_t status = decode_block(reader, output + written, expanded, stored);
+    const uint8_t *item = reader->table + reader->block_index * BLOCK_DESCRIPTOR_BYTES;
+    const uint16_t expanded = u16(item);
+    const uint16_t stored = u16(item + 2);
+    const size_t available = expanded - reader->block_offset;
+    /* Stop at the block boundary. The next read can decode a full block
+     * into its destination even if the AOT section began partway in a block. */
+    const size_t written = capacity < available ? capacity : available;
+    if (stored == expanded) {
+        pxa_status_t status = read_exact(&reader->source, reader->stored_offset, output, written);
+        if (status != PXA_STATUS_OK) return status;
+        reader->stored_offset += written;
+    } else if (written == expanded) {
+        pxa_status_t status = decode_block(reader, output, expanded, stored);
+        if (status != PXA_STATUS_OK) return status;
+    } else {
+        if (!reader->block_offset) {
+            if (!reader->staging) reader->staging = scratch_allocate(BLOCK_BYTES);
+            if (!reader->staging) return PXA_STATUS_RESOURCE_LIMIT;
+            pxa_status_t status = decode_block(reader, reader->staging, expanded, stored);
             if (status != PXA_STATUS_OK) return status;
-            written += expanded;
-            ++reader->block_index;
-        } else {
-            if (!reader->block_offset) {
-                if (!reader->staging) reader->staging = scratch_allocate(BLOCK_BYTES);
-                if (!reader->staging) return PXA_STATUS_RESOURCE_LIMIT;
-                pxa_status_t status = decode_block(reader, reader->staging, expanded, stored);
-                if (status != PXA_STATUS_OK) return status;
-            }
-            const size_t pending = expanded - reader->block_offset;
-            const size_t count = remaining < pending ? remaining : pending;
-            memcpy(output + written, reader->staging + reader->block_offset, count);
-            written += count;
-            reader->block_offset += (uint16_t)count;
-            if (reader->block_offset == expanded) {
-                reader->block_offset = 0;
-                ++reader->block_index;
-            }
         }
+        memcpy(output, reader->staging + reader->block_offset, written);
+    }
+    if (written == available) {
+        reader->block_offset = 0;
+        ++reader->block_index;
+    } else {
+        reader->block_offset += (uint16_t)written;
     }
     if (mbedtls_md_update(&reader->sha256, output, written) != 0)
         return PXA_STATUS_INTERNAL;
