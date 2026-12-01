@@ -1,4 +1,4 @@
-# PXA peripherals extension 0.10
+# PXA peripherals extension 0.11
 
 `org.doit.peripherals` provides logical GPIO, I²C, UART and module-slot discovery.
 It is optional and separate from standard Sensor, Audio, Storage and Haptics.
@@ -8,7 +8,7 @@ including `sdk/Peripherals.cmake`. Host builds use `pxa_peripherals`.
 Service/resource ID 33026 is allocated in this workspace's extension registry;
 identity is UUID `26531fa8-55a1-446a-b917-316c58b06582`. Always start with
 `co_await pxa::ext::peripherals::open(ctx)`: HELLO verifies this identity and
-negotiates 0.1–0.10. RGB ports require 0.2 and vision streams require 0.3. The Host still accepts 0.1 clients,
+negotiates 0.1–0.11. RGB ports require 0.2 and vision streams require 0.3. The Host still accepts 0.1 clients,
 hiding RGB ports from LIST and rejecting their OPEN attempts, while GPIO/I²C/
 UART/slot behavior stays compatible. Clients limited to 0.2 cannot list or open
 vision ports. Version ranges compare (major, minor) lexicographically;
@@ -143,14 +143,19 @@ as ID u32, encoding/width/height/quality u16 each, max-frame-bytes/period-us/fla
 u32 each. At most 18 unique nonzero IDs are returned in 0.9, with exactly one
 JPEG default. Older versions receive at most 16 JPEG profiles. Quality zero means native or unspecified. Period
 zero means unspecified, otherwise it is a suggested sampling interval in
-microseconds, without a guaranteed frame rate. Flags are default=1 and
-native-size=2. Native-size profiles may report width=height=0, meaning that the
+microseconds, without a guaranteed frame rate. Flags are default=1,
+native-size=2 and live-photo=4 (JPEG, 0.11+). The live-photo flag allows
+the app to keep requesting native preview images while it saves a completed
+JPEG. Older clients receive only the first two flags.
+Native-size profiles may report width=height=0, meaning that the
 sensor coprocessor chooses its current dimensions. Read the actual JPEG size.
 
 Version 0.8 permits JPEG profiles up to 1 MiB. Older sessions only receive
 profiles within their 256 KiB limit; if the board default is filtered, a retained
 native-size profile (or the first profile) becomes the advertised default.
 FrameStream reads are bounded to 16 KiB in 0.8+ and 4 KiB in older sessions.
+Native providers can set `camera_read_bytes` to fill a validated payload in
+larger reads. The default native transfer size and raw port limit are 256 bytes.
 
 Version 0.9 permits H.264 profiles with the high bit of the profile ID set.
 They use the same scope and session as JPEG and require explicitly selecting an

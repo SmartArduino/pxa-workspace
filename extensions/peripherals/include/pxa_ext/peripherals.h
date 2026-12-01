@@ -4,6 +4,7 @@
 #include <pxa/permission.h>
 #include <pxa/assets.h>
 #include <stddef.h>
+#include <string.h>
 #include "peripherals_protocol.h"
 #ifdef __cplusplus
 extern "C" {
@@ -55,10 +56,29 @@ typedef struct {
     /* Nonblocking, optional. Transfers one immutable, budgeted IMAGE reference
      * on OK. WOULD_BLOCK queues native work. close cancels any queued result. */
     pxa_status_t (*camera_preview)(void *, void *device, pxa_raster_asset_t **);
+    /* Optional maximum native io(READ) span for a validated frame payload.
+     * Zero keeps the 256-byte backend contract. Raw port I/O always keeps it. */
+    uint32_t camera_read_bytes;
 } pxa_peripherals_backend_t;
 #define PXA_PERIPHERALS_BACKEND_BASE_SIZE offsetof(pxa_peripherals_backend_t, ready)
 #define PXA_PERIPHERALS_BACKEND_READY_SIZE offsetof(pxa_peripherals_backend_t, camera_profiles)
 #define PXA_PERIPHERALS_BACKEND_PROFILES_SIZE offsetof(pxa_peripherals_backend_t, camera_preview)
+#define PXA_PERIPHERALS_BACKEND_PREVIEW_SIZE offsetof(pxa_peripherals_backend_t, camera_read_bytes)
+#define PXA_CAMERA_READ_WINDOW (64u * PXA_PERIPHERALS_MAX_TRANSFER)
+/* Call after validating BASE_SIZE. Older registrations may end at any
+ * optional member boundary. Copy only complete function pointers. */
+static inline void pxa_peripherals_copy_backend(pxa_peripherals_backend_t *out,
+                                                const pxa_peripherals_backend_t *source) {
+    const size_t size = source->struct_size;
+    const size_t bytes = size >= sizeof(*out) ? sizeof(*out) :
+        size >= PXA_PERIPHERALS_BACKEND_PREVIEW_SIZE ? PXA_PERIPHERALS_BACKEND_PREVIEW_SIZE :
+        size >= PXA_PERIPHERALS_BACKEND_PROFILES_SIZE ? PXA_PERIPHERALS_BACKEND_PROFILES_SIZE :
+        size >= PXA_PERIPHERALS_BACKEND_READY_SIZE ? PXA_PERIPHERALS_BACKEND_READY_SIZE :
+        PXA_PERIPHERALS_BACKEND_BASE_SIZE;
+    memset(out, 0, sizeof(*out));
+    memcpy(out, source, bytes);
+    out->struct_size = (uint32_t)bytes;
+}
 typedef struct pxa_peripherals_service pxa_peripherals_service_t;
 size_t pxa_peripherals_service_workspace_size(void);
 pxa_status_t pxa_peripherals_service_init(void *, size_t, pxa_runtime_t *,

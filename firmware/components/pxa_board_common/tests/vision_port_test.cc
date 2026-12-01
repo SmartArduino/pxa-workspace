@@ -149,9 +149,11 @@ int main() {
     pxa_raster_asset_release(image); assert(!preview_images);
     assert(backend.io(nullptr,next,PXA_IO_READ,bytes,sizeof(bytes))==PXA_STATUS_WOULD_BLOCK);
     assert(!Pump() && captures==previous+1);
-    for (size_t offset=0;offset<624;) {
-        const auto n=backend.io(nullptr,next,PXA_IO_READ,bytes,sizeof(bytes)); assert(n>0); offset+=size_t(n);
-    }
+    assert(backend.camera_read_bytes == PXA_CAMERA_READ_WINDOW);
+    assert(backend.io(nullptr, next, PXA_IO_READ, bytes, PXA_VISION_HEADER_BYTES) == PXA_VISION_HEADER_BYTES);
+    uint8_t jpeg[600];
+    assert(backend.io(nullptr, next, PXA_IO_READ, jpeg, sizeof(jpeg)) == sizeof(jpeg));
+    for (size_t i = 0; i < sizeof(jpeg); ++i) assert(jpeg[i] == uint8_t(i));
     assert(!Pump() && captures==previous+1); // Draining JPEG never overlaps the following storage write.
     assert(!vision.requested);
     assert(backend.camera_preview(nullptr,next,&image)==PXA_STATUS_OK && preview_images==1);

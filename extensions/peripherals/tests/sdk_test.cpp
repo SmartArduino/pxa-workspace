@@ -44,6 +44,7 @@ static pxa::Task<void> check_profiles(ports::Client client) {
         std::strcpy(camera_info.name.data(), "camera.jpeg");
         auto n = co_await client.camera_profiles(camera_info, camera_profiles);
         assert(n && *n == 1 && camera_profiles[0].id == 2 && camera_profiles[0].width == 320 && camera_profiles[0].height == 240 && camera_profiles[0].is_default());
+        assert(camera_profiles[0].live_photo() == (selected_minor >= 11));
     }
     co_return pxa::Result<void>{};
 }
@@ -125,7 +126,7 @@ int main(int argc, char**) {
         pxa::wire::put16(profiles.data()+6, PXA_VISION_JPEG);
         pxa::wire::put16(profiles.data()+8, 320); pxa::wire::put16(profiles.data()+10, 240);
         pxa::wire::put16(profiles.data()+12, 75); pxa::wire::put32(profiles.data()+14, PXA_VISION_MAX_JPEG);
-        pxa::wire::put32(profiles.data()+22, PXA_CAMERA_PROFILE_DEFAULT);
+        pxa::wire::put32(profiles.data()+22, PXA_CAMERA_PROFILE_DEFAULT | (selected_minor >= 11 ? PXA_CAMERA_PROFILE_LIVE_PHOTO : 0));
         assert(opcode == 7); answer(profiles);
     }
     std::array<std::byte, 8> handle{}; pxa::wire::put64(handle.data(), UINT64_C(0x100000006));

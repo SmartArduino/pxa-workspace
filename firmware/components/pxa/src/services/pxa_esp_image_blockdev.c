@@ -21,6 +21,16 @@
 
 #define IMAGE_BLOCK_BYTES 4096u
 #define IMAGE_TRANSFER_BYTES 256u
+#define IMAGE_SECTOR_BYTES 512u
+#define INDEX_SECTORS 8u
+#if PXA_ESP_IMAGE_EXTENT_BYTES != 16 * IMAGE_BLOCK_BYTES
+#error "Sparse extent blank mask must match its block count"
+#endif
+typedef struct {
+    uint32_t block[INDEX_SECTORS]; /* Logical block + 1, zero is unused. */
+    uint8_t data[INDEX_SECTORS][IMAGE_SECTOR_BYTES];
+    unsigned next;
+} index_cache_t;
 typedef struct {
     esp_blockdev_t device;
     uint64_t epoch;
@@ -31,6 +41,8 @@ typedef struct {
     uint32_t extent,spare_extent;
     uint8_t sparse,cached,dirty,failed;
     uint8_t spare_cached,spare_dirty;
+    uint16_t blank_blocks,spare_blank_blocks;
+    index_cache_t *index_cache;
     pxa_esp_image_allocation_t allocation;
 } image_device_t;
 
@@ -47,6 +59,26 @@ static const uint8_t erased_block[PXA_ESP_IMAGE_EXTENT_BYTES]={
 #undef ERASED_256
 #undef ERASED_16
 
+/* FAT can serve a 512-byte sector when LittleFS follows a four-byte CTZ
+ * skip-list pointer. A 4-KiB minimum read fetches the whole block for it. */
+static image_device_t *allocate_image(void) {
+    /* Cache only CTZ/metadata sectors. Payload reads still go directly into
+     * LittleFS's destination. Under PSRAM pressure keep the uncached path. */
+    image_device_t *image=heap_caps_calloc(1,sizeof(*image)+sizeof(index_cache_t),
+        MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(image)image->index_cache=(index_cache_t *)(image+1);
+    else image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_8BIT);
+    return image;
+}
+static void invalidate_index(image_device_t *image,uint64_t offset,size_t bytes) {
+    index_cache_t *cache=image->index_cache;
+    if(!cache)return;
+    for(unsigned i=0;i<INDEX_SECTORS;++i) {
+        if(!cache->block[i])continue;
+        uint64_t start=(uint64_t)(cache->block[i]-1)*IMAGE_BLOCK_BYTES;
+        if(offset<start+IMAGE_SECTOR_BYTES && start<offset+bytes)cache->block[i]=0;
+    }
+}
 static int available(image_device_t *image) {
     pxa_volume_info_t info;
     return pxa_esp_storage_volume(image->epoch,&info)==PXA_STATUS_OK &&
@@ -92,7 +124,7 @@ static esp_err_t close_extent(image_device_t *image) {
         if(image->dirty && fsync(image->file))failed=1;
         if(pxa_esp_close(image->file))failed=1;
     }
-    image->file=-1;image->cached=image->dirty=0;
+    image->file=-1;image->cached=image->dirty=0;image->blank_blocks=0;
     image->position=-1;
     if(failed)image->failed=1;
     return failed?ESP_FAIL:ESP_OK;
@@ -135,12 +167,14 @@ static void swap_extents(image_device_t *image) {
     int file=image->file;uint32_t extent=image->extent;
     off_t position=image->position;
     uint8_t cached=image->cached,dirty=image->dirty;
+    uint16_t blank=image->blank_blocks;
     image->file=image->spare_file;image->extent=image->spare_extent;
     image->position=image->spare_position;
     image->cached=image->spare_cached;image->dirty=image->spare_dirty;
     image->spare_file=file;image->spare_extent=extent;
     image->spare_position=position;
     image->spare_cached=cached;image->spare_dirty=dirty;
+    image->blank_blocks=image->spare_blank_blocks;image->spare_blank_blocks=blank;
 }
 static esp_err_t select_extent(image_device_t *image,uint32_t index,int writing) {
     char name[16],pending[20];size_t bytes=extent_bytes(image,index);
@@ -148,7 +182,7 @@ static esp_err_t select_extent(image_device_t *image,uint32_t index,int writing)
     if(image->cached && image->extent==index && (image->file>=0 || !writing))return ESP_OK;
     /* Keep metadata and data extents open together. One slot forces a FAT
      * close/sync on every alternating LFS read, even before its sync barrier.
-     * Two slots add one FD and a few bytes, without caching data in RAM. */
+     * Two slots keep the FAT cursors and dirty state independent. */
     swap_extents(image);
     if(image->cached && image->extent==index && (image->file>=0 || !writing))return ESP_OK;
     if(close_extent(image)!=ESP_OK)return ESP_FAIL;
@@ -178,6 +212,8 @@ static esp_err_t select_extent(image_device_t *image,uint32_t index,int writing)
         if(failed) {image->failed=1;pxa_esp_unlinkat(image->directory,pending,0);return ESP_FAIL;}
         fd=pxa_esp_openat(image->directory,name,O_RDWR|O_CLOEXEC|O_NOFOLLOW,0);
         if(fd<0)return ESP_FAIL;
+        /* The published extent was filled with 0xff and synced above. */
+        image->blank_blocks=UINT16_MAX;
     }
     if(fd>=0 && !valid_extent(fd,bytes)) {pxa_esp_close(fd);return ESP_FAIL;}
     image->file=fd;image->extent=index;image->cached=1;
@@ -193,7 +229,14 @@ static esp_err_t transfer(image_device_t *image,void *data,uint64_t offset,size_
         if(select_extent(image,index,writing)!=ESP_OK)return ESP_FAIL;
         if(image->file<0)memset((uint8_t *)data+at,255,amount);
         else {
-            if(writing)image->dirty=1;
+            if(writing) {
+                image->dirty=1;
+                if(image->blank_blocks) {
+                    unsigned first=(unsigned)(local/IMAGE_BLOCK_BYTES);
+                    unsigned end=(unsigned)((local+amount-1)/IMAGE_BLOCK_BYTES+1);
+                    image->blank_blocks&=(uint16_t)~((1u<<end)-(1u<<first));
+                }
+            }
             if(raw_transfer(image->file,&image->position,(uint8_t *)data+at,local,amount,writing)!=ESP_OK) {
                 image->failed=1;return ESP_FAIL;
             }
@@ -205,21 +248,42 @@ static esp_err_t transfer(image_device_t *image,void *data,uint64_t offset,size_
 static esp_err_t image_read(esp_blockdev_handle_t device,uint8_t *output,size_t capacity,uint64_t offset,size_t bytes) {
     image_device_t *image=device->ctx;
     if(!output || capacity<bytes || !valid_range(image,offset,bytes,IMAGE_TRANSFER_BYTES))return ESP_ERR_INVALID_ARG;
-    return transfer(image,output,offset,bytes,0);
+    index_cache_t *cache=image->index_cache;
+    if(!cache || bytes!=IMAGE_SECTOR_BYTES || offset%IMAGE_BLOCK_BYTES)
+        return transfer(image,output,offset,bytes,0);
+    uint32_t key=(uint32_t)(offset/IMAGE_BLOCK_BYTES)+1;
+    for(unsigned i=0;i<INDEX_SECTORS;++i) {
+        if(cache->block[i]!=key)continue;
+        if(!available(image))return ESP_ERR_INVALID_STATE;
+        if(image->failed)return ESP_FAIL;
+        memcpy(output,cache->data[i],bytes);
+        return ESP_OK;
+    }
+    esp_err_t status=transfer(image,output,offset,bytes,0);
+    if(status==ESP_OK) {
+        unsigned slot=cache->next;
+        cache->block[slot]=key;
+        memcpy(cache->data[slot],output,bytes);
+        cache->next=(slot+1)%INDEX_SECTORS;
+    }
+    return status;
 }
 static esp_err_t image_write(esp_blockdev_handle_t device,const uint8_t *input,uint64_t offset,size_t bytes) {
     image_device_t *image=device->ctx;
     if(!input || !valid_range(image,offset,bytes,IMAGE_TRANSFER_BYTES))return ESP_ERR_INVALID_ARG;
+    invalidate_index(image,offset,bytes);
     return transfer(image,(void *)input,offset,bytes,1);
 }
 static esp_err_t image_erase(esp_blockdev_handle_t device,uint64_t offset,size_t bytes) {
     image_device_t *image=device->ctx;
     if(!valid_range(image,offset,bytes,IMAGE_BLOCK_BYTES))return ESP_ERR_INVALID_ARG;
+    invalidate_index(image,offset,bytes);
     for(size_t done=0;done<bytes;done+=IMAGE_BLOCK_BYTES) {
         if(image->sparse) {
             if(!available(image))return ESP_ERR_INVALID_STATE;
             if(select_extent(image,(uint32_t)((offset+done)/PXA_ESP_IMAGE_EXTENT_BYTES),0)!=ESP_OK)return ESP_FAIL;
-            if(image->file<0)continue; /* Unallocated bytes are already erased. */
+            unsigned block=(unsigned)(((offset+done)%PXA_ESP_IMAGE_EXTENT_BYTES)/IMAGE_BLOCK_BYTES);
+            if(image->file<0 || (image->blank_blocks & (1u<<block)))continue;
         }
         esp_err_t status=transfer(image,(void *)erased_block,offset+done,IMAGE_BLOCK_BYTES,1);
         if(status!=ESP_OK)return status;
@@ -317,8 +381,7 @@ pxa_status_t pxa_esp_image_blockdev_take(int file,uint64_t epoch,esp_blockdev_ha
         metadata.st_size<(off_t)(16*IMAGE_BLOCK_BYTES) ||
         (uint64_t)metadata.st_size>INT32_MAX || metadata.st_size%IMAGE_BLOCK_BYTES)
         return PXA_STATUS_DENIED;
-    image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!image)image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_8BIT);
+    image=allocate_image();
     if(!image)return PXA_STATUS_RESOURCE_LIMIT;
     image->file=file;image->position=-1;image->epoch=epoch;
     if(!available(image)) {heap_caps_free(image);return PXA_STATUS_UNAVAILABLE;}
@@ -328,7 +391,7 @@ pxa_status_t pxa_esp_image_blockdev_take(int file,uint64_t epoch,esp_blockdev_ha
     image->device.geometry=(esp_blockdev_geometry_t){
         .disk_size=(uint64_t)metadata.st_size,.read_size=IMAGE_TRANSFER_BYTES,
         .write_size=IMAGE_TRANSFER_BYTES,.erase_size=IMAGE_BLOCK_BYTES,
-        .recommended_read_size=IMAGE_BLOCK_BYTES,.recommended_write_size=IMAGE_BLOCK_BYTES,
+        .recommended_read_size=IMAGE_SECTOR_BYTES,.recommended_write_size=IMAGE_SECTOR_BYTES,
         .recommended_erase_size=IMAGE_BLOCK_BYTES};
     *output=&image->device;return PXA_STATUS_OK;
 }
@@ -371,8 +434,7 @@ pxa_status_t pxa_esp_image_blockdev_take_sparse(int directory,uint64_t epoch,
     for(unsigned i=20;i<60;++i)if(header[i])return PXA_STATUS_DENIED;
     uint64_t capacity=pxa_read_u64(header+8);
     if(capacity<65536 || capacity>INT32_MAX || capacity%4096)return PXA_STATUS_DENIED;
-    image_device_t *image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!image)image=heap_caps_calloc(1,sizeof(*image),MALLOC_CAP_8BIT);
+    image_device_t *image=allocate_image();
     if(!image)return PXA_STATUS_RESOURCE_LIMIT;
     image->file=image->spare_file=-1;image->directory=directory;image->epoch=epoch;image->sparse=1;image->allocation=*allocation;
     image->position=image->spare_position=-1;
@@ -386,6 +448,6 @@ pxa_status_t pxa_esp_image_blockdev_take_sparse(int directory,uint64_t epoch,
     image->device.device_flags.erase_before_write=1;image->device.device_flags.default_val_after_erase=1;
     image->device.geometry=(esp_blockdev_geometry_t){
         .disk_size=capacity,.read_size=IMAGE_TRANSFER_BYTES,.write_size=IMAGE_TRANSFER_BYTES,.erase_size=IMAGE_BLOCK_BYTES,
-        .recommended_read_size=IMAGE_BLOCK_BYTES,.recommended_write_size=IMAGE_BLOCK_BYTES,.recommended_erase_size=IMAGE_BLOCK_BYTES};
+        .recommended_read_size=IMAGE_SECTOR_BYTES,.recommended_write_size=IMAGE_SECTOR_BYTES,.recommended_erase_size=IMAGE_BLOCK_BYTES};
     *output=&image->device;return PXA_STATUS_OK;
 }

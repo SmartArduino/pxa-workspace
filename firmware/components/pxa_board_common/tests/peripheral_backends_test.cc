@@ -22,8 +22,8 @@ static pxa_status_t FakePoll(void* c, void* d, uint64_t cookie, uint8_t*, size_t
 static void FakeCancel(void* c, void* d, uint64_t cookie) { assert(c == d && cookie == 42); ++static_cast<Fake*>(c)->cancels; }
 static void FakeClose(void* c, void* d) { assert(c == d); ++static_cast<Fake*>(c)->closes; }
 int main() {
-    pxa_peripherals_backend_t a{sizeof(a), &first, FakeList, FakeModule, FakeOpen, FakeIo, FakeStart, FakePoll, FakeCancel, FakeClose, nullptr, nullptr, nullptr};
-    auto b = a; b.context = &second; b.ready = FakeReady;
+    pxa_peripherals_backend_t a{PXA_PERIPHERALS_BACKEND_PREVIEW_SIZE, &first, FakeList, FakeModule, FakeOpen, FakeIo, FakeStart, FakePoll, FakeCancel, FakeClose, nullptr, nullptr, nullptr, PXA_CAMERA_READ_WINDOW};
+    auto b = a; b.struct_size = sizeof(b); b.context = &second; b.ready = FakeReady;
     assert(pxa_board_add_peripheral_backend(&a));
     assert(!pxa_board_add_peripheral_backend(&a)); // Duplicate IDs/scopes rejected before publication.
     assert(pxa_board_add_peripheral_backend(&b));
@@ -34,6 +34,10 @@ int main() {
     assert(mux.open(nullptr, 1, 2, 3, 100000, 0x38, &two) == PXA_STATUS_OK);
     assert(one != &first && two != &second && one != two);
     assert(mux.ready(nullptr, one) == PXA_STATUS_OK && mux.ready(nullptr, two) == PXA_STATUS_WOULD_BLOCK);
+    uint8_t payload[2048]{};
+    assert(mux.io(nullptr, one, PXA_IO_READ, payload, sizeof(payload)) == PXA_PERIPHERALS_MAX_TRANSFER);
+    assert(mux.io(nullptr, two, PXA_IO_READ, payload, sizeof(payload)) == sizeof(payload));
+    assert(mux.io(nullptr, two, PXA_IO_WRITE, payload, sizeof(payload)) == PXA_STATUS_INVALID_ARGUMENT);
     uint8_t byte = 0; assert(mux.io(nullptr, one, 2, &byte, 1) == 1);
     assert(mux.start(nullptr, two, 42, &byte, 1, 1) == PXA_STATUS_OK);
     assert(mux.poll(nullptr, two, 42, &byte, &n) == PXA_STATUS_WOULD_BLOCK);

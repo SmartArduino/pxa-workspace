@@ -81,10 +81,7 @@ pxa_status_t pxa_peripherals_service_init(void *workspace, size_t bytes, pxa_run
         __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     memset(s, 0, sizeof(*s)); s->magic = MAGIC; s->epoch = epoch + 1;
     s->runtime = runtime; s->permissions = permissions;
-    memcpy(&s->backend, backend, PXA_PERIPHERALS_BACKEND_BASE_SIZE);
-    if (backend->struct_size >= PXA_PERIPHERALS_BACKEND_READY_SIZE) s->backend.ready = backend->ready;
-    if (backend->struct_size >= PXA_PERIPHERALS_BACKEND_PROFILES_SIZE) s->backend.camera_profiles = backend->camera_profiles;
-    if (backend->struct_size >= sizeof(*backend)) s->backend.camera_preview = backend->camera_preview;
+    pxa_peripherals_copy_backend(&s->backend, backend);
     *output = s; return PXA_STATUS_OK;
 }
 static pxa_status_t list(pxa_peripherals_service_t *s) {
@@ -235,15 +232,16 @@ static int32_t read_frame(void *context, uint32_t operation, uint8_t *output, si
         frame->header_sent += (uint8_t)count;
         return (int32_t)count;
     }
-    // Coalesce native 256-byte transfers into one bounded Core STREAM read.
-    // The call budget also bounds backends that return very short fragments.
+    // Preserve the negotiated stream window and bound short-reading backends.
     const unsigned calls = minor_for(s, frame->component) >= 8 ? 64 : 16;
     const size_t window = calls * PXA_PERIPHERALS_MAX_TRANSFER;
     const size_t limit = capacity < window ? capacity : window;
+    const size_t native_limit = s->backend.camera_read_bytes ?
+        s->backend.camera_read_bytes : PXA_PERIPHERALS_MAX_TRANSFER;
     size_t copied = 0;
     for (unsigned call = 0; call < calls && copied < limit && frame->remaining; ++call) {
         size_t size = limit - copied;
-        if (size > PXA_PERIPHERALS_MAX_TRANSFER) size = PXA_PERIPHERALS_MAX_TRANSFER;
+        if (size > native_limit) size = native_limit;
         if (size > frame->remaining) size = frame->remaining;
         int32_t count = s->backend.io(s->backend.context, parent->device, PXA_IO_READ, output + copied, size);
         if (count == PXA_STATUS_WOULD_BLOCK) return copied ? (int32_t)copied : count;
@@ -467,9 +465,9 @@ static pxa_status_t camera_profiles(pxa_peripherals_service_t *s, pxa_component_
         if (!p->id || (!h264 && p->encoding != PXA_VISION_JPEG) ||
             h264 != !!(p->id & PXA_CAMERA_H264_PROFILE_ID) || p->quality > 100 ||
             (h264 && (!p->width || p->max_frame_bytes > PXA_VISION_MAX_H264 ||
-                      (p->flags & PXA_CAMERA_PROFILE_DEFAULT))) ||
+                      (p->flags & (PXA_CAMERA_PROFILE_DEFAULT | PXA_CAMERA_PROFILE_LIVE_PHOTO)))) ||
             (!p->width != !p->height) || (!p->width && !(p->flags & PXA_CAMERA_PROFILE_NATIVE_SIZE)) ||
-            !p->max_frame_bytes || p->max_frame_bytes > PXA_VISION_MAX_JPEG_HD || (p->flags & ~3u))
+            !p->max_frame_bytes || p->max_frame_bytes > PXA_VISION_MAX_JPEG_HD || (p->flags & ~PXA_CAMERA_PROFILE_FLAGS(PXA_PERIPHERALS_MINOR)))
             return PXA_STATUS_PROTOCOL_ERROR;
         for (size_t j = 0; j < i; ++j) if (profiles[j].id == p->id) return PXA_STATUS_PROTOCOL_ERROR;
         defaults += !!(p->flags & PXA_CAMERA_PROFILE_DEFAULT);
@@ -479,7 +477,8 @@ static pxa_status_t camera_profiles(pxa_peripherals_service_t *s, pxa_component_
         uint8_t *out = s->scratch + 2 + visible++ * 24;
         pxa_write_u32(out, p->id); pxa_write_u16(out+4, p->encoding);
         pxa_write_u16(out+6, p->width); pxa_write_u16(out+8, p->height); pxa_write_u16(out+10, p->quality);
-        pxa_write_u32(out+12, p->max_frame_bytes); pxa_write_u32(out+16, p->period_us); pxa_write_u32(out+20, p->flags);
+        pxa_write_u32(out+12, p->max_frame_bytes); pxa_write_u32(out+16, p->period_us);
+        pxa_write_u32(out+20, p->flags & PXA_CAMERA_PROFILE_FLAGS(minor));
     }
     if (defaults != 1) return PXA_STATUS_PROTOCOL_ERROR;
     if (!visible) return PXA_STATUS_UNSUPPORTED;

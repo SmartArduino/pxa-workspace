@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "pxa_esp_image_blockdev.h"
+#include "esp_heap_caps.h"
 #include "pxa/pxa_esp_storage.h"
 #include "lfs.h"
 #include <assert.h>
@@ -16,21 +17,26 @@
 static uint64_t epoch=10;
 static uint8_t state=PXA_VOLUME_READY;
 static unsigned live_allocations;
-static int fail_batch;
+static int fail_batch,fail_psram;
 static int writes_before_cut=-1;
 static int io_cut=-1,fail_directory_sync;
 static unsigned sync_calls;
-static unsigned erased_extent_writes;
+static unsigned erased_extent_writes,read_calls,write_calls;
+static size_t bytes_read;
+ssize_t __real_read(int fd,void *data,size_t size);
+ssize_t __wrap_read(int fd,void *data,size_t size) {
+    ++read_calls;bytes_read+=size;return __real_read(fd,data,size);
+}
 static void mutation(void) {if(io_cut==0)_Exit(0);if(io_cut>0)--io_cut;}
 ssize_t __real_write(int fd,const void *data,size_t size);
 int __real_fsync(int fd);
 ssize_t __wrap_write(int fd,const void *data,size_t size) {
     if(size==65536 && ((const uint8_t *)data)[0]==255 && ((const uint8_t *)data)[size-1]==255)++erased_extent_writes;
-    mutation();return __real_write(fd,data,size);
+    ++write_calls;mutation();return __real_write(fd,data,size);
 }
 int __wrap_fsync(int fd) {++sync_calls;mutation();return __real_fsync(fd);}
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {
-    (void)caps;if(fail_batch && n*bytes==65536)return NULL;
+    if((fail_batch && n*bytes==65536) || (fail_psram && (caps&MALLOC_CAP_SPIRAM)))return NULL;
     void *p=calloc(n,bytes);if(p)++live_allocations;return p;
 }
 void heap_caps_free(void *memory) {if(memory) {assert(live_allocations);--live_allocations;}free(memory);}
@@ -162,9 +168,44 @@ static esp_blockdev_handle_t sparse_open(int dir) {
 static struct lfs_config sparse_config(esp_blockdev_handle_t device) {
     struct lfs_config config={0};config.context=device;
     config.read=fs_read;config.prog=fs_write;config.erase=fs_erase;config.sync=fs_sync;
-    config.read_size=256;config.prog_size=256;config.block_size=4096;
+    config.read_size=device->geometry.recommended_read_size;
+    config.prog_size=device->geometry.recommended_write_size;config.block_size=4096;
     config.block_count=(lfs_size_t)(device->geometry.disk_size/4096);
-    config.cache_size=512;config.lookahead_size=16;config.block_cycles=-1;return config;
+    config.cache_size=4096;config.lookahead_size=128;config.block_cycles=-1;return config;
+}
+static void test_sparse_stream_geometry(void) {
+    enum { chunk=32768, chunks=8 };
+    static uint8_t buffer[chunk];
+    char path[512];
+    snprintf(path,sizeof(path),"%s/image-stream-XXXXXX",getenv("TMPDIR")?getenv("TMPDIR"):"/tmp");
+    assert(mkdtemp(path));
+    int dir=open(path,O_RDONLY|O_DIRECTORY);assert(dir>=0);
+    assert(!pxa_esp_image_blockdev_prepare_sparse(dir,epoch,16*1024*1024));
+    for(unsigned pass=0;pass<3;++pass) {
+        /* Write with the original geometry, read and append with the current
+         * firmware, then verify the entire file after a firmware rollback. */
+        fail_psram=pass==2;
+        esp_blockdev_handle_t device=sparse_open(dir);
+        struct lfs_config cfg=sparse_config(device);
+        if(pass!=1)cfg.read_size=cfg.prog_size=4096;
+        lfs_t fs;lfs_file_t file;
+        if(!pass)assert(!lfs_format(&fs,&cfg));
+        assert(!lfs_mount(&fs,&cfg));
+        assert(!lfs_file_open(&fs,&file,"video",pass?LFS_O_RDWR:LFS_O_RDWR|LFS_O_CREAT));
+        bytes_read=0;
+        for(unsigned i=0;i<pass*chunks;++i) {
+            assert(lfs_file_read(&fs,&file,buffer,chunk)==chunk);
+            for(unsigned j=0;j<chunk;++j)assert(buffer[j]==(uint8_t)(i+j));
+        }
+        if(pass==1)assert(bytes_read<2*chunk*chunks);
+        if(pass<2)for(unsigned i=0;i<chunks;++i) {
+            for(unsigned j=0;j<chunk;++j)buffer[j]=(uint8_t)(pass*chunks+i+j);
+            assert(lfs_file_write(&fs,&file,buffer,chunk)==chunk);
+        }
+        assert(!lfs_file_close(&fs,&file) && !lfs_unmount(&fs));
+        assert(!pxa_esp_image_blockdev_close(&device));
+    }
+    fail_psram=0;remove_sparse(dir,path);
 }
 static void test_sparse(void) {
     char path[512];uint8_t data[4096];struct stat st;
@@ -182,6 +223,21 @@ static void test_sparse(void) {
     deny_allocation=0;memset(data,42,sizeof(data));unsigned fills=erased_extent_writes;fail_batch=1;
     assert(!device->ops->write(device,data,8*1024*1024,sizeof(data)));
     assert(erased_extent_writes==fills+1);fail_batch=0;
+    const uint64_t next=8*1024*1024+sizeof(data);
+    unsigned writes=write_calls;
+    assert(!device->ops->erase(device,next,sizeof(data)) && write_calls==writes);
+    unsigned reads=read_calls;
+    assert(!device->ops->read(device,data,sizeof(data),next,512));
+    assert(!device->ops->read(device,data,sizeof(data),next,512) && read_calls==reads+1);
+    state=PXA_VOLUME_DRAINING;
+    assert(device->ops->read(device,data,sizeof(data),next,512)==ESP_ERR_INVALID_STATE);
+    state=PXA_VOLUME_READY;
+    memset(data,17,256);
+    assert(!device->ops->write(device,data,next+256,256));
+    assert(!device->ops->read(device,data,sizeof(data),next,512) && read_calls==reads+2);
+    assert(data[255]==255 && data[256]==17);
+    assert(!device->ops->erase(device,next,sizeof(data)) && write_calls==writes+2);
+    assert(!device->ops->read(device,data,sizeof(data),next,512) && data[256]==255);
     assert(!device->ops->sync(device) && sparse_size(dir)==2*65536+64);
     /* Metadata/data alternation must not introduce an implicit disk barrier. */
     assert(!device->ops->read(device,data,sizeof(data),0,sizeof(data)));
@@ -319,6 +375,7 @@ int main(void) {
     assert(!pxa_esp_image_blockdev_close(&device));
     assert(fcntl(native,F_GETFD)==-1 && errno==EBADF);
     assert(!unlink(path));
+    test_sparse_stream_geometry();
     test_sparse();
     puts("Private image: actual LittleFS case distinction, interrupted replacement, remount, bounds and mount revocation passed");
     return 0;

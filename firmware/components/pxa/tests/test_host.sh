@@ -174,7 +174,7 @@ build_and_run private_image -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR \
   "$tests_dir/pxa_esp_image_blockdev_test.c" "$component_dir/src/services/pxa_esp_image_blockdev.c" \
   "$littlefs_dir/lfs.c" "$littlefs_dir/lfs_util.c" \
   "$pxa_system_dir/libpxa/src/package/container.c" "$pxa_system_dir/libpxa/src/core/wire.c" \
-  -Wl,--wrap=write -Wl,--wrap=fsync
+  -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=fsync
 
 libpxa_build="$build_dir/libpxa"
 cmake -S "$pxa_system_dir/libpxa" -B "$libpxa_build" \

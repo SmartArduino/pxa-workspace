@@ -128,7 +128,7 @@ pxa_status_t Ready(void*, void* device) {
     Unlock(); return result;
 }
 int32_t Io(void*, void* device, uint32_t operation, uint8_t* bytes, size_t size) {
-    if (device != &vision || !bytes || !size || size > PXA_PERIPHERALS_MAX_TRANSFER)
+    if (device != &vision || !bytes || !size || size > PXA_CAMERA_READ_WINDOW)
         return PXA_STATUS_INVALID_ARGUMENT;
     if (operation != PXA_IO_READ) return PXA_STATUS_UNSUPPORTED;
     if (!xSemaphoreTake(vision.mutex, 0)) return PXA_STATUS_WOULD_BLOCK;
@@ -291,7 +291,7 @@ bool PumpVideo() {
     pxa_host_io_notify();
     return again;
 }
-// Exactly one worker calls Pump. Publication and at-most-256-byte reads use
+// Exactly one worker calls Pump. Publication and bounded payload reads use
 // the short mutex; capture, allocation and release happen outside it. A close
 // reserves this physical session until the old driver and memory are gone.
 bool Pump() {
@@ -424,7 +424,7 @@ bool pxa_board_vision_port_initialize(const PxaBoardVisionDriver* driver) {
         return false;
     }
     const pxa_peripherals_backend_t backend = {sizeof(pxa_peripherals_backend_t), nullptr,
-        List, Module, Open, Io, Start, Poll, Cancel, Close, Ready, Profiles, Preview};
+        List, Module, Open, Io, Start, Poll, Cancel, Close, Ready, Profiles, Preview, PXA_CAMERA_READ_WINDOW};
     if (pxa_board_add_peripheral_backend(&backend)) return true;
     vTaskDelete(vision.task); vision.task = nullptr;
 #if PXA_BOARD_VISION_STACK_EXTERNAL

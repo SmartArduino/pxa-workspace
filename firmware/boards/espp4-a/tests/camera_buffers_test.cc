@@ -2,30 +2,43 @@
 #include "espp4_a_camera_buffers.h"
 #include <cassert>
 #include <cstdio>
+
 int main() {
     assert(espp4_a::CameraFrameFresh(100, 80100));
     assert(!espp4_a::CameraFrameFresh(100, 80101));
     assert(espp4_a::CameraFrameFresh(0xfffff000u, 0x1000u));
     assert(!espp4_a::CameraFrameFresh(0xfffff000u, 0x20000u));
+
     int first, second;
-    // Explore worker release before next-buffer selection, between callbacks,
-    // after completion, and while DMA repeatedly overwrites its scratch frame.
-    for (unsigned release = 0; release < 4; ++release) {
-        void* held = &first;
-        void* current = &second;
-        for (unsigned frame = 0; frame < 12; ++frame) {
-            if (release == 0 || (release == 3 && frame == 4)) held = nullptr;
-            void* next = espp4_a::CameraNextBuffer(&first, &second, held, current);
-            assert(next != held);
-            if (release == 1) held = nullptr;
-            if (espp4_a::CameraCanPublish(current, next, held, 64, 64)) held = current;
-            assert(held != next); // the published frame never belongs to active DMA
-            if (release == 2) held = nullptr;
-            current = next;
-        }
+    espp4_a::CameraBuffers buffers;
+    void* previous = buffers.Next(&first, &second);
+    uint32_t stamp = 0;
+    // An idle worker must receive the most recent of many completions.
+    for (unsigned frame = 1; frame <= 20; ++frame) {
+        void* active = buffers.Next(&first, &second);
+        assert(active != previous);
+        assert(!buffers.Take(stamp)); // old ready buffer is already committed to DMA
+        assert(buffers.Complete(previous, 64, 64, frame));
+        previous = active;
     }
-    assert(!espp4_a::CameraCanPublish(&first, &second, nullptr, 63, 64));
-    assert(!espp4_a::CameraCanPublish(&first, &first, nullptr, 64, 64));
-    assert(!espp4_a::CameraCanPublish(&first, &second, &first, 64, 64));
-    std::puts("camera DMA ownership interleavings passed");
+    const void* held = buffers.Take(stamp);
+    assert(held && held != previous && stamp == 20);
+    assert(!buffers.Take(stamp));
+    // Repeated transfers into scratch can never overwrite a worker's pixels.
+    for (unsigned frame = 21; frame <= 25; ++frame) {
+        assert(buffers.Next(&first, &second) == previous);
+        assert(!buffers.Complete(previous, 64, 64, frame));
+    }
+    // Release after next-buffer selection does not make the active frame publishable.
+    buffers.held = nullptr;
+    assert(!buffers.Complete(previous, 64, 64, 26));
+    assert(!buffers.Take(stamp));
+    assert(buffers.Next(&first, &second) == held);
+    assert(!buffers.Complete(previous, 63, 64, 27));
+    assert(!buffers.Take(stamp));
+    assert(buffers.Complete(previous, 64, 64, 28));
+    assert(buffers.Take(stamp) == previous && stamp == 28);
+    buffers.held = nullptr;
+    assert(!buffers.Take(stamp));
+    std::puts("camera DMA latest-frame and worker ownership tests passed");
 }

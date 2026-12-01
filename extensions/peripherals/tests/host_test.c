@@ -135,7 +135,7 @@ static pxa_status_t profiles(void *ctx, uint16_t port, pxa_camera_profile_t *out
     (void)ctx;
     if (port != 3 || !camera_mode) return PXA_STATUS_UNSUPPORTED;
     assert(capacity >= 2); *count = 2;
-    out[0] = (pxa_camera_profile_t){1, PXA_VISION_JPEG, 320, 240, 75, 262144, 100000, PXA_CAMERA_PROFILE_DEFAULT};
+    out[0] = (pxa_camera_profile_t){1, PXA_VISION_JPEG, 320, 240, 75, 262144, 100000, PXA_CAMERA_PROFILE_DEFAULT | PXA_CAMERA_PROFILE_LIVE_PHOTO};
     out[1] = (pxa_camera_profile_t){2, PXA_VISION_JPEG, 640, 480, 85, 262144, 300000, 0};
     if (hd_profile) {
         out[0].flags = 0;
@@ -196,7 +196,7 @@ int main(void) {
         {{(const uint8_t *)PXA_PERIPHERALS_PERMISSION, sizeof(PXA_PERIPHERALS_PERMISSION)-1},
          {(const uint8_t *)"camera.jpeg", 11}, 0}};
     const pxa_peripherals_backend_t backend = {sizeof(backend), NULL, port_list, module,
-        port_open, io, start, poll, cancel, close_port, NULL, profiles, preview_image};
+        port_open, io, start, poll, cancel, close_port, NULL, profiles, preview_image, PXA_CAMERA_READ_WINDOW};
     const pxa_haptics_backend_t motor = {sizeof(motor), NULL, 1, 1000, play, stop};
     pxa_runtime_limits_init(&limits); limits.max_services = 4; limits.max_components = 2;
     limits.max_requests = 8; limits.max_requests_per_component = 4;
@@ -404,6 +404,11 @@ int main(void) {
     assert(call(component, PXA_PERIPHERALS_SERVICE_ID, 7, packet, 2) == PXA_STATUS_OK);
     assert(reply.payload.size == 54 && pxa_read_u16(reply.payload.data+4) == 2);
     assert(pxa_read_u32(reply.payload.data+6) == 1 && pxa_read_u16(reply.payload.data+12) == 320);
+    assert(pxa_read_u32(reply.payload.data+26) == (PXA_CAMERA_PROFILE_DEFAULT | PXA_CAMERA_PROFILE_LIVE_PHOTO));
+    pxa_write_u16(hello+22, 10);
+    assert(!call(component, PXA_PERIPHERALS_SERVICE_ID, 1, hello, 24));
+    assert(!call(component, PXA_PERIPHERALS_SERVICE_ID, 7, packet, 2));
+    assert(pxa_read_u32(reply.payload.data+26) == PXA_CAMERA_PROFILE_DEFAULT);
     invalid_profile = 1;
     assert(call(component, PXA_PERIPHERALS_SERVICE_ID, 7, packet, 2) == PXA_STATUS_PROTOCOL_ERROR);
     invalid_profile = 0;
@@ -555,6 +560,17 @@ int main(void) {
     assert(read_resource(component,frame_handle,hd_bulk+16384,8192)==8192 && native_reads==97);
     for (unsigned i=0;i<fi.size;++i) assert(hd_bulk[i]==(uint8_t)i);
     assert(!pxa_handle_close64(runtime,component,frame_handle));
+    // A native camera can fill each Guest window directly after header validation.
+    frame_offset = 0; native_reads = 0; frame_chunk = PXA_CAMERA_READ_WINDOW;
+    assert(!call(component, PXA_PERIPHERALS_SERVICE_ID, 6, packet, 8));
+    frame_handle = pxa_read_u64(reply.payload.data + 4);
+    memset(hd_bulk, 0, sizeof(hd_bulk));
+    assert(read_resource(component, frame_handle, hd_bulk, sizeof(hd_bulk)) == 16384 && native_reads == 2);
+    assert(read_resource(component, frame_handle, hd_bulk + 16384, 8192) == 8192 && native_reads == 3);
+    assert(!memcmp(hd_bulk, frame_bytes + PXA_VISION_HEADER_BYTES, sizeof(hd_bulk)));
+    assert(read_resource(component, frame_handle, hd_bulk, sizeof(hd_bulk)) == 0);
+    assert(!pxa_handle_close64(runtime, component, frame_handle));
+    frame_chunk = 256;
     pxa_write_u16(hello+22,4);
     assert(!call(component,PXA_PERIPHERALS_SERVICE_ID,1,hello,24));
     fi.size=5120; assert(pxa_vision_encode(frame_bytes,&fi)); frame_length=PXA_VISION_HEADER_BYTES+fi.size;

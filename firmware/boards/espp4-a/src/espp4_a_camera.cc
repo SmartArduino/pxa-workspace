@@ -47,24 +47,24 @@ constexpr char kTag[] = "espp4_camera";
 constexpr unsigned kSensorWidth = 1920, kSensorHeight = 1080;
 constexpr size_t kSensorBytes = kSensorWidth * kSensorHeight * 2;
 constexpr pxa_camera_profile_t kProfiles[] = {
-    {9, PXA_VISION_JPEG, 320, 240, 75, PXA_VISION_MAX_JPEG, 40000, 0},
-    {1, PXA_VISION_JPEG, 320, 180, 75, PXA_VISION_MAX_JPEG, 40000, 0},
-    {2, PXA_VISION_JPEG, 640, 360, 80, PXA_VISION_MAX_JPEG, 40000, 0},
-    {3, PXA_VISION_JPEG, 160, 90, 60, PXA_VISION_MAX_JPEG, 40000, 0},
-    {4, PXA_VISION_JPEG, 480, 270, 78, PXA_VISION_MAX_JPEG, 40000, 0},
-    {5, PXA_VISION_JPEG, 800, 450, 80, PXA_VISION_MAX_JPEG, 40000, 0},
-    {6, PXA_VISION_JPEG, 960, 540, 78, PXA_VISION_MAX_JPEG, 40000, 0},
-    {7, PXA_VISION_JPEG, 1280, 720, 70, PXA_VISION_MAX_JPEG, 40000, 0},
+    {9, PXA_VISION_JPEG, 320, 240, 75, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {1, PXA_VISION_JPEG, 320, 180, 75, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {2, PXA_VISION_JPEG, 640, 360, 80, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {3, PXA_VISION_JPEG, 160, 90, 60, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {4, PXA_VISION_JPEG, 480, 270, 78, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {5, PXA_VISION_JPEG, 800, 450, 80, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {6, PXA_VISION_JPEG, 960, 540, 78, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {7, PXA_VISION_JPEG, 1280, 720, 70, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
     {8, PXA_VISION_JPEG, 1920, 1080, 60, PXA_VISION_MAX_JPEG, 40000,
-        PXA_CAMERA_PROFILE_NATIVE_SIZE | PXA_CAMERA_PROFILE_DEFAULT},
+        PXA_CAMERA_PROFILE_LIVE_PHOTO | PXA_CAMERA_PROFILE_NATIVE_SIZE | PXA_CAMERA_PROFILE_DEFAULT},
     {10, PXA_VISION_JPEG, 1920, 1080, 82, PXA_VISION_MAX_JPEG_HD, 40000,
-        PXA_CAMERA_PROFILE_NATIVE_SIZE},
-    {11, PXA_VISION_JPEG, 240, 320, 75, PXA_VISION_MAX_JPEG, 40000, 0},
-    {12, PXA_VISION_JPEG, 180, 320, 75, PXA_VISION_MAX_JPEG, 40000, 0},
-    {13, PXA_VISION_JPEG, 270, 480, 78, PXA_VISION_MAX_JPEG, 40000, 0},
-    {14, PXA_VISION_JPEG, 720, 1280, 70, PXA_VISION_MAX_JPEG, 40000, 0},
-    {15, PXA_VISION_JPEG, 1080, 1920, 60, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_NATIVE_SIZE},
-    {16, PXA_VISION_JPEG, 1080, 1920, 82, PXA_VISION_MAX_JPEG_HD, 40000, PXA_CAMERA_PROFILE_NATIVE_SIZE},
+        PXA_CAMERA_PROFILE_LIVE_PHOTO | PXA_CAMERA_PROFILE_NATIVE_SIZE},
+    {11, PXA_VISION_JPEG, 240, 320, 75, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {12, PXA_VISION_JPEG, 180, 320, 75, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {13, PXA_VISION_JPEG, 270, 480, 78, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {14, PXA_VISION_JPEG, 720, 1280, 70, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO},
+    {15, PXA_VISION_JPEG, 1080, 1920, 60, PXA_VISION_MAX_JPEG, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO | PXA_CAMERA_PROFILE_NATIVE_SIZE},
+    {16, PXA_VISION_JPEG, 1080, 1920, 82, PXA_VISION_MAX_JPEG_HD, 40000, PXA_CAMERA_PROFILE_LIVE_PHOTO | PXA_CAMERA_PROFILE_NATIVE_SIZE},
     {PXA_CAMERA_H264_PROFILE_ID | 17u, PXA_VISION_H264, 1280, 720, 0, PXA_VISION_MAX_H264, 40000, 0},
     {PXA_CAMERA_H264_PROFILE_ID | 18u, PXA_VISION_H264, 720, 1280, 0, PXA_VISION_MAX_H264, 40000, 0},
 };
@@ -85,12 +85,12 @@ struct Camera {
     uint8_t* buffers[2]{};
     uint8_t* scaled = nullptr;
     size_t jpeg_capacity = 0;
-    uint8_t* last = nullptr;
     uint16_t* columns = nullptr;
     pxa_raster_asset_t* pending_preview = nullptr;
-    std::atomic<void*> completed{nullptr};
+    portMUX_TYPE buffers_lock = portMUX_INITIALIZER_UNLOCKED;
+    espp4_a::CameraBuffers frames_dma;
+    uint32_t acquired_us = 0;
     std::atomic<uint32_t> requests{0}, completions{0}, errors{0};
-    std::atomic<uint32_t> ready_us{0};
     StaticSemaphore_t done_storage{}, preview_done_storage{};
     SemaphoreHandle_t done = nullptr;
     SemaphoreHandle_t preview_done = nullptr;
@@ -103,6 +103,7 @@ struct Camera {
     bool demosaic = false, gamma = false, wbg = false, blc = false;
     uint32_t red_gain = 256, blue_gain = 256;
     uint64_t wait_us = 0, sample_us = 0, encode_us = 0;
+    int64_t last_meter_us = 0;
     unsigned captures = 0, previews = 0;
     unsigned stale_drops = 0, preview_allocation_offset = 0, preview_intermediate_copies = 0;
     size_t cache_alignment = 0;
@@ -111,22 +112,19 @@ struct Camera {
 DRAM_ATTR Camera camera;
 bool IRAM_ATTR GetBuffer(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* trans, void*) {
     camera.requests.fetch_add(1, std::memory_order_relaxed);
-    auto* held = camera.completed.load(std::memory_order_acquire);
-    camera.last = static_cast<uint8_t*>(espp4_a::CameraNextBuffer(
-        camera.buffers[0], camera.buffers[1], held, camera.last));
-    trans->buffer = camera.last;
+    portENTER_CRITICAL_SAFE(&camera.buffers_lock);
+    trans->buffer = camera.frames_dma.Next(camera.buffers[0], camera.buffers[1]);
+    portEXIT_CRITICAL_SAFE(&camera.buffers_lock);
     trans->buflen = camera.stride;
     return false;
 }
 bool IRAM_ATTR Completed(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* trans, void*) {
     camera.completions.fetch_add(1, std::memory_order_relaxed);
-    // The CSI driver selects/restarts the next transfer before this callback.
-    // If it reused the current DMA buffer, that frame cannot be handed to the worker.
-    if (!espp4_a::CameraCanPublish(trans->buffer, camera.last,
-            camera.completed.load(std::memory_order_relaxed), trans->received_size, kSensorBytes))
-        return false;
-    camera.ready_us.store(uint32_t(esp_timer_get_time()), std::memory_order_relaxed);
-    camera.completed.store(trans->buffer, std::memory_order_release);
+    const auto now = uint32_t(esp_timer_get_time());
+    portENTER_CRITICAL_ISR(&camera.buffers_lock);
+    const bool published = camera.frames_dma.Complete(trans->buffer, trans->received_size, kSensorBytes, now);
+    portEXIT_CRITICAL_ISR(&camera.buffers_lock);
+    if (!published) return false;
     BaseType_t wake = pdFALSE;
     xSemaphoreGiveFromISR(camera.done, &wake);
     return wake == pdTRUE;
@@ -184,8 +182,8 @@ void Finish(void*) {
         buffer=nullptr;
     }
     heap_caps_free(camera.transform_allocation); camera.transform_allocation = nullptr;
-    camera.scaled = camera.last = nullptr;
-    camera.completed.store(nullptr);
+    camera.scaled = nullptr;
+    camera.frames_dma = {};
     camera.columns = nullptr;
     pxa_raster_asset_release(camera.pending_preview); camera.pending_preview = nullptr;
     if (camera.done) while (xSemaphoreTake(camera.done, 0) == pdTRUE) {}
@@ -357,6 +355,7 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
         }
     if ((error = esp_cam_ctlr_start(camera.controller)) != ESP_OK) return Error("CSI start", error);
     camera.started = true;
+    camera.last_meter_us = esp_timer_get_time();
     int stream = 1;
     if ((error = esp_cam_sensor_ioctl(camera.sensor, ESP_CAM_SENSOR_IOC_S_STREAM, &stream)) != ESP_OK) return Error("sensor stream", error);
     ESP_LOGI(kTag, "GC4023 CSI RAW10 1920x1080 25 fps -> RGB565/HW %s %ux%u q%u, buffers=%u", camera.h264_mode ? "H264" : "JPEG", camera.width, camera.height, camera.quality, unsigned(bytes));
@@ -368,9 +367,10 @@ pxa_status_t Prepare(void* context, uint16_t format) {
 // Bounded host-side exposure and gray-world white balance. Sample the scaled
 // frame at low cadence; sensor register writes remain on the permission worker.
 void UpdateControls(const uint16_t* pixels, unsigned width, unsigned height) {
-    if (camera.frames % 4) return;
+    camera.last_meter_us = esp_timer_get_time();
     uint32_t red = 0, green = 0, blue = 0, count = 0;
-    for (unsigned y = 4; y < height; y += 8) for (unsigned x = 4; x < width; x += 8) {
+    const unsigned dx = std::max(1u, width / 32), dy = std::max(1u, height / 24);
+    for (unsigned y = dy / 2; y < height; y += dy) for (unsigned x = dx / 2; x < width; x += dx) {
         const uint16_t p = pixels[y * width + x];
         red += ((p >> 11) & 31) * 255 / 31;
         green += ((p >> 5) & 63) * 255 / 63;
@@ -381,7 +381,8 @@ void UpdateControls(const uint16_t* pixels, unsigned width, unsigned height) {
         const uint32_t wanted = camera.exposure * 105 / std::max<uint32_t>(1, luma);
         const uint32_t exposure = std::clamp<uint32_t>(std::clamp<uint32_t>(wanted,
             camera.exposure * 3 / 4, camera.exposure * 5 / 4), 4u, 1642u);
-        if (esp_cam_sensor_set_para_value(camera.sensor, ESP_CAM_SENSOR_EXPOSURE_VAL, &exposure, sizeof(exposure)) == ESP_OK)
+        if (exposure != camera.exposure &&
+            esp_cam_sensor_set_para_value(camera.sensor, ESP_CAM_SENSOR_EXPOSURE_VAL, &exposure, sizeof(exposure)) == ESP_OK)
             camera.exposure = exposure;
         uint32_t gain = camera.gain;
         if (exposure == 1642 && luma < 70) gain = std::min<uint32_t>(12, gain + 1);
@@ -393,35 +394,43 @@ void UpdateControls(const uint16_t* pixels, unsigned width, unsigned height) {
         const auto r = std::clamp<uint32_t>(camera.red_gain * green / red, 128u, 768u);
         const auto b = std::clamp<uint32_t>(camera.blue_gain * green / blue, 128u, 768u);
         const auto nr = (camera.red_gain * 7 + r) / 8, nb = (camera.blue_gain * 7 + b) / 8;
-        if (esp_isp_wbg_set_wb_gain(camera.isp, {nr, 256, nb}) == ESP_OK) {
+        if ((nr != camera.red_gain || nb != camera.blue_gain) &&
+            esp_isp_wbg_set_wb_gain(camera.isp, {nr, 256, nb}) == ESP_OK) {
             camera.red_gain = nr; camera.blue_gain = nb;
         }
     }
 }
+void ReleaseFrame() {
+    portENTER_CRITICAL(&camera.buffers_lock);
+    camera.frames_dma.held = nullptr;
+    portEXIT_CRITICAL(&camera.buffers_lock);
+}
 pxa_status_t AcquireFrame(const uint16_t** output) {
     const int64_t begin = esp_timer_get_time();
-    *output = nullptr;
     for (;;) {
+        portENTER_CRITICAL(&camera.buffers_lock);
+        *output = static_cast<const uint16_t*>(camera.frames_dma.Take(camera.acquired_us));
+        portEXIT_CRITICAL(&camera.buffers_lock);
+        if (*output) {
+            if (espp4_a::CameraFrameFresh(camera.acquired_us, uint32_t(esp_timer_get_time()))) break;
+            ReleaseFrame();
+            ++camera.stale_drops;
+        }
         const int64_t remaining = 2000000 - (esp_timer_get_time() - begin);
-        if (remaining <= 0 || (!camera.completed.load(std::memory_order_acquire) &&
-            xSemaphoreTake(camera.done, std::max<TickType_t>(1, pdMS_TO_TICKS((remaining + 999) / 1000))) != pdTRUE)) {
+        if (remaining <= 0 ||
+            xSemaphoreTake(camera.done, std::max<TickType_t>(1, pdMS_TO_TICKS((remaining + 999) / 1000))) != pdTRUE) {
             ESP_LOGW(kTag, "capture timeout: requests=%lu completed=%lu errors=0x%lx",
                 static_cast<unsigned long>(camera.requests.load()), static_cast<unsigned long>(camera.completions.load()),
                 static_cast<unsigned long>(camera.errors.load()));
             return PXA_STATUS_TIMED_OUT;
         }
-        *output = static_cast<const uint16_t*>(camera.completed.load(std::memory_order_acquire));
-        while (xSemaphoreTake(camera.done, 0) == pdTRUE) {}
-        if (!*output) continue;
-        if (espp4_a::CameraFrameFresh(camera.ready_us.load(std::memory_order_relaxed), uint32_t(esp_timer_get_time()))) break;
-        camera.completed.store(nullptr, std::memory_order_release); ++camera.stale_drops;
     }
     // Native 1080p stays DMA-to-DMA: PPA and JPEG read CSI storage without
     // a CPU walk/invalidation of its full 4 MiB image.
     const auto error = camera.ppa && !camera.ppa_failed ? ESP_OK : esp_cache_msync(
         const_cast<uint16_t*>(*output), camera.stride, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
     if (error != ESP_OK) {
-        camera.completed.store(nullptr, std::memory_order_release);
+        ReleaseFrame();
         return Error("capture cache", error);
     }
     camera.wait_us += esp_timer_get_time() - begin;
@@ -521,7 +530,7 @@ pxa_status_t MakePreview(const uint16_t* source, pxa_raster_asset_t** output) {
         espp4_a::CameraResizeOriented(source + camera.crop_x, camera.crop_width, kSensorHeight, kSensorWidth,
             pixels, width, height, !camera.portrait && width == camera.width ? camera.columns : nullptr, camera.portrait);
     }
-    UpdateControls(pixels, width, height);
+    if (camera.frames % 4 == 0) UpdateControls(pixels, width, height);
     pxa_raster_asset_finish_loading(*output);
     ++camera.frames; ++camera.previews;
     camera.sample_us += esp_timer_get_time() - begin;
@@ -584,7 +593,7 @@ void FinishVideoPreview(pxa_raster_asset_t** image, const VideoPreview& preview)
         return;
     }
     if (!preview.direct) std::memcpy(preview.pixels, target, bytes);
-    UpdateControls(reinterpret_cast<const uint16_t*>(preview.pixels), width, height);
+    if (camera.frames % 4 == 0) UpdateControls(reinterpret_cast<const uint16_t*>(preview.pixels), width, height);
     ++camera.frames;
     pxa_raster_asset_finish_loading(*image);
 }
@@ -635,10 +644,13 @@ pxa_status_t CaptureH264(const uint16_t* source, uint8_t* output, size_t capacit
     if (const auto status = esp_cache_msync(camera.h264_input, raw_bytes, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
         status != ESP_OK) return Error("H264 input cache", status);
     const int64_t transform_us = esp_timer_get_time() - transform_start;
+    // Only the fallback preview still reads CSI. Release it before allocating
+    // the normal preview so the next frame can finish during encode.
+    const bool fallback_preview = preview && camera.video_preview_failed;
+    if (fallback_preview) (void)MakePreview(source, preview);
+    ReleaseFrame();
     VideoPreview preview_target;
-    const bool preview_in_flight = preview && !camera.video_preview_failed && StartVideoPreview(preview, preview_target);
-    if (preview && camera.video_preview_failed) (void)MakePreview(source, preview);
-    camera.completed.store(nullptr, std::memory_order_release);
+    const bool preview_in_flight = preview && !fallback_preview && StartVideoPreview(preview, preview_target);
     esp_h264_enc_in_frame_t input{{camera.h264_input, raw_bytes}, camera.captures * 40};
     esp_h264_enc_out_frame_t encoded{};
     encoded.raw_data = {output, uint32_t(capacity)};
@@ -665,9 +677,9 @@ pxa_status_t CaptureVideo(void*, uint8_t* output, size_t capacity, size_t* size,
     auto status = AcquireFrame(&source);
     if (status != PXA_STATUS_OK) return status;
     const auto now = uint64_t(esp_timer_get_time());
-    *capture_us = now - uint32_t(uint32_t(now) - camera.ready_us.load(std::memory_order_relaxed));
+    *capture_us = now - uint32_t(uint32_t(now) - camera.acquired_us);
     status = CaptureH264(source, output, capacity, size, preview);
-    if (status != PXA_STATUS_OK) camera.completed.store(nullptr, std::memory_order_release);
+    if (status != PXA_STATUS_OK) ReleaseFrame();
     return status;
 }
 pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
@@ -681,13 +693,13 @@ pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
     const uint16_t* source = nullptr;
     auto status = AcquireFrame(&source);
     if (status != PXA_STATUS_OK) return status;
-    const auto preview_status = MakePreview(source, &camera.pending_preview);
     const auto* input = reinterpret_cast<const uint8_t*>(source);
     const bool native = camera.width == kSensorWidth && camera.height == kSensorHeight;
     const bool shared_preview = (camera.portrait ? camera.height : camera.width) == espp4_a::kCameraPreviewWidth;
     if (shared_preview) {
+        const auto preview_status = MakePreview(source, &camera.pending_preview);
         if (preview_status != PXA_STATUS_OK) {
-            camera.completed.store(nullptr, std::memory_order_release);
+            ReleaseFrame();
             return preview_status;
         }
         // One immutable Core image feeds both the display and JPEG input DMA.
@@ -697,18 +709,20 @@ pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
         pxa_asset_object_view(camera.pending_preview, &view);
         input = view.data;
     }
+    bool dma_input = native;
     if (camera.scaled_stride) {
-        if (!PpaImage(source, camera.scaled, camera.scaled_stride, camera.width, camera.height)) {
+        dma_input = PpaImage(source, camera.scaled, camera.scaled_stride, camera.width, camera.height);
+        if (!dma_input) {
             if (camera.ppa) {
                 const auto error = esp_cache_msync(const_cast<uint16_t*>(source), camera.stride, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-                if (error != ESP_OK) { camera.completed.store(nullptr, std::memory_order_release); return Error("rotation cache", error); }
+                if (error != ESP_OK) { ReleaseFrame(); return Error("rotation cache", error); }
             }
             espp4_a::CameraResizeOriented(source + camera.crop_x, camera.crop_width, kSensorHeight, kSensorWidth,
                 reinterpret_cast<uint16_t*>(camera.scaled), camera.width, camera.height, camera.columns, camera.portrait);
         }
         input = camera.scaled;
     }
-    if (!native) camera.completed.store(nullptr, std::memory_order_release);
+    if (!native) ReleaseFrame();
     jpeg_encode_cfg_t config{};
     config.width = camera.width; config.height = camera.height; config.src_type = JPEG_ENCODE_IN_FORMAT_RGB565;
     config.sub_sample = JPEG_DOWN_SAMPLING_YUV422; config.image_quality = camera.quality;
@@ -726,7 +740,14 @@ pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
     else {
         *size = encoded;
     }
-    if (native) camera.completed.store(nullptr, std::memory_order_release);
+    // Capture-only clients still need exposure and white balance. Sample the
+    // existing encoder input when recent live previews have not supplied them.
+    if (!shared_preview && esp_timer_get_time() - camera.last_meter_us >= 320000) {
+        if (!dma_input || esp_cache_msync(const_cast<uint8_t*>(input), native ? camera.stride : camera.scaled_stride,
+                ESP_CACHE_MSYNC_FLAG_DIR_M2C) == ESP_OK)
+            UpdateControls(reinterpret_cast<const uint16_t*>(input), camera.width, camera.height);
+    }
+    if (native) ReleaseFrame();
     return status;
 }
 pxa_status_t Preview(void*, pxa_raster_asset_t** output) {
@@ -740,7 +761,7 @@ pxa_status_t Preview(void*, pxa_raster_asset_t** output) {
     auto status = AcquireFrame(&source);
     if (status != PXA_STATUS_OK) return status;
     status = MakePreview(source, output);
-    camera.completed.store(nullptr, std::memory_order_release);
+    ReleaseFrame();
     return status;
 }
 }

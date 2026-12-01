@@ -30,6 +30,7 @@ struct CameraProfile {
     std::uint16_t encoding = 0, width = 0, height = 0, quality = 0;
     std::uint32_t max_frame_bytes = 0, period_us = 0, flags = 0;
     bool is_default() const noexcept { return flags & PXA_CAMERA_PROFILE_DEFAULT; }
+    bool live_photo() const noexcept { return flags & PXA_CAMERA_PROFILE_LIVE_PHOTO; }
     bool native_size() const noexcept { return flags & PXA_CAMERA_PROFILE_NATIVE_SIZE; }
 };
 struct Received {
@@ -144,9 +145,9 @@ public:
             const bool h264 = value.encoding == PXA_VISION_H264 && self.minor_ >= 9;
             if (!value.id || (!h264 && value.encoding != PXA_VISION_JPEG) ||
                 h264 != bool(value.id & PXA_CAMERA_H264_PROFILE_ID) || value.quality > 100 ||
-                (h264 && (!value.width || value.max_frame_bytes > PXA_VISION_MAX_H264 || value.is_default())) ||
+                (h264 && (!value.width || value.max_frame_bytes > PXA_VISION_MAX_H264 || value.is_default() || value.live_photo())) ||
                 (!value.width != !value.height) || (!value.width && !value.native_size()) ||
-                !value.max_frame_bytes || value.max_frame_bytes > PXA_VISION_JPEG_LIMIT(self.minor_) || (value.flags & ~3u))
+                !value.max_frame_bytes || value.max_frame_bytes > PXA_VISION_JPEG_LIMIT(self.minor_) || (value.flags & ~PXA_CAMERA_PROFILE_FLAGS(self.minor_)))
                 co_return std::unexpected(Error::protocol_error);
             for (unsigned j = 0; j < i; ++j) if (output[j].id == value.id)
                 co_return std::unexpected(Error::protocol_error);

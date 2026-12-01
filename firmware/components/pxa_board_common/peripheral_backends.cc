@@ -62,7 +62,13 @@ pxa_status_t CameraPreview(void*, void* native, pxa_raster_asset_t** output) {
 }
 int32_t Io(void*, void* native, uint32_t op, uint8_t* bytes, size_t size) {
     auto* d = Get(native);
-    return d && d->native ? d->provider->io(d->provider->context, d->native, op, bytes, size) : PXA_STATUS_UNAVAILABLE;
+    if (!d || !d->native) return PXA_STATUS_UNAVAILABLE;
+    if (size > PXA_PERIPHERALS_MAX_TRANSFER) {
+        if (op != PXA_IO_READ) return PXA_STATUS_INVALID_ARGUMENT;
+        const size_t limit = d->provider->camera_read_bytes ? d->provider->camera_read_bytes : PXA_PERIPHERALS_MAX_TRANSFER;
+        if (size > limit) size = limit;
+    }
+    return d->provider->io(d->provider->context, d->native, op, bytes, size);
 }
 pxa_status_t Start(void*, void* native, uint64_t cookie, const uint8_t* tx, uint16_t n, uint16_t rx) {
     auto* d = Get(native);
@@ -99,13 +105,10 @@ bool pxa_board_add_peripheral_backend(const pxa_peripherals_backend_t* p) {
             if (added[a].id == ports[b].id || !std::strcmp(added[a].name, ports[b].name)) return false;
     }
     const pxa_peripherals_backend_t mux = {
-        sizeof(pxa_peripherals_backend_t), nullptr, List, Module, Open, Io, Start, Poll, Cancel, Close, Ready, CameraProfiles, CameraPreview,
+        sizeof(pxa_peripherals_backend_t), nullptr, List, Module, Open, Io, Start, Poll, Cancel, Close, Ready, CameraProfiles, CameraPreview, PXA_CAMERA_READ_WINDOW,
     };
     if (!count && !pxa_esp_peripherals_set_backend(&mux)) return false;
     auto& provider = providers[count++];
-    std::memcpy(&provider, p, PXA_PERIPHERALS_BACKEND_BASE_SIZE);
-    if (p->struct_size >= PXA_PERIPHERALS_BACKEND_READY_SIZE) provider.ready = p->ready;
-    if (p->struct_size >= PXA_PERIPHERALS_BACKEND_PROFILES_SIZE) provider.camera_profiles = p->camera_profiles;
-    if (p->struct_size >= sizeof(*p)) provider.camera_preview = p->camera_preview;
+    pxa_peripherals_copy_backend(&provider, p);
     return true;
 }
