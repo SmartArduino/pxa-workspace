@@ -62,11 +62,7 @@ if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" OR
         "${CMAKE_CURRENT_LIST_DIR}/cmake/bluetooth/${PXA_BOARD_TARGET}.defaults")
 endif()
 if(PXA_BOARD STREQUAL "doit-gamekit-2")
-    option(PXA_GAMEKIT2_LARGE_APP "Provision GameKit 2 with a larger app partition (moves LittleFS)" OFF)
-    if(PXA_GAMEKIT2_LARGE_APP)
-        list(APPEND SDKCONFIG_DEFAULTS
-            "${CMAKE_CURRENT_LIST_DIR}/boards/doit-gamekit-2/sdkconfig.large-app.defaults")
-    endif()
+    include("${CMAKE_CURRENT_LIST_DIR}/boards/doit-gamekit-2/build_profile.cmake")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/h264_decoder.cmake")
@@ -127,11 +123,7 @@ idf_build_set_property(PXA_ENABLE_APP_PAGES_COMPAT OFF)
 
 project(pxa_esp_platform)
 if(PXA_BOARD STREQUAL "doit-gamekit-2")
-    set(large_layout "boards/doit-gamekit-2/partitions-large-app.csv")
-    if((PXA_GAMEKIT2_LARGE_APP AND NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL large_layout)
-       OR (NOT PXA_GAMEKIT2_LARGE_APP AND CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL large_layout))
-        message(FATAL_ERROR "Existing sdkconfig overrides the GameKit 2 partition layout. Use a separate PXA_FIRMWARE_BUILD_ROOT.")
-    endif()
+    pxa_gamekit2_check_build_profile()
 endif()
 if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" AND (NOT CONFIG_BT_ENABLED
    OR (PXA_BOARD_TARGET STREQUAL "esp32s3" AND

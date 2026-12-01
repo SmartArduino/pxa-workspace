@@ -94,8 +94,21 @@ SELECT + Y 长按 1.2 秒开启 `DOIT-GameKit-2` Wi-Fi 配网热点。
 ## 构建与烧录
 
 GameKit 2 的蓝牙发现固件使用 ESP-IDF Bluedroid 双模协议栈。ESP-IDF 6.2
-源码与其固定的蓝牙控制器子模块须配套。新机可选择较大的应用分区，使用独立的
-构建目录同时生成固件与工厂文件系统：
+源码与其固定的蓝牙控制器子模块须配套。原厂布局的应用分区为 5 MiB，
+LittleFS 起点为 `0x510000`。显式开启蓝牙时，构建会采用 `-Os`，保留
+H.264、音频解码和字体。断言仍会终止执行，部分错误宏仅返回错误码。
+定位这类错误时可使用本次构建的 ELF 和回溯地址。这个配置的媒体帧率尚待实测。
+使用独立构建目录可避免沿用旧 sdkconfig：
+
+```sh
+run_dir="$PWD/local/artifacts/bluetooth/$(date +%Y%m%d-%H%M%S)"
+export PXA_FIRMWARE_BUILD_ROOT="$run_dir/build"
+tools/firmware.sh doit-gamekit-2 build -DPXA_BLUETOOTH_DISCOVERY=ON
+# 确认设备为原厂分区布局后，仅更新应用，保留 LittleFS。
+tools/firmware.sh doit-gamekit-2 app-flash -DPXA_BLUETOOTH_DISCOVERY=ON --port /dev/ttyACM0
+```
+
+采用大应用布局的新机可保留板级 `-O2` 设置。另取构建目录生成固件与工厂文件系统：
 
 ```sh
 run_dir="$PWD/local/artifacts/bluetooth/$(date +%Y%m%d-%H%M%S)"
