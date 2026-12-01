@@ -249,8 +249,11 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC
 if(PXA_BOARD STREQUAL "espp4-a" AND CONFIG_SPIRAM)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESP_HTTP_REUSE=1)
 endif()
-if(PXA_BOARD STREQUAL "espp4-a" OR PXA_BOARD STREQUAL "esp-mosaico")
+if(PXA_HAS_ENCODED_AUDIO OR PXA_BOARD MATCHES "^(espp4-a|esp-mosaico)$")
+    # Encoded playback opens the buffered PCM provider, which requires 24 slots.
     target_compile_definitions(${COMPONENT_LIB} PUBLIC PXA_AUDIO_MIXER_PACKETS=24)
+endif()
+if(PXA_BOARD STREQUAL "espp4-a" OR PXA_BOARD STREQUAL "esp-mosaico")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_NATIVE_ALPHA_CANVAS_REFRESH=1)
 endif()
 if(PXA_HAS_ENCODED_AUDIO)
