@@ -558,32 +558,23 @@ bool DeveloperSet(void* context, pxsys_reference_performance_option_t option,
 std::mutex g_wifi_scan_mutex;
 std::vector<WifiNetwork> g_wifi_scan_results;
 bool g_wifi_scan_running = false;
-bool g_wifi_scan_again = false;
 bool g_wifi_scan_failed = false;
 
 void WifiScanTask(void*) {
-    for (;;) {
-        std::vector<WifiNetwork> found;
-        const bool success = WifiManager::GetInstance().ScanNetworks(&found, true);
+    std::vector<WifiNetwork> found;
+    const bool success = WifiManager::GetInstance().ScanNetworks(&found, true);
+    {
         std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-        if (g_wifi_scan_again) {
-            g_wifi_scan_again = false;
-            continue;
-        }
         g_wifi_scan_results = std::move(found);
         g_wifi_scan_failed = !success;
         g_wifi_scan_running = false;
-        break;
     }
     vTaskDelete(nullptr);
 }
 
 void StartWifiScan(void*) {
     std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-    if (g_wifi_scan_running) {
-        g_wifi_scan_again = true;
-        return;
-    }
+    if (g_wifi_scan_running) return;
     g_wifi_scan_running = true;
     g_wifi_scan_results.clear();
     if (xTaskCreate(WifiScanTask, "wifi_scan_ui", 6144, nullptr, 4, nullptr) != pdPASS) {
@@ -613,6 +604,10 @@ bool ConnectWifi(void*, const char* ssid, const char* password) {
         ssid, password != nullptr ? password : "");
 }
 
+bool ConnectSavedWifi(void*, const char* ssid) {
+    return ssid != nullptr && WifiManager::GetInstance().ConnectSaved(ssid);
+}
+
 bool CurrentWifi(void*, char* ssid, size_t capacity) {
     wifi_ap_record_t access_point = {};
     if (ssid == nullptr || capacity == 0) return false;
@@ -627,29 +622,24 @@ bool CurrentWifi(void*, char* ssid, size_t capacity) {
 
 size_t ListSavedWifi(void*, pxsys_reference_wifi_saved_t* networks,
                      size_t capacity) {
-    const auto saved = SsidManager::GetInstance().GetSsidList();
+    const auto saved = SsidManager::GetInstance().GetSsidNames();
     if (networks == nullptr) return saved.size();
     const size_t count = saved.size() < capacity ? saved.size() : capacity;
     for (size_t index = 0; index < count; ++index)
         std::snprintf(networks[index].ssid, sizeof(networks[index].ssid), "%s",
-                      saved[index].ssid.c_str());
+                      saved[index].c_str());
     return count;
 }
 
 bool ForgetSavedWifi(void*, const char* ssid) {
     if (ssid == nullptr || ssid[0] == '\0') return false;
-    auto& manager = SsidManager::GetInstance();
-    const auto saved = manager.GetSsidList();
-    for (size_t index = 0; index < saved.size(); ++index) {
-        if (saved[index].ssid != ssid) continue;
-        auto& wifi = WifiManager::GetInstance();
-        const bool connected = wifi.IsConnected() && wifi.GetSsid() == ssid;
-        if (connected) wifi.StopStation();
-        manager.RemoveSsid(static_cast<int>(index));
-        if (connected) wifi.StartStation();
-        return true;
+    if (!SsidManager::GetInstance().RemoveSsid(ssid)) return false;
+    auto& wifi = WifiManager::GetInstance();
+    if (wifi.IsConnected() && wifi.GetSsid() == ssid) {
+        wifi.StopStation();
+        wifi.StartStation();
     }
-    return false;
+    return true;
 }
 
 pxa_status_t PrimaryVolumeSpace(void*,const char*,uint64_t* total,uint64_t* free_bytes,uint8_t* known) {
@@ -1692,6 +1682,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.wifi_scan = ScanWifi;
         ui_config.wifi_scan_start = StartWifiScan;
         ui_config.wifi_connect = ConnectWifi;
+        ui_config.wifi_connect_saved = ConnectSavedWifi;
         ui_config.wifi_current = CurrentWifi;
         ui_config.wifi_saved_list = ListSavedWifi;
         ui_config.wifi_forget = ForgetSavedWifi;

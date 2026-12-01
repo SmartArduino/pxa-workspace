@@ -1,6 +1,7 @@
 #include "ssid_manager.h"
 
 #include <algorithm>
+#include <iterator>
 #include <esp_log.h>
 #include <nvs_flash.h>
 
@@ -15,7 +16,35 @@ SsidManager::SsidManager() {
 SsidManager::~SsidManager() {
 }
 
+std::vector<SsidItem> SsidManager::GetSsidList() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ssid_list_;
+}
+
+std::vector<std::string> SsidManager::GetSsidNames() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> names;
+    names.reserve(ssid_list_.size());
+    for (const auto& item : ssid_list_) names.push_back(item.ssid);
+    return names;
+}
+
+bool SsidManager::FindPassword(const std::string& ssid, std::string& password) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto item = std::find_if(ssid_list_.begin(), ssid_list_.end(),
+        [&](const SsidItem& saved) { return saved.ssid == ssid; });
+    if (item == ssid_list_.end()) return false;
+    password = item->password;
+    return true;
+}
+
+bool SsidManager::Empty() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ssid_list_.empty();
+}
+
 void SsidManager::Clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
     ssid_list_.clear();
     SaveToNvs();
 }
@@ -84,27 +113,31 @@ void SsidManager::SaveToNvs() {
 }
 
 void SsidManager::AddSsid(const std::string& ssid, const std::string& password) {
-    for (auto& item : ssid_list_) {
-        ESP_LOGI(TAG, "compare [%s:%d] [%s:%d]", item.ssid.c_str(), item.ssid.size(), ssid.c_str(), ssid.size());
-        if (item.ssid == ssid) {
-            ESP_LOGW(TAG, "SSID %s already exists, overwrite it", ssid.c_str());
-            item.password = password;
-            SaveToNvs();
-            return;
-        }
-    }
+    StoreSsid(ssid, password, false);
+}
 
-    if (ssid_list_.size() >= MAX_WIFI_SSID_COUNT) {
-        ESP_LOGW(TAG, "SSID list is full, pop one");
-        ssid_list_.pop_back();
+void SsidManager::SetDefaultSsid(const std::string& ssid, const std::string& password) {
+    StoreSsid(ssid, password, true);
+}
+
+void SsidManager::StoreSsid(const std::string& ssid, const std::string& password, bool preferred) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto item = std::find_if(ssid_list_.begin(), ssid_list_.end(),
+        [&](const SsidItem& saved) { return saved.ssid == ssid; });
+    if (item == ssid_list_.end()) {
+        if (ssid_list_.size() >= MAX_WIFI_SSID_COUNT) ssid_list_.pop_back();
+        ssid_list_.insert(ssid_list_.begin(), {ssid, password});
+    } else {
+        if (item->password == password && (!preferred || item == ssid_list_.begin())) return;
+        item->password = password;
+        if (preferred) std::rotate(ssid_list_.begin(), item, std::next(item));
     }
-    // Add the new ssid to the front of the list
-    ssid_list_.insert(ssid_list_.begin(), {ssid, password});
     SaveToNvs();
 }
 
 void SsidManager::RemoveSsid(int index) {
-    if (index < 0 || index >= ssid_list_.size()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (index < 0 || static_cast<size_t>(index) >= ssid_list_.size()) {
         ESP_LOGW(TAG, "Invalid index %d", index);
         return;
     }
@@ -112,14 +145,20 @@ void SsidManager::RemoveSsid(int index) {
     SaveToNvs();
 }
 
+bool SsidManager::RemoveSsid(const std::string& ssid) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto item = std::find_if(ssid_list_.begin(), ssid_list_.end(),
+        [&](const SsidItem& saved) { return saved.ssid == ssid; });
+    if (item == ssid_list_.end()) return false;
+    ssid_list_.erase(item);
+    SaveToNvs();
+    return true;
+}
+
 void SsidManager::SetDefaultSsid(int index) {
-    if (index < 0 || index >= ssid_list_.size()) {
-        ESP_LOGW(TAG, "Invalid index %d", index);
-        return;
-    }
-    // Move the ssid at index to the front of the list
-    auto item = ssid_list_[index];
-    ssid_list_.erase(ssid_list_.begin() + index);
-    ssid_list_.insert(ssid_list_.begin(), item);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (index <= 0 || static_cast<size_t>(index) >= ssid_list_.size()) return;
+    auto item = ssid_list_.begin() + index;
+    std::rotate(ssid_list_.begin(), item, std::next(item));
     SaveToNvs();
 }

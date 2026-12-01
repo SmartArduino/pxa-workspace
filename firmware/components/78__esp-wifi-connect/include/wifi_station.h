@@ -21,9 +21,7 @@ enum class WifiPowerSaveLevel {
 
 struct WifiApRecord {
     std::string ssid;
-    std::string password;
     int channel;
-    wifi_auth_mode_t authmode;
     uint8_t bssid[6];
 };
 
@@ -55,6 +53,7 @@ public:
     // Enqueue a copied request; true means accepted. OnConnected/IP reports
     // readiness later, without blocking the caller on NVS or the radio driver.
     bool Connect(const std::string& ssid, const std::string& password);
+    bool ConnectSaved(const std::string& ssid);
     void Start();
     void Stop();
     bool IsConnected();
@@ -80,7 +79,11 @@ private:
     std::atomic<bool> manual_connect_pending_{false};
     std::atomic<uint32_t> connect_generation_{0};
     bool manual_disconnect_pending_ = false;
+    bool manual_joining_ = false;
+    bool link_ready_ = false;
     std::atomic<bool> connecting_{false};
+    std::string selected_ssid_;
+    std::string selected_password_;
     esp_netif_t* station_netif_ = nullptr;
     std::string ssid_;
     std::string password_;
@@ -93,6 +96,7 @@ private:
     int scan_min_interval_microseconds_ = 10 * 1000 * 1000;   // Default 10 seconds
     int scan_max_interval_microseconds_ = 300 * 1000 * 1000;  // Default 5 minutes
     int scan_current_interval_microseconds_ = 10 * 1000 * 1000;  // Current interval
+    int64_t retry_deadline_us_ = 0;
     std::function<void(const std::string& ssid)> on_connect_;
     std::function<void(const std::string& ssid)> on_connected_;
     std::function<void(int reason)> on_disconnected_;
@@ -105,8 +109,15 @@ private:
 
     void HandleScanResult();
     void ScheduleScan();
+    bool ArmRetryTimer(int64_t delay_us);
+    void StartAutomaticScan();
+    void HandleRetryTimer();
     void StartConnect();
-    void ConnectNow(const std::string& ssid, const std::string& password);
+    bool TrySavedConnection(const WifiApRecord& ap);
+    bool QueueConnection(const std::string& ssid, const std::string* password);
+    void ConnectNow(std::string ssid, std::string password);
+    void StartSelectedConnection();
+    void ClearSelection();
     static void ControlEventHandler(void*, esp_event_base_t, int32_t, void*);
     void UpdateScanInterval();  // Exponential backoff for scan interval
     static void WifiEventHandler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);

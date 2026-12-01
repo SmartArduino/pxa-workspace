@@ -79,6 +79,7 @@ public:
     std::string GetMacAddress() const;
     bool ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh = false);
     bool Connect(const std::string& ssid, const std::string& password);
+    bool ConnectSaved(const std::string& ssid);
 
     // ==================== Config AP Mode ====================
     
@@ -107,6 +108,7 @@ private:
     ~WifiManager();
 
     void NotifyEvent(WifiEvent event, const std::string& data = "");
+    bool QueueConnection(const std::string& ssid, const std::string* password);
 
     WifiManagerConfig config_;
     std::unique_ptr<WifiStation> station_;

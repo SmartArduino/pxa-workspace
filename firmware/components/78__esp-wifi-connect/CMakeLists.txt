@@ -38,3 +38,9 @@ else()
     )
 endif()
 
+if(PXA_BOARD STREQUAL "doit-gamekit-2")
+    # Keep station selection and credential management within the factory
+    # image budget. Packet processing lives in the ESP-IDF Wi-Fi driver.
+    set_property(SOURCE wifi_station.cc ssid_manager.cc APPEND PROPERTY COMPILE_OPTIONS -Os)
+endif()
+

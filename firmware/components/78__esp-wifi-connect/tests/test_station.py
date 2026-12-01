@@ -14,6 +14,7 @@ STUB = r'''
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 using esp_err_t=int;
@@ -47,7 +48,7 @@ inline const char* WIFI_EVENT="wifi";
 inline const char* IP_EVENT="ip";
 constexpr int ESP_EVENT_ANY_ID=-1, WIFI_EVENT_STA_START=1, WIFI_EVENT_SCAN_DONE=2;
 constexpr int WIFI_EVENT_STA_DISCONNECTED=3, WIFI_EVENT_STA_CONNECTED=4, IP_EVENT_STA_GOT_IP=5;
-constexpr int WIFI_REASON_ASSOC_LEAVE=8;
+constexpr int WIFI_REASON_ASSOC_LEAVE=8, WIFI_REASON_NO_AP_FOUND=201, WIFI_REASON_AUTH_FAIL=202;
 #define ESP_EVENT_DEFINE_BASE(name) const char* name=#name
 struct Registration{esp_event_base_t base;int id;Handler fn;void* owner;};
 inline std::vector<Registration*> registrations;
@@ -74,15 +75,34 @@ inline void pump(){
 struct esp_timer_create_args_t {void(*callback)(void*);void* arg;int dispatch_method;const char* name;bool skip_unhandled_events;};
 using esp_timer_handle_t=int*;
 constexpr int ESP_TIMER_TASK=0;
-inline int64_t esp_timer_get_time(){return 1000000;}
-inline int esp_timer_create(const esp_timer_create_args_t*,esp_timer_handle_t* h){*h=new int(0);return ESP_OK;}
-inline int esp_timer_stop(esp_timer_handle_t){return ESP_OK;}
-inline int esp_timer_delete(esp_timer_handle_t h){delete h;return ESP_OK;}
+inline int64_t fake_now=1000000, timer_delay=0;
+inline esp_timer_create_args_t retry_timer{};
+inline int64_t esp_timer_get_time(){return fake_now;}
+inline int esp_timer_create(const esp_timer_create_args_t* args,esp_timer_handle_t* h){
+ retry_timer=*args;*h=new int(0);return ESP_OK;
+}
+inline int esp_timer_stop(esp_timer_handle_t){timer_delay=0;return ESP_OK;}
+inline int esp_timer_delete(esp_timer_handle_t h){delete h;retry_timer={};return ESP_OK;}
 inline int scan_rearms=0;
-inline int esp_timer_start_once(esp_timer_handle_t,int64_t){++scan_rearms;return ESP_OK;}
+inline int esp_timer_start_once(esp_timer_handle_t,int64_t delay){
+ timer_delay=delay;if(delay!=2000000&&delay!=30000000)++scan_rearms;return ESP_OK;
+}
+inline void expire_timer(){
+ assert(timer_delay&&retry_timer.callback);fake_now+=timer_delay;timer_delay=0;
+ retry_timer.callback(retry_timer.arg);pump();
+}
 using nvs_handle_t=int;
-constexpr int NVS_READONLY=0;
-inline int nvs_open(const char*,int,int*){return ESP_FAIL;}
+constexpr int NVS_READONLY=0,NVS_READWRITE=1;
+inline std::map<std::string,std::string> nvs_strings;
+inline int saves=0;
+inline int nvs_open(const char*,int,int* h){*h=1;return ESP_OK;}
+inline int nvs_set_str(int,const char* key,const char* value){nvs_strings[key]=value;return ESP_OK;}
+inline int nvs_erase_key(int,const char* key){nvs_strings.erase(key);return ESP_OK;}
+inline int nvs_commit(int){++saves;return ESP_OK;}
+inline int nvs_get_str(int,const char* key,char* value,size_t* length){
+ const auto i=nvs_strings.find(key);if(i==nvs_strings.end()||*length<i->second.size()+1)return ESP_FAIL;
+ *length=i->second.size()+1;std::memcpy(value,i->second.c_str(),*length);return ESP_OK;
+}
 inline int nvs_get_i8(int,const char*,int8_t*){return ESP_FAIL;}
 inline int nvs_get_u8(int,const char*,uint8_t*){return ESP_FAIL;}
 inline void nvs_close(int){}
@@ -92,42 +112,61 @@ constexpr int WIFI_IF_STA=0, WIFI_MODE_STA=0, WIFI_AUTH_OPEN=0;
 struct wifi_ap_record_t {uint8_t ssid[33]{};int8_t rssi=-40;int authmode=1;uint8_t bssid[6]{};uint8_t primary=1;};
 struct wifi_config_t {struct {uint8_t ssid[32],password[64];int listen_interval,channel;uint8_t bssid[6];bool bssid_set;}sta;};
 struct wifi_event_sta_disconnected_t {int reason;};
+struct wifi_event_sta_connected_t {uint8_t ssid[32];uint8_t ssid_len;};
 using wifi_ps_type_t=int;
 constexpr int WIFI_PS_MAX_MODEM=0,WIFI_PS_MIN_MODEM=1,WIFI_PS_NONE=2;
-inline int radio_connects=0,radio_disconnects=0,radio_scans=0,radio_configs=0,saves=0;
-inline int configure_result=ESP_OK;
+inline int radio_connects=0,radio_disconnects=0,radio_scans=0,radio_configs=0;
+inline int configure_result=ESP_OK, scan_start_result=ESP_OK;
+inline bool linked=false, drop_leave_event=false;
 inline wifi_config_t last_config{};
-inline int esp_wifi_set_config(int,const wifi_config_t* c){++radio_configs;last_config=*c;return configure_result;}
-inline int esp_wifi_disconnect(){++radio_disconnects;wifi_event_sta_disconnected_t e{8};return esp_event_post(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&e,sizeof(e),0);}
+inline int esp_wifi_set_config(int,const wifi_config_t* c){
+ ++radio_configs;if(linked)return ESP_ERR_WIFI_STATE;last_config=*c;return configure_result;
+}
+inline int esp_wifi_disconnect(){
+ ++radio_disconnects;linked=false;if(drop_leave_event)return ESP_OK;
+ wifi_event_sta_disconnected_t e{8};return esp_event_post(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&e,sizeof(e),0);
+}
 inline int connect_result=ESP_OK;
 inline int esp_wifi_connect(){++radio_connects;return connect_result;}
-inline int esp_wifi_scan_start(void*,bool){++radio_scans;return ESP_OK;}
+inline int esp_wifi_scan_start(void*,bool){++radio_scans;return scan_start_result;}
 inline int esp_wifi_scan_stop(){return ESP_OK;}
 inline int esp_wifi_stop(){return ESP_OK;}
 inline int esp_wifi_start(){return ESP_OK;}
 inline int esp_wifi_set_mode(int){return ESP_OK;}
 inline int esp_wifi_set_max_tx_power(int){return ESP_OK;}
 inline int esp_wifi_set_ps(int){return ESP_OK;}
-inline std::string visible_ssid="example-net";
+inline std::string visible_ssid="example-net", weaker_ssid;
 inline int scan_record_reads=0;
-inline int esp_wifi_scan_get_ap_num(uint16_t* n){*n=visible_ssid.empty()?0:1;return ESP_OK;}
-inline int esp_wifi_scan_get_ap_records(uint16_t*,wifi_ap_record_t* a){++scan_record_reads;*a={};std::strcpy(reinterpret_cast<char*>(a->ssid),visible_ssid.c_str());return ESP_OK;}
-inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* a){*a={};return ESP_OK;}
+inline int esp_wifi_scan_get_ap_num(uint16_t* n){*n=visible_ssid.empty()?0:(weaker_ssid.empty()?1:2);return ESP_OK;}
+inline int esp_wifi_scan_get_ap_records(uint16_t* n,wifi_ap_record_t* a){
+ ++scan_record_reads;*a={};std::strcpy(reinterpret_cast<char*>(a->ssid),visible_ssid.c_str());
+ if(*n>1){a[1]={};a[1].rssi=-70;std::strcpy(reinterpret_cast<char*>(a[1].ssid),weaker_ssid.c_str());}
+ return ESP_OK;
+}
+inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* a){*a={};return linked?ESP_OK:ESP_FAIL;}
 using esp_netif_t=int;
 inline auto esp_netif_create_default_wifi_sta(){return new int(0);}
 inline void esp_netif_destroy_default_wifi(esp_netif_t* n){delete n;}
 struct ip_event_got_ip_t{struct {uint32_t ip;}ip_info;};
+inline void join_current() {
+ wifi_event_sta_connected_t association{};
+ while(association.ssid_len<sizeof(association.ssid)&&last_config.sta.ssid[association.ssid_len]) ++association.ssid_len;
+ std::memcpy(association.ssid,last_config.sta.ssid,association.ssid_len);
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,&association);
+ linked=true;
+ ip_event_got_ip_t ip{};deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);
+}
+inline void lose_link(wifi_event_sta_disconnected_t& reason) {
+ linked=false;
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&reason);
+}
 inline const char* esp_ip4addr_ntoa(const uint32_t*,char* out,size_t n){std::snprintf(out,n,"192.0.2.1");return out;}
 '''
 
 TEST = r'''
 #include "wifi_station.h"
 #include "ssid_manager.h"
-SsidManager::SsidManager()=default;
-SsidManager::~SsidManager()=default;
-void SsidManager::AddSsid(const std::string& ssid,const std::string& password){
- ++saves;ssid_list_={{ssid,password}};
-}
+#include <thread>
 int main(){
  {
  WifiStation station;station.Start();
@@ -141,17 +180,17 @@ int main(){
  deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
  assert(radio_connects==0); // A stale background scan cannot override explicit selection.
  pump();
- assert(radio_connects==1 && radio_configs==1 && radio_disconnects==1 && saves==1);
+ assert(radio_connects==1 && radio_configs==1 && radio_disconnects==0 && saves==0);
  assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="example-net");
  assert(std::string(reinterpret_cast<char*>(last_config.sta.password))=="test-password");
- // pump delivered the intentional disconnect too: it must not start a second join.
- ip_event_got_ip_t ip{};deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);
+ // The first join did not unnecessarily disconnect the idle driver.
+ join_current();
  assert(station.IsConnected());
  deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
  assert(radio_connects==1); // A healthy connection survives background scan completion.
  assert(station.Connect("example-net","test-password"));pump();
  assert(radio_connects==1 && saves==1); // Selecting the same connected network is harmless.
- wifi_event_sta_disconnected_t dropped{203};deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&dropped);
+ wifi_event_sta_disconnected_t dropped{203};lose_link(dropped);
  assert(radio_connects==2); // A real disconnect still retries.
  fail_post=true;assert(!station.Connect("second-net","test-password"));fail_post=false;
  assert(station.Connect("second-net","test-password"));
@@ -159,7 +198,7 @@ int main(){
  assert(station.Connect("third-net","test-password"));pump();
  assert(radio_connects==3);
  assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="third-net"); // No stale request after stop/start.
- deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);
+ join_current();
  configure_result=ESP_FAIL;assert(station.Connect("failed-net","test-password"));pump();
  configure_result=ESP_OK;assert(station.Connect("recovery-net","test-password"));pump();
  assert(radio_connects==4); // Backend failure releases admission for another request.
@@ -184,7 +223,7 @@ int main(){
  assert(std::string(reinterpret_cast<char*>(last_config.sta.password))=="saved-password");
  const int scans=radio_scans;
  assert(station.ScanNetworks(&networks,true) && radio_scans==scans);
- ip_event_got_ip_t ip{};deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);
+ join_current();
  assert(station.ScanNetworks(&networks,true));
  assert(station.IsConnected() && radio_connects==before+1);
  }
@@ -207,24 +246,24 @@ int main(){
  WifiStation station;station.Start();int notifications=0;
  station.OnDisconnected([&](int){++notifications;});
  assert(station.Connect("doit-6","saved-password"));pump();
- ip_event_got_ip_t ip{};deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);
+ join_current();
  const int joins=radio_connects,retries=scan_rearms;
  wifi_event_sta_disconnected_t lost{203};
- for(int i=0;i<5;++i){deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&lost);assert(radio_connects==joins+i+1);}
- deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&lost);
+ for(int i=0;i<5;++i){lose_link(lost);assert(radio_connects==joins+i+1);}
+ lose_link(lost);
  assert(radio_connects==joins+5&&scan_rearms==retries+1&&notifications==1);
  visible_ssid="doit-6";wait_hook=[]{deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);};
  std::vector<WifiNetwork> networks;
  assert(station.ScanNetworks(&networks,true)&&radio_connects==joins+6);
- deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);assert(station.IsConnected());
+ join_current();assert(station.IsConnected());
  // An immediate driver error produces no later disconnect event. It must
  // re-arm scanning instead of leaving the admission flag stuck forever.
  const int rearmed=scan_rearms,attempts=radio_connects;connect_result=ESP_FAIL;
- deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&lost);connect_result=ESP_OK;
+ lose_link(lost);connect_result=ESP_OK;
  assert(radio_connects==attempts+1&&scan_rearms==rearmed+1);
  assert(station.ScanNetworks(&networks,true)&&radio_connects==attempts+2);
  // Exhaust the new attempt, then fail automatic configuration/start calls.
- for(int i=0;i<6;++i)deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&lost);
+ for(int i=0;i<6;++i)lose_link(lost);
  const int before_auto=radio_connects,before_timer=scan_rearms;
  configure_result=ESP_FAIL;
  assert(station.ScanNetworks(&networks,true));configure_result=ESP_OK;
@@ -234,9 +273,125 @@ int main(){
  assert(radio_connects==before_auto+1&&scan_rearms==before_timer+2);
  assert(station.ScanNetworks(&networks,true)&&radio_connects==before_auto+2);
  }
+ {
+ WifiStation station; station.Start();
+ assert(station.Connect("old-network","old-password")); pump();
+ join_current();
+ const int joins=radio_connects;
+ SsidManager::GetInstance().AddSsid("selected-network","new-password");
+ assert(station.ConnectSaved("selected-network"));
+ // Deliver the control request while keeping its asynchronous leave queued.
+ auto control=events.front(); events.erase(events.begin());
+ deliver(control.base,control.id,control.data.data());
+ assert(radio_connects==joins);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="old-network");
+ ip_event_got_ip_t old_ip{};deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&old_ip);
+ assert(!station.Connect("other-network","password"));
+ pump(); assert(radio_connects==joins+1);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.password))=="new-password");
+ assert(!station.IsConnected());
+ deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&old_ip);
+ assert(!station.IsConnected());
+ join_current(); assert(station.IsConnected());
+ assert(SsidManager::GetInstance().GetSsidList().front().ssid=="selected-network");
+ assert(station.Connect("unreachable-network","unused")); pump();
+ assert(nvs_strings.at("ssid")=="selected-network" && nvs_strings.at("password")=="new-password");
+ assert(std::none_of(nvs_strings.begin(),nvs_strings.end(),[](const auto& value){return value.second=="unreachable-network";}));
+ }
+ {
+ // A newly started station uses the last successful selection first. A failed
+ // manual selection above did not displace it; retry exhaustion falls back.
+ WifiStation station;station.Start();visible_ssid="old-network";weaker_ssid="selected-network";
+ std::vector<WifiNetwork> networks;assert(station.ScanNetworks(&networks,true));
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="selected-network");
+ wifi_event_sta_disconnected_t lost{203};
+ for(int i=0;i<6;++i)lose_link(lost);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="old-network");
+ weaker_ssid.clear();
+ }
+ {
+ WifiStation station;station.Start();
+ std::vector<WifiNetwork> networks;assert(station.ScanNetworks(&networks,true));
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="old-network");
+ }
  wait_hook={};
+ {
+ auto& store=SsidManager::GetInstance();
+ store.Clear();
+ WifiStation station;station.Start();
+ const int scans=radio_scans;
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ assert(radio_scans==scans && !timer_delay);
+ assert(station.ConnectSaved("forgotten-network"));pump();
+ assert(!station.IsConnected() && !timer_delay);
+ store.AddSsid("preferred","secret");
+ store.AddSsid("fallback","other-secret");
+ store.SetDefaultSsid("preferred","secret");
+ visible_ssid="preferred";weaker_ssid="fallback";
+ scan_start_result=ESP_FAIL;
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ assert(timer_delay);
+ scan_start_result=ESP_OK;
+ expire_timer();
+ deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="preferred");
+ wifi_event_sta_disconnected_t bad_auth{WIFI_REASON_AUTH_FAIL};
+ lose_link(bad_auth);
+ lose_link(bad_auth);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="fallback");
+ join_current();
+ // A Hosted switch still proceeds if its leave event is lost.
+ drop_leave_event=true;
+ assert(station.ConnectSaved("preferred"));pump();
+ assert(timer_delay==2000000);
+ expire_timer();
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="preferred");
+ // No DHCP result must release the selection for another request.
+ assert(timer_delay==30000000);
+ expire_timer();
+ assert(timer_delay>0 && !station.IsConnected());
+ assert(station.ConnectSaved("fallback"));pump();join_current();
+ drop_leave_event=false;
+ assert(station.IsConnected());
+ }
+ {
+ // Association without DHCP must still try the next saved AP.
+ WifiStation station;station.Start();
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="fallback");
+ assert(timer_delay==30000000);
+ expire_timer();
+ assert(timer_delay==1000000);
+ expire_timer();
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="preferred");
+ join_current();
+ assert(station.IsConnected() && !timer_delay);
+ }
+ {
+ auto& store=SsidManager::GetInstance();
+ store.Clear();
+ store.AddSsid("a","pass-a");store.AddSsid("b","pass-b");store.AddSsid("c","pass-c");
+ const auto snapshot=store.GetSsidList();
+ store.SetDefaultSsid("a","pass-a");
+ assert(snapshot[0].ssid=="c" && snapshot[1].ssid=="b" && snapshot[2].ssid=="a");
+ assert(store.RemoveSsid(snapshot[1].ssid) && !store.RemoveSsid(snapshot[1].ssid));
+ std::thread selecting([&] {
+   for(int i=0;i<250;++i) {
+     const std::string chosen=i%2?"c":"a";
+     store.SetDefaultSsid(chosen,"pass-"+chosen);
+   }
+ });
+ for(int i=0;i<250;++i) {
+   const auto view=store.GetSsidList();
+   assert(view.size()==2 && view[0].ssid!=view[1].ssid);
+   for(const auto& saved:view) assert(saved.ssid!="b" && saved.password=="pass-"+saved.ssid);
+ }
+ selecting.join();
+ assert(nvs_strings.at("ssid")=="c" && !nvs_strings.count("ssid2"));
+ }
  assert(registrations.empty());
- puts("Station: saved-network auto join after UI scans, single-consumer results, retry scheduling, association isolation, link-loss retries, driver errors and recovery passed");
+ puts("Station: saved credential switching, single-consumer scan, late DHCP, retry backoff, DHCP timeouts and fallback passed");
 }
 '''
 
@@ -254,10 +409,10 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('#include "fake.h"\n')
         (out / 'test.cpp').write_text(TEST)
-        subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++17', '-g',
+        subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++17', '-pthread', '-g',
                         '-fsanitize=address,undefined', '-I', str(out),
                         '-I', str(component / 'include'),
-                        str(component / 'wifi_station.cc'), str(out / 'test.cpp'),
+                        str(component / 'wifi_station.cc'), str(component / 'ssid_manager.cc'), str(out / 'test.cpp'),
                         '-o', str(out / 'test')], check=True)
         subprocess.run([str(out / 'test')], check=True)
 

@@ -218,6 +218,14 @@ bool WifiManager::ScanNetworks(std::vector<WifiNetwork>* networks, bool force_re
 }
 
 bool WifiManager::Connect(const std::string& ssid, const std::string& password) {
+    return QueueConnection(ssid, &password);
+}
+
+bool WifiManager::ConnectSaved(const std::string& ssid) {
+    return QueueConnection(ssid, nullptr);
+}
+
+bool WifiManager::QueueConnection(const std::string& ssid, const std::string* password) {
     WifiStation* station = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -225,7 +233,7 @@ bool WifiManager::Connect(const std::string& ssid, const std::string& password) 
             return false;
         station = station_.get();
     }
-    return station->Connect(ssid, password);
+    return password != nullptr ? station->Connect(ssid, *password) : station->ConnectSaved(ssid);
 }
 
 std::string WifiManager::GetMacAddress() const {
