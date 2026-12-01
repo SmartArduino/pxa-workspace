@@ -1133,7 +1133,7 @@ void Esp32S31Korvo1Hardware::PublishStatus() {
 
     pxsys_system_status_snapshot_t status;
     pxsys_system_status_snapshot_init(&status);
-    (void)pxa_system_clock_update_status(&status);
+    (void)pxa_board_update_status(&status);
 
     const bool wifi_ready = wifi_initialized_.load();
     const bool wifi_enabled = wifi_ready && wifi_enabled_.load();

@@ -1252,7 +1252,7 @@ void SensecapWatcherHardware::PublishStatus() {
     if (system_ == nullptr) return;
     pxsys_system_status_snapshot_t status;
     pxsys_system_status_snapshot_init(&status);
-    (void)pxa_system_clock_update_status(&status);
+    (void)pxa_board_update_status(&status);
     uint8_t battery_percent = 0;
     if (battery_.GetPercent(&battery_percent)) {
         status.battery_valid = 1;

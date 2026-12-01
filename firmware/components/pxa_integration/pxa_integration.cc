@@ -41,6 +41,11 @@
 #include <pxsys/standard_system.h>
 
 #include "pxa_board_api.h"
+#include "pxa_bluetooth.h"
+#if PXA_GUEST_BLUETOOTH
+#include <pxa/pxa_esp_bluetooth.h>
+#include <pxsys/bluetooth_guest.h>
+#endif
 #include "wifi_manager.h"
 #include "ssid_manager.h"
 #include "sdkconfig.h"
@@ -1503,7 +1508,7 @@ bool CreateSystem(const pxa_board_port_t* board,
 
     pxsys_standard_system_config_t system_config;
     pxsys_standard_system_config_init(&system_config);
-    if (!pxa_system_clock_update_status(&system_config.initial_system_status))
+    if (!pxa_board_update_status(&system_config.initial_system_status))
         return false;
     system_config.max_apps = profile->max_apps;
     system_config.max_instances = profile->max_instances;
@@ -1534,6 +1539,14 @@ bool CreateSystem(const pxa_board_port_t* board,
     system_config.set_network_enabled = board->set_network_enabled;
     system_config.control_context = board->context;
     system_config.set_level = board->set_level;
+#if PXA_BLUETOOTH_AVAILABLE
+    system_config.set_toggle = pxa_bluetooth_set_toggle;
+#endif
+#if PXA_GUEST_BLUETOOTH
+    static pxa_bluetooth_backend_t guest_bluetooth;
+    if (pxsys_bt_guest_backend_init(pxa_bluetooth_provider(), &guest_bluetooth) == PXSYS_STATUS_OK)
+        pxa_esp_bluetooth_set_backend(&guest_bluetooth);
+#endif
     status = pxsys_standard_system_create(&system_config, &g_system);
     if (status != PXSYS_STATUS_OK) {
         ESP_LOGE(kTag, "Standard system failed: %s", pxsys_status_name(status));
@@ -1678,6 +1691,9 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.performance_set = DeveloperSet;
 #if CONFIG_PXADB_LAN
         ui_config.pxadb_lan_endpoint = pxadb::ReadLanEndpoint;
+#endif
+#if PXA_BLUETOOTH_AVAILABLE
+        ui_config.bluetooth = pxa_bluetooth_provider();
 #endif
         ui_config.wifi_scan = ScanWifi;
         ui_config.wifi_scan_start = StartWifiScan;
@@ -1847,6 +1863,9 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
 }
 
 extern "C" void pxa_integration_stop(void) {
+#if PXA_BLUETOOTH_AVAILABLE
+    (void)pxa_bluetooth_set_toggle(nullptr, PXSYS_TOGGLE_BLUETOOTH, 0);
+#endif
     if (g_status_observer_registered && g_system != nullptr) {
         (void)pxsys_system_status_service_unsubscribe(
             pxsys_standard_system_status(g_system), nullptr, SaveLevels);

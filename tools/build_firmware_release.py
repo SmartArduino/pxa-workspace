@@ -96,6 +96,47 @@ def config(board: Path, name: str, default: str) -> str:
     return default
 
 
+def bluetooth_notices(build: Path, idf: Path, chip: str) -> str:
+    config_values = json.loads((build / 'config/sdkconfig.json').read_text())
+    if chip not in ('esp32s3', 'esp32s31') or not config_values.get('BT_ENABLED'):
+        return ''
+    bt = idf / 'components/bt'
+    controller = (bt / 'controller/lib_esp32c3_family' if chip == 'esp32s3' else
+                  bt / 'controller/lib_esp32s31/esp32s31-bt-lib')
+    documents = [idf / 'LICENSE', controller / 'LICENSE', controller / 'README.md']
+    if chip == 'esp32s31':
+        documents.append(controller / 'NOTICE')
+    if config_values.get('ESP_COEX_SW_COEXIST_ENABLE'):
+        coexist = idf / 'components/esp_coex/lib'
+        documents.extend([coexist / 'LICENSE', coexist / 'README.md'])
+    headers = set()
+    if config_values.get('BT_NIMBLE_ENABLED'):
+        nimble = bt / 'host/nimble/nimble'
+        documents.extend([nimble / 'LICENSE', nimble / 'NOTICE'])
+        headers.add(nimble / 'porting/nimble/include/os/queue.h')
+    compiled = json.loads((build / 'compile_commands.json').read_text())
+    for entry in compiled:
+        source = Path(entry['file'])
+        if source.is_relative_to(bt):
+            headers.add(source)
+    if any(path.is_relative_to(bt / 'common/tinycrypt') for path in headers):
+        documents.append(bt / 'common/tinycrypt/LICENSE')
+    sections = [f'{path.relative_to(idf)}\n\n{path.read_text().strip()}' for path in documents]
+    # Keep original host-source notices, including the FreeBSD mbuf grant.
+    seen = set()
+    header_comment = re.compile(r'\s*(/\*.*?\*/|//[^\n]*(?:\n[ \t]*//[^\n]*)*)', re.S)
+    for path in sorted(headers):
+        source = path.read_text(errors='replace')
+        offset = 0
+        while comment := header_comment.match(source, offset):
+            offset = comment.end()
+            notice = comment[1]
+            if notice not in seen and re.search(r'copyright|license', notice, re.I):
+                sections.append(f'{path.relative_to(idf)}\n\n{notice}')
+                seen.add(notice)
+    return '\n\n'.join(sections) + '\n'
+
+
 def store_profile_release(header: Path) -> str:
     """Read the capability snapshot advertised by these firmware sources.
 
@@ -144,16 +185,26 @@ def build_board(args, name: str, version: str) -> dict:
     package_root = Path(config(board, 'CONFIG_PXA_BUILTIN_PACKAGE_ROOT', 'system/pxa/builtin'))
     if package_root.is_absolute() or '..' in package_root.parts:
         raise ValueError('Invalid factory package root')
+    # Provision LittleFS at the location the built firmware actually uses.
+    partition_csv = subprocess.check_output([
+        str(args.idf_python), str(Path(description['idf_path']) /
+                                  'components/partition_table/gen_esp32part.py'),
+        '--quiet', str(build / flash['partition-table']['file'])], text=True)
     partitions = []
-    for row in csv.reader(line for line in (board / 'partitions.csv').read_text().splitlines()
+    for row in csv.reader(line for line in partition_csv.splitlines()
                           if line.strip() and not line.lstrip().startswith('#')):
         partitions.append(dict(name=row[0].strip(), offset=byte_size(row[3]), size=byte_size(row[4])))
     storage = next(row for row in partitions if row['name'] == label)
+    notices = bluetooth_notices(build, Path(description['idf_path']), chip)
     font_name = 'pxa_sans_sc_common.woff' if storage['size'] < 4 * 1024**2 else 'noto_sans_cjk_common.ttf'
     font_source = ROOT / ('factory/variants/compact-fonts' if font_name.endswith('.woff') else 'factory/base/system/fonts') / font_name
     name_max = int(config(board, 'CONFIG_LITTLEFS_OBJ_NAME_LEN', '192'))
     with tempfile.TemporaryDirectory(prefix='pxa-release-factory-') as temporary:
         files = Path(temporary)
+        if notices:
+            license_dir = files / 'system/licenses'
+            license_dir.mkdir(parents=True)
+            (license_dir / 'bluetooth.txt').write_text(notices)
         # Expanded package comes from the same builder output as the published
         # container. Never rebuild/sign an unknown digest for the factory image.
         if any(p.is_symlink() for p in package.rglob('*')):
@@ -210,6 +261,12 @@ def build_board(args, name: str, version: str) -> dict:
                   store_host_profile=profile,
                   merged=dict(file=merged.name, bytes=merged.stat().st_size, sha256=sha(merged)),
                   application=dict(file=app_name, bytes=app_region['size'], sha256=app_region['sha256']))
+    notice_file = args.output / f'pxa-firmware-{version}-{name}-bluetooth-notices.txt'
+    if notices:
+        notice_file.write_text(notices)
+        record['bluetooth_notices'] = dict(file=notice_file.name, sha256=sha(notice_file))
+    else:
+        notice_file.unlink(missing_ok=True)
     (destination / 'flash-map.json').write_text(json.dumps(record, indent=2) + '\n')
     port = '/dev/ttyACM2' if name == 'esp-mosaico' else '/dev/ttyACM0'
     before = 'no-reset' if chip == 'esp32s31' else 'default-reset'
@@ -234,6 +291,13 @@ def build_board(args, name: str, version: str) -> dict:
                 '**Korvo migration: the application partition is 0x6f0000 bytes and storage starts at 0x700000. '
                 'Do not write this app image onto the old 4 MiB app layout: it would overwrite existing data. '
                 'Export private data, saves and settings before full provisioning, then restore under the original signing identity.**\n\n')
+        elif name == 'doit-gamekit-2' and storage['offset'] == 0x700000:
+            migration = (
+                '**GameKit 2 大应用布局将 LittleFS 从 0x510000 移至 0x700000。'
+                '向原布局写入应用镜像会覆盖用户数据，迁移前请导出应用、存档和设置。**\n\n'
+                if language == 'zh-CN' else
+                '**GameKit 2 large-app firmware moves LittleFS from 0x510000 to 0x700000. '
+                'Writing this app onto the original layout overwrites user data. Export apps, saves and settings before migration.**\n\n')
         text = (f'# Firmware {version} / {name}\n\n'
                 + f'PXA {record["pxa_version"]} · Store {store["version"]} (sequence {store["release_sequence"]})\n\n'
                 + ('合并固件用于首次安装，会重写存储分区并清除已有应用、存档和设置。包含系统字体与商城，勿用于保留数据的升级。\n\n'
@@ -255,6 +319,8 @@ def build_board(args, name: str, version: str) -> dict:
     # A ZIP is convenient for tools which expect a local map and separate bins.
     archive = args.output / f'pxa-firmware-{version}-{name}.zip'
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+        if notices:
+            out.writestr('BLUETOOTH-NOTICES.txt', notices)
         for path in sorted(destination.iterdir()):
             out.write(path, path.name)
         out.write(merged, merged.name)

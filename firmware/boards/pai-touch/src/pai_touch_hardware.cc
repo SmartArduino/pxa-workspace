@@ -717,7 +717,7 @@ void PaiTouchHardware::PublishStatus() {
     if (system_ == nullptr) return;
     pxsys_system_status_snapshot_t status;
     pxsys_system_status_snapshot_init(&status);
-    (void)pxa_system_clock_update_status(&status);
+    (void)pxa_board_update_status(&status);
     if (battery_ != nullptr) {
         uint8_t level = 0;
         status.battery_valid = battery_->GetBatteryLevel(level);

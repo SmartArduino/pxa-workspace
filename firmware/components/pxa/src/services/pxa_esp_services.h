@@ -28,6 +28,12 @@
 #include "pxa/ui.h"
 #include "pxa/window.h"
 
+#ifdef ESP_PLATFORM
+#include "pxa_bluetooth.h"
+#if PXA_GUEST_BLUETOOTH
+#include "pxa/pxa_esp_bluetooth.h"
+#endif
+#endif
 #include "pxa_esp_net.h"
 #include "pxa_esp_fs_roots.h"
 #include "pxa_esp_app_storage.h"
@@ -93,6 +99,9 @@ typedef struct {
     void *sensor_workspace;
     pxa_haptics_service_t *haptics;
     void *haptics_workspace;
+#if PXA_GUEST_BLUETOOTH
+    pxa_bluetooth_service_t *bluetooth;
+#endif
     pxa_video_service_t *video;
     void *video_workspace;
 #if PXA_ENABLE_WIFI_LOCATION

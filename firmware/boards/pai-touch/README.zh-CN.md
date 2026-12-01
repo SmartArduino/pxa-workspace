@@ -5,6 +5,11 @@
 此目录本身是一个 ESP-IDF component，通过 `PXA_BOARD=pai-touch` 选择。它包含样板
 硬件实现：JD9853 显示屏、CST826 触摸、ADC 按键、电池监测、Wi-Fi 与 JL701 音频。
 
+新配置默认包含 ESP32-S3 的 BLE 发现功能，由 NimBLE Observer 执行扫描。
+用户打开蓝牙时才启动协议栈。默认的 AUTO 模式尊重已有 sdkconfig 的蓝牙配置。
+显式指定时，在独立的 `PXA_FIRMWARE_BUILD_ROOT` 中运行 `tools/firmware.sh`，
+传入 `-DPXA_BLUETOOTH_DISCOVERY=ON` 或 `-DPXA_BLUETOOTH_DISCOVERY=OFF`。
+
 扬声器由 JL701 协处理器经 UART 驱动，板子自身没有 codec。`src/jl701_audio_link.cc`
 拥有这条链路（握手、保活、PCM 节拍与音量），只对外暴露
 `include/jl701_audio_link.h` 中的小接口；`PaiTouchAudio` 把它接成 PXA 音频输出，

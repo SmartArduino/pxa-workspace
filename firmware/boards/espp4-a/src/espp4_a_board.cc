@@ -1158,7 +1158,7 @@ void Board::Status() {
     s.network_type = connected ? PXSYS_NETWORK_WIFI : PXSYS_NETWORK_NONE;
     const int rssi = connected ? wifi.GetRssi() : -100;
     s.network_signal_level = s.wifi_signal_level = !connected ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
-    (void)pxa_system_clock_update_status(&s);
+    (void)pxa_board_update_status(&s);
     (void)pxsys_system_status_service_update(pxsys_standard_system_status(system_), &s);
 }
 bool Board::SetWifi(bool enabled) {

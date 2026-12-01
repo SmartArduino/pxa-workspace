@@ -432,7 +432,7 @@ void Board::PublishStatus() {
         status.wifi_signal_level = status.network_signal_level = !status.wifi_connected ? 0 :
             rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
     }
-    (void)pxa_system_clock_update_status(&status);
+    (void)pxa_board_update_status(&status);
     (void)pxsys_system_status_service_update(pxsys_standard_system_status(system_), &status);
 }
 

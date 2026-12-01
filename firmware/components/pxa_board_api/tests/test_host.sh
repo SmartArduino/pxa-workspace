@@ -11,6 +11,7 @@ for autostart in 0 1; do
   -fsanitize=address,undefined -fno-omit-frame-pointer \
   -I"$tests_dir/stubs" -I"$tests_dir/../include" \
   -I"$project_dir/deps/pxa-system/libpxa/include" \
+  -I"$project_dir/firmware/components/pxa_bluetooth/include" \
   -I"$project_dir/firmware/components/pxa_system_clock/include" \
   -I"$project_dir/deps/pxa-system/system/core/include" \
   -I"$project_dir/deps/pxa-system/system/standard/include" \

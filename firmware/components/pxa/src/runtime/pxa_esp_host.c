@@ -108,7 +108,7 @@
 #define PXA_ESP_HOST_TAG "PxaHost"
 #define PXA_ESP_HOST_MAX_APP_ID PXA_HOST_COMMAND_MAX_IDENTITY_BYTES
 #define PXA_ESP_HOST_MAX_PATH 160
-#define PXA_ESP_HOST_MAX_SERVICES (23 + PXA_VOICE_TRIGGER_SERVICE_COUNT + \
+#define PXA_ESP_HOST_MAX_SERVICES (23 + PXA_GUEST_BLUETOOTH + PXA_VOICE_TRIGGER_SERVICE_COUNT + \
     PXA_PERIPHERALS_SERVICE_COUNT + PXA_NATIVE_EMULATOR_SERVICE_COUNT + PXA_NATIVE_GBA_SERVICE_COUNT)
 #if PXA_ENABLE_PERIPHERALS
 #define PXA_PERIPHERALS_SERVICE_COUNT 1
@@ -1605,6 +1605,16 @@ static pxa_status_t request_runtime_permission_prompt(
                                 pxa_esp_host_locale_is_chinese() ?
                                     "未知权限" : "Unknown permission");
     copy_permission_prompt_text(prompt.scope, sizeof(prompt.scope), scope, "-");
+#if PXA_GUEST_BLUETOOTH
+    if (strcmp(prompt.permission_name, PXA_BLUETOOTH_PERMISSION) == 0 &&
+        strcmp(prompt.scope, PXA_BLUETOOTH_SCOPE) == 0) {
+        const bool chinese = pxa_esp_host_locale_is_chinese();
+        snprintf(prompt.permission_name, sizeof(prompt.permission_name), "%s",
+                 chinese ? "蓝牙扫描" : "Bluetooth discovery");
+        snprintf(prompt.scope, sizeof(prompt.scope), "%s",
+                 chinese ? "附近的设备" : "Nearby devices");
+    }
+#endif
     if (strcmp(prompt.permission_name, PXA_HAPTICS_PERMISSION) == 0) {
         snprintf(prompt.permission_name, sizeof(prompt.permission_name), "%s",
             pxa_esp_host_locale_is_chinese() ? "振动反馈" : "Vibration feedback");
@@ -3595,6 +3605,14 @@ static void host_service_capabilities(pxa_package_activation_profile_t *capabili
         capabilities->service_count =
             (uint16_t)(sizeof(registered_versions) /
                        sizeof(registered_versions[0]));
+#if PXA_GUEST_BLUETOOTH
+        const pxa_bluetooth_backend_t *bt = pxa_esp_bluetooth_backend();
+        if (bt) {
+            service_capabilities[capabilities->service_count++] = (pxa_package_service_capability_t){
+                PXA_BLUETOOTH_SERVICE_ID,
+                {PXA_BLUETOOTH_SERVICE_MAJOR, PXA_BLUETOOTH_SERVICE_MINOR}, bt->capabilities};
+        }
+#endif
         for (index = 0; index < capabilities->service_count; ++index) {
 #ifdef CONFIG_PXA_WASI_LIBC
             if (service_capabilities[index].service == PXA_WASI_SERVICE_ID) {
@@ -4968,6 +4986,9 @@ static void sync_ui_lifecycle(void) {
         const pxa_component_t foreground = effective ? component : PXA_COMPONENT_INVALID;
         pxa_video_service_set_foreground(g_host.activation.services.video, foreground);
         pxa_haptics_service_set_foreground(g_host.activation.services.haptics, foreground);
+#if PXA_GUEST_BLUETOOTH
+        pxa_bluetooth_service_set_foreground(g_host.activation.services.bluetooth, foreground);
+#endif
 #if PXA_ENABLE_PERIPHERALS
         pxa_peripherals_service_set_foreground(g_host.activation.services.peripherals, foreground);
 #endif

@@ -2059,7 +2059,7 @@ void EspMosaicoHardware::PublishStatus() {
     if (system_ == nullptr) return;
     pxsys_system_status_snapshot_t status;
     pxsys_system_status_snapshot_init(&status);
-    (void)pxa_system_clock_update_status(&status);
+    (void)pxa_board_update_status(&status);
     const auto battery = battery_.Get();
     status.battery_valid = battery.valid;
     status.battery_percent = battery.percent;

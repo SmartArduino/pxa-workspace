@@ -15,6 +15,7 @@ Environment:
   --app-source <app-id>=<root>     Source root for one App; it must contain <app-id>/
   PXA_SIGNING_KEY                  Signing key accepted by the package tool
   PXA_STORAGE_PARTITION_LABEL      Override the board's PXA partition label
+  PXA_PARTITION_TABLE              CSV matching the firmware partition layout
   PXA_BUILTIN_PACKAGE_ROOT         Override the board's factory package root
   PXA_LITTLEFS_PYTHON              Existing littlefs-python executable
   PXA_LITTLEFS_VENV                Tool virtual environment when installation is needed
@@ -72,7 +73,7 @@ board="$1"
 shift
 app_ids=("$@")
 board_dir="$project_root/firmware/boards/$board"
-partition_table="$board_dir/partitions.csv"
+partition_table="${PXA_PARTITION_TABLE:-$board_dir/partitions.csv}"
 board_defaults="$board_dir/sdkconfig.defaults"
 
 for app_id in "${app_ids[@]}"; do

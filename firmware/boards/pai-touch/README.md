@@ -6,6 +6,12 @@ This directory is one ESP-IDF component, selected with `PXA_BOARD=pai-touch`.
 It contains the sample hardware implementation: JD9853 display setup, CST826
 touch, ADC buttons, battery monitor, Wi-Fi and JL701 audio.
 
+Fresh builds include BLE discovery through the ESP32-S3 NimBLE observer. The
+Bluetooth setting powers the radio on demand. Existing sdkconfig files keep
+their radio selection in AUTO mode. To explicitly include or omit discovery,
+pass `-DPXA_BLUETOOTH_DISCOVERY=ON` or `OFF` to `tools/firmware.sh` and use a
+fresh `PXA_FIRMWARE_BUILD_ROOT` for that profile.
+
 The speaker is driven by a JL701 coprocessor over UART; the board has no codec
 of its own. `src/jl701_audio_link.cc` owns that transport (handshake,
 keep-alive, PCM pacing and volume) behind the small API in

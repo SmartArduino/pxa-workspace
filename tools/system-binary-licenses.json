@@ -199,5 +199,49 @@
     "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "selected": "BSD-2-Clause",
     "evidence": "Espressif esp_h264 1.5.1 bundles Cisco OpenH264 v2.2.0. Preserve vendor license and upstream attribution. The P4 camera uses the Apache-2.0 hardware encoder and the linker selects no objects from this software archive."
+  },
+  {
+    "root": "idf",
+    "archive_pattern": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/libble_app\\.a",
+    "archive_sha256": "e9f0b462e5deaca7da82d91d0cbeaca54d9b3f97e25b033a8597eca72a06ebc6",
+    "license": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "Apache-2.0",
+    "evidence": "Espressif esp32s31-bt-lib at 7a85006f explicitly grants Apache-2.0 for the controller objects. Its NOTICE attributes Apache Mynewt and Zephyr."
+  },
+  {
+    "root": "idf",
+    "archive_pattern": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/libbredr_app\\.a",
+    "archive_sha256": "08301519c231a02a797c47a69b3eacec2be2f31080581d688a2f749da4f42c80",
+    "license": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "Apache-2.0",
+    "evidence": "Espressif esp32s31-bt-lib at 7a85006f explicitly grants Apache-2.0 for the controller objects. Its NOTICE attributes Apache Mynewt and Zephyr."
+  },
+  {
+    "root": "idf",
+    "archive_pattern": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/libbtdm_common\\.a",
+    "archive_sha256": "838d19fe086c016d18729255716274b2df6145d01fffec8f6de1648194e7f6d0",
+    "license": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "Apache-2.0",
+    "evidence": "Espressif esp32s31-bt-lib at 7a85006f explicitly grants Apache-2.0 for the controller objects. Its NOTICE attributes Apache Mynewt and Zephyr."
+  },
+  {
+    "root": "idf",
+    "archive_pattern": "components/bt/controller/lib_esp32c3_family/esp32s3/libbtdm_app\\.a",
+    "archive_sha256": "513488f088f7806c5a815580fd00e189265962a8824091b1e60618b7f345d0c1",
+    "license": "components/bt/controller/lib_esp32c3_family/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "Apache-2.0",
+    "evidence": "Espressif esp32c3-bt-lib at 0a08c4b3 explicitly grants Apache-2.0 for these controller objects. Only the reviewed ESP32-S3 archive is used."
+  },
+  {
+    "root": "idf",
+    "archive_pattern": "components/esp_coex/lib/(?:esp32s3|esp32s31)/libcoexist\\.a",
+    "license": "components/esp_coex/lib/LICENSE",
+    "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "selected": "Apache-2.0",
+    "evidence": "Espressif esp-coex-lib README explicitly grants Apache-2.0 for its coexistence controller objects. Only these two radio targets are admitted."
   }
 ]

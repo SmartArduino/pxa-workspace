@@ -1156,6 +1156,16 @@ static pxa_status_t initialize_window_ui(
                       PXA_ESP_SERVICES_ISSUE_NONE);
 }
 
+#if PXA_GUEST_BLUETOOTH
+static const pxa_bluetooth_backend_t *bluetooth_backend;
+void pxa_esp_bluetooth_set_backend(const pxa_bluetooth_backend_t *backend) {
+    bluetooth_backend = backend;
+}
+const pxa_bluetooth_backend_t *pxa_esp_bluetooth_backend(void) {
+    return bluetooth_backend;
+}
+#endif
+
 static pxa_status_t register_services(
     pxa_esp_services_t *services, pxa_esp_services_result_t *result) {
     pxa_status_t status;
@@ -1186,6 +1196,10 @@ static pxa_status_t register_services(
                  "register-scheduler-service");
     PXA_REGISTER(pxa_sensor_service_register(services->sensor),
                  "register-sensor-service");
+#if PXA_GUEST_BLUETOOTH
+    if (services->bluetooth)
+        PXA_REGISTER(pxa_bluetooth_service_register(services->bluetooth), "register-bluetooth");
+#endif
     PXA_REGISTER(pxa_video_service_register(services->video), "register-video-service");
     PXA_REGISTER(pxa_haptics_service_register(services->haptics), "register-haptics-service");
 #if PXA_ENABLE_PERIPHERALS
@@ -1239,6 +1253,17 @@ pxa_status_t pxa_esp_services_initialize(
     }
     pxa_esp_services_destroy(services);
     status = initialize_permission(services, config, result);
+#if PXA_GUEST_BLUETOOTH
+    if (status == PXA_STATUS_OK && bluetooth_backend &&
+        manifest_requires_service(config->manifest, PXA_BLUETOOTH_SERVICE_ID)) {
+        size_t size = pxa_bluetooth_service_workspace_size();
+        void *workspace = NULL;
+        status = allocate_workspace(config, size, &workspace, result, "allocate-bluetooth");
+        if (status == PXA_STATUS_OK)
+            status = pxa_bluetooth_service_init(workspace, size, config->runtime,
+                services->permission, bluetooth_backend, &services->bluetooth);
+    }
+#endif
 #if PXA_ENABLE_WIFI_LOCATION
     if (status == PXA_STATUS_OK) {
         size_t size = pxa_wl_workspace_size();
@@ -1296,6 +1321,9 @@ void pxa_esp_services_destroy(pxa_esp_services_t *services) {
     if(services->fs_worker_active)pxa_esp_fs_worker_end();
     pxa_fs_service_atomic_shutdown_finish(services->fs);
     if (services->storage_worker_active) pxa_esp_storage_worker_end();
+#if PXA_GUEST_BLUETOOTH
+    pxa_bluetooth_service_deinit(services->bluetooth);
+#endif
 #if PXA_ENABLE_VOICE_TRIGGER
     pxa_vt_service_deinit(services->voice_trigger);
 #endif

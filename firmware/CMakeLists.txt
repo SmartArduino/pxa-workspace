@@ -48,6 +48,27 @@ set(SDKCONFIG_DEFAULTS
     "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults"
     "${CMAKE_CURRENT_LIST_DIR}/boards/${PXA_BOARD}/sdkconfig.defaults")
 
+set(PXA_BLUETOOTH_DISCOVERY "AUTO" CACHE STRING "Native Bluetooth discovery profile (AUTO, ON or OFF)")
+set_property(CACHE PXA_BLUETOOTH_DISCOVERY PROPERTY STRINGS AUTO ON OFF)
+if(NOT PXA_BLUETOOTH_DISCOVERY MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "PXA_BLUETOOTH_DISCOVERY must be AUTO, ON or OFF")
+endif()
+if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" OR
+   (PXA_BLUETOOTH_DISCOVERY STREQUAL "AUTO" AND PXA_BOARD_BLUETOOTH_DEFAULT))
+    if(NOT PXA_BOARD_TARGET MATCHES "^(esp32s3|esp32s31)$")
+        message(FATAL_ERROR "Bluetooth discovery requires an ESP32-S3 or ESP32-S31 radio backend")
+    endif()
+    list(APPEND SDKCONFIG_DEFAULTS
+        "${CMAKE_CURRENT_LIST_DIR}/cmake/bluetooth/${PXA_BOARD_TARGET}.defaults")
+endif()
+if(PXA_BOARD STREQUAL "doit-gamekit-2")
+    option(PXA_GAMEKIT2_LARGE_APP "Provision GameKit 2 with a larger app partition (moves LittleFS)" OFF)
+    if(PXA_GAMEKIT2_LARGE_APP)
+        list(APPEND SDKCONFIG_DEFAULTS
+            "${CMAKE_CURRENT_LIST_DIR}/boards/doit-gamekit-2/sdkconfig.large-app.defaults")
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/h264_decoder.cmake")
 if(pxa_esp_openh264_dir)
     list(APPEND EXTRA_COMPONENT_DIRS "${pxa_esp_openh264_dir}")
@@ -105,6 +126,25 @@ idf_build_set_property(MINIMAL_BUILD ON)
 idf_build_set_property(PXA_ENABLE_APP_PAGES_COMPAT OFF)
 
 project(pxa_esp_platform)
+if(PXA_BOARD STREQUAL "doit-gamekit-2")
+    set(large_layout "boards/doit-gamekit-2/partitions-large-app.csv")
+    if((PXA_GAMEKIT2_LARGE_APP AND NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL large_layout)
+       OR (NOT PXA_GAMEKIT2_LARGE_APP AND CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL large_layout))
+        message(FATAL_ERROR "Existing sdkconfig overrides the GameKit 2 partition layout. Use a separate PXA_FIRMWARE_BUILD_ROOT.")
+    endif()
+endif()
+if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" AND (NOT CONFIG_BT_ENABLED
+   OR (PXA_BOARD_TARGET STREQUAL "esp32s3" AND
+       (NOT CONFIG_BT_NIMBLE_ENABLED OR NOT CONFIG_BT_NIMBLE_ROLE_OBSERVER))
+   OR (PXA_BOARD_TARGET STREQUAL "esp32s31" AND
+       (NOT CONFIG_BT_BLUEDROID_ENABLED OR NOT CONFIG_BTDM_CTRL_MODE_BTDM
+        OR NOT CONFIG_BT_CLASSIC_ENABLED OR NOT CONFIG_BT_BLE_42_SCAN_EN))))
+    message(FATAL_ERROR "Existing sdkconfig overrides the Bluetooth profile. Use a fresh PXA_FIRMWARE_BUILD_ROOT for the Bluetooth build.")
+endif()
+if(PXA_BLUETOOTH_DISCOVERY STREQUAL "OFF" AND CONFIG_BT_ENABLED AND
+   PXA_BOARD_TARGET MATCHES "^(esp32s3|esp32s31)$")
+    message(FATAL_ERROR "Existing sdkconfig still enables Bluetooth. Use a fresh PXA_FIRMWARE_BUILD_ROOT for a build without Bluetooth.")
+endif()
 if(pxa_esp_openh264_dir AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
     message(STATUS "PXA H.264 decoder: optimized esp_openh264 (${pxa_esp_openh264_dir})")
 elseif(PXA_BOARD_TARGET MATCHES "^(esp32p4|esp32s31)$")

@@ -1,12 +1,20 @@
 #include "pxa_board_api.h"
 #include "pxa/display_rotation.h"
 #include "sdkconfig.h"
+#include "pxa_bluetooth.h"
 
 #include <nvs.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <stdatomic.h>
 #include <stddef.h>
+
+bool pxa_board_update_status(pxsys_system_status_snapshot_t* snapshot) {
+#if PXA_BLUETOOTH_AVAILABLE
+    if (snapshot) pxa_bluetooth_update_status(snapshot);
+#endif
+    return pxa_system_clock_update_status(snapshot);
+}
 
 static const pxa_board_port_t* g_board_port;
 static _Atomic uint8_t g_display_rotation;
