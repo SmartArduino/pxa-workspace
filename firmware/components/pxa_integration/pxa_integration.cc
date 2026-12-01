@@ -1,6 +1,7 @@
 #include "pxa_integration.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1022,6 +1024,10 @@ bool SetAppPermission(void*, const char* identity, size_t permission_index,
 bool BuildAbsolutePath(const char* logical, char* output, size_t capacity) {
     if (logical == nullptr || (logical[0] != '/' && logical[0] != '\0'))
         return false;
+    constexpr size_t root_length = sizeof(CONFIG_PXA_MOUNT_POINT) - 1;
+    if (capacity <= root_length) return false;
+    std::memcpy(output, CONFIG_PXA_MOUNT_POINT, root_length);
+    size_t written = root_length;
     for (const char* part = logical; *part != '\0';) {
         while (*part == '/') ++part;
         if (*part == '\0') break;
@@ -1029,34 +1035,108 @@ bool BuildAbsolutePath(const char* logical, char* output, size_t capacity) {
         const size_t length = end == nullptr ? std::strlen(part)
                                              : static_cast<size_t>(end - part);
         if ((length == 1 && part[0] == '.') ||
-            (length == 2 && part[0] == '.' && part[1] == '.'))
+            (length == 2 && part[0] == '.' && part[1] == '.') ||
+            std::memchr(part, '\\', length) != nullptr ||
+            capacity - written <= length + 1)
             return false;
+        output[written++] = '/';
+        std::memcpy(output + written, part, length);
+        written += length;
         part += length;
     }
-    const int written = std::snprintf(output, capacity, "%s%s",
-                                      CONFIG_PXA_MOUNT_POINT, logical);
-    return written > 0 && static_cast<size_t>(written) < capacity;
+    output[written] = '\0';
+    return true;
+}
+
+struct FileManagerVolume {
+    char path[PXA_ESP_STORAGE_PATH_BYTES];
+    char name[PXA_VOLUME_NAME_BYTES];
+};
+
+size_t FileManagerVolumes(FileManagerVolume* mounts) {
+    pxa_volume_info_t volumes[PXA_ESP_STORAGE_MAX_VOLUMES];
+    const size_t count = pxa_esp_storage_volumes(volumes, PXA_ESP_STORAGE_MAX_VOLUMES);
+    size_t selected = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!(volumes[i].capabilities & PXA_VOLUME_READ) ||
+            pxa_esp_storage_volume_path(volumes[i].mount_epoch, mounts[selected].path,
+                                        sizeof(mounts[selected].path)) != PXA_STATUS_OK)
+            continue;
+        CopyText(mounts[selected].name, sizeof(mounts[selected].name), volumes[i].name);
+        ++selected;
+    }
+    return selected;
+}
+
+bool IsFileManagerMountOrAncestor(const char* path, const FileManagerVolume* mounts,
+                                  size_t count) {
+    if (std::strcmp(path, CONFIG_PXA_MOUNT_POINT) == 0) return true;
+    const size_t length = std::strlen(path);
+    for (size_t i = 0; i < count; ++i) {
+        const char* mount = mounts[i].path;
+        if (std::strncmp(mount, path, length) == 0 &&
+            (mount[length] == '\0' || mount[length] == '/')) return true;
+    }
+    return false;
 }
 
 size_t ListFiles(void*, const char* path, pxsys_reference_file_entry_t* entries,
                  size_t capacity) {
     char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
-    if (!BuildAbsolutePath(path, absolute, sizeof(absolute))) return 0;
-    DIR* directory = opendir(absolute);
-    if (directory == nullptr) return 0;
+    if (!BuildAbsolutePath(path, absolute, sizeof(absolute)))
+        return PXSYS_REFERENCE_FILE_LIST_ERROR;
+    constexpr size_t root_length = sizeof(CONFIG_PXA_MOUNT_POINT) - 1;
+    const size_t parent_length = std::strlen(absolute);
+    FileManagerVolume mounts[PXA_ESP_STORAGE_MAX_VOLUMES];
+    const size_t mount_count = FileManagerVolumes(mounts);
     size_t count = 0;
-    struct dirent* item;
-    while ((item = readdir(directory)) != nullptr) {
-        if (std::strcmp(item->d_name, ".") == 0 ||
-            std::strcmp(item->d_name, "..") == 0)
-            continue;
+    const char* mounted_children[PXA_ESP_STORAGE_MAX_VOLUMES];
+    size_t child_mount_count = 0;
+    /* The parent VFS may contain no directory entry for a mounted child. */
+    for (size_t i = 0; i < mount_count; ++i) {
+        const char* mount = mounts[i].path;
+        if (std::strncmp(mount, absolute, parent_length) != 0 ||
+            mount[parent_length] != '/') continue;
+        const char* name = mount + parent_length + 1;
+        if (*name == '\0' || std::strchr(name, '/') != nullptr) continue;
+        if (entries != nullptr && count == capacity) return count;
+        mounted_children[child_mount_count++] = name;
         if (entries != nullptr) {
-            if (count >= capacity) break;
+            auto& entry = entries[count];
+            entry = {};
+            CopyText(entry.name, sizeof(entry.name),
+                     mounts[i].name[0] ? mounts[i].name : name);
+            CopyText(entry.path, sizeof(entry.path), mount + root_length);
+            entry.is_directory = 1;
+            entry.is_mount = 1;
+        }
+        ++count;
+    }
+
+    DIR* directory = opendir(absolute);
+    if (directory == nullptr)
+        return count ? count : PXSYS_REFERENCE_FILE_LIST_ERROR;
+    while (entries == nullptr || count < capacity) {
+        errno = 0;
+        const dirent* item = readdir(directory);
+        if (item == nullptr) {
+            if (errno != 0 && count == 0) count = PXSYS_REFERENCE_FILE_LIST_ERROR;
+            break;
+        }
+        if (std::strcmp(item->d_name, ".") == 0 ||
+            std::strcmp(item->d_name, "..") == 0 ||
+            std::strchr(item->d_name, '\\') != nullptr)
+            continue;
+        if (std::any_of(mounted_children, mounted_children + child_mount_count,
+                        [item](const char* name) {
+                            return std::strcmp(item->d_name, name) == 0;
+                        })) continue;
+        if (entries != nullptr) {
             pxsys_reference_file_entry_t* entry = &entries[count];
             std::memset(entry, 0, sizeof(*entry));
             const int logical_length = std::snprintf(
                 entry->path, sizeof(entry->path), "%s/%s",
-                path != nullptr ? path : "", item->d_name);
+                absolute + root_length, item->d_name);
             char child[sizeof(absolute)];
             const int absolute_length = std::snprintf(
                 child, sizeof(child), "%s/%s", absolute, item->d_name);
@@ -1092,8 +1172,10 @@ bool RemoveTree(const char* absolute) {
     bool ok = true;
     while (ok && !stack.empty()) {
         Frame& frame = stack.back();
+        errno = 0;
         struct dirent* item = readdir(frame.directory);
         if (item == nullptr) {
+            if (errno != 0) { ok = false; break; }
             const std::string path = frame.path;
             closedir(frame.directory);
             stack.pop_back();
@@ -1128,12 +1210,14 @@ bool CopyFile(const char* source, const char* destination) {
     bool ok = true;
     for (;;) {
         const ssize_t count = read(input, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR) continue;
         if (count < 0) { ok = false; break; }
         if (count == 0) break;
         ssize_t offset = 0;
         while (offset < count) {
             const ssize_t written = write(output, buffer + offset,
                                           static_cast<size_t>(count - offset));
+            if (written < 0 && errno == EINTR) continue;
             if (written <= 0) { ok = false; break; }
             offset += written;
         }
@@ -1161,8 +1245,10 @@ bool CopyTree(const char* source, const char* destination) {
     bool ok = true;
     while (ok && !stack.empty()) {
         Frame& frame = stack.back();
+        errno = 0;
         struct dirent* item = readdir(frame.directory);
         if (item == nullptr) {
+            if (errno != 0) { ok = false; break; }
             closedir(frame.directory);
             stack.pop_back();
             continue;
@@ -1231,8 +1317,13 @@ bool FileSize(void*, const char* path, uint64_t* size, bool* done) {
     }
     for (int budget = 0; budget < 12 && !g_file_size_scan.stack.empty(); ++budget) {
         FileSizeFrame& frame = g_file_size_scan.stack.back();
+        errno = 0;
         struct dirent* item = readdir(frame.directory);
         if (item == nullptr) {
+            if (errno != 0) {
+                CancelFileSizeScan();
+                return false;
+            }
             closedir(frame.directory);
             g_file_size_scan.stack.pop_back();
             continue;
@@ -1271,15 +1362,16 @@ bool ManageFile(void*, const char* path, const char* destination,
                 pxsys_reference_file_action_t action) {
     char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
     char target[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
+    FileManagerVolume mounts[PXA_ESP_STORAGE_MAX_VOLUMES];
+    const size_t mount_count = FileManagerVolumes(mounts);
     if (action == PXSYS_REFERENCE_FILE_ACTION_MKDIR) {
         return destination != nullptr && destination[0] != '\0' &&
                BuildAbsolutePath(destination, target, sizeof(target)) &&
+               !IsFileManagerMountOrAncestor(target, mounts, mount_count) &&
                mkdir(target, 0775) == 0;
     }
-    if (path == nullptr || path[0] == '\0' ||
-        std::strcmp(path, "/") == 0 ||
-        !BuildAbsolutePath(path, absolute, sizeof(absolute)) ||
-        std::strcmp(absolute, CONFIG_PXA_MOUNT_POINT) == 0) return false;
+    if (!BuildAbsolutePath(path, absolute, sizeof(absolute)) ||
+        IsFileManagerMountOrAncestor(absolute, mounts, mount_count)) return false;
     if (action == PXSYS_REFERENCE_FILE_ACTION_DELETE)
         return RemoveTree(absolute);
     if (action == PXSYS_REFERENCE_FILE_ACTION_INSTALL) {
@@ -1288,11 +1380,19 @@ bool ManageFile(void*, const char* path, const char* destination,
                pxa_host_request_install_package_file(absolute);
     }
     if (destination == nullptr || destination[0] == '\0' ||
-        !BuildAbsolutePath(destination, target, sizeof(target))) return false;
+        !BuildAbsolutePath(destination, target, sizeof(target)) ||
+        IsFileManagerMountOrAncestor(target, mounts, mount_count)) return false;
     struct stat info = {};
     if (stat(absolute, &info) != 0 || stat(target, &info) == 0) return false;
     const size_t source_length = std::strlen(absolute);
-    if (std::strncmp(absolute, target, source_length) == 0 &&
+    pxa_volume_info_t source_volume;
+    const bool case_insensitive =
+        pxa_esp_storage_resolve_volume(absolute, &source_volume) == PXA_STATUS_OK &&
+        (source_volume.capabilities & PXA_VOLUME_CASE_INSENSITIVE);
+    const int comparison = case_insensitive
+        ? strncasecmp(absolute, target, source_length)
+        : std::strncmp(absolute, target, source_length);
+    if (comparison == 0 &&
         target[source_length] == '/') return false;
     if (action == PXSYS_REFERENCE_FILE_ACTION_RENAME ||
         action == PXSYS_REFERENCE_FILE_ACTION_MOVE) {
