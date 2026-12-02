@@ -185,7 +185,7 @@ static esp_err_t power_on(void)
         const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
         const size_t available = heap_caps_get_free_size(caps);
         const size_t largest = heap_caps_get_largest_free_block(caps);
-        if (available < 84u * 1024u || largest < 16u * 1024u) {
+        if (available < 80u * 1024u || largest < 16u * 1024u) {
             ESP_LOGW("PxaBluetooth", "Controller needs DMA SRAM: free=%u largest=%u",
                      (unsigned)available, (unsigned)largest);
             return ESP_ERR_NO_MEM;
