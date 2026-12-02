@@ -1,5 +1,11 @@
 # ESPP4-A
 
+## 蓝牙低功耗设备发现
+
+ESPP4-A 通过板载 AIC8800D40LS-N 和现有 SDIO 无线驱动提供 BLE。使用新的 `PXA_FIRMWARE_BUILD_ROOT`，执行 `tools/firmware.sh espp4-a build -DPXA_BLUETOOTH_DISCOVERY=ON` 可构建 BLE 验证固件。开机时蓝牙保持关闭。在「设置 → 蓝牙」或控制中心开启后，可在蓝牙详情页扫描附近设备。
+
+BLE 与 Wi-Fi 共用无线驱动。关闭蓝牙会停止扫描和释放 NimBLE 的运行时内存，Wi-Fi 可继续工作。固件提供 BLE 设备发现，设备连接与配对需要相应的协议角色。[供应商无线组件](vendor/p4_wireless/README.md)
+
 SmartArduino ESPP4-A / ESP32-P4 DevKit v1.1 的 PXA 板级适配。
 硬件参数和 ST7102 初始化表来自
 [SmartArduino/ESPP4-A](https://github.com/SmartArduino/ESPP4-A/tree/1e981d9f159a1afb30bd5e41b0137344ce3916a6)。

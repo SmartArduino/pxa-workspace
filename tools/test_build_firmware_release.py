@@ -122,6 +122,24 @@ class FirmwareLayout(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.byte_size(value)
 
+    def test_espp4_a_bluetooth_notices_use_the_sdio_vendor_license(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config').mkdir()
+            config = root / 'config/sdkconfig.json'
+            config.write_text(json.dumps(dict(BT_ENABLED=True, P4_WIRELESS=True, BT_NIMBLE_ENABLED=True)))
+            (root / 'compile_commands.json').write_text('[]')
+            idf = root / 'idf'
+            nimble = idf / 'components/bt/host/nimble/nimble'
+            queue = nimble / 'porting/nimble/include/os/queue.h'
+            queue.parent.mkdir(parents=True)
+            for path in (idf / 'LICENSE', nimble / 'LICENSE', nimble / 'NOTICE', queue):
+                path.write_text(f'/* Copyright fixture {path.name} */')
+            vendor = release.ROOT / 'firmware/boards/espp4-a/vendor/p4_wireless/LICENSE'
+            self.assertIn(vendor.read_text().strip(), release.bluetooth_notices(root, idf, 'esp32p4'))
+            config.write_text(json.dumps(dict(BT_ENABLED=False, P4_WIRELESS=True)))
+            self.assertEqual(release.bluetooth_notices(root, idf, 'esp32p4'), '')
+
     def test_overlap_and_capacity(self):
         def region(offset, size):
             return dict(file='image.bin', offset=offset, size=size)

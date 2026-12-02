@@ -98,12 +98,15 @@ def config(board: Path, name: str, default: str) -> str:
 
 def bluetooth_notices(build: Path, idf: Path, chip: str) -> str:
     config_values = json.loads((build / 'config/sdkconfig.json').read_text())
-    if chip not in ('esp32s3', 'esp32s31') or not config_values.get('BT_ENABLED'):
+    p4_wireless = chip == 'esp32p4' and config_values.get('P4_WIRELESS')
+    if not config_values.get('BT_ENABLED') or (chip not in ('esp32s3', 'esp32s31') and not p4_wireless):
         return ''
     bt = idf / 'components/bt'
+    documents = [idf / 'LICENSE']
     controller = (bt / 'controller/lib_esp32c3_family' if chip == 'esp32s3' else
                   bt / 'controller/lib_esp32s31/esp32s31-bt-lib')
-    documents = [idf / 'LICENSE', controller / 'LICENSE', controller / 'README.md']
+    if not p4_wireless:
+        documents.extend([controller / 'LICENSE', controller / 'README.md'])
     if chip == 'esp32s31':
         documents.append(controller / 'NOTICE')
     if config_values.get('ESP_COEX_SW_COEXIST_ENABLE'):
@@ -122,6 +125,9 @@ def bluetooth_notices(build: Path, idf: Path, chip: str) -> str:
     if any(path.is_relative_to(bt / 'common/tinycrypt') for path in headers):
         documents.append(bt / 'common/tinycrypt/LICENSE')
     sections = [f'{path.relative_to(idf)}\n\n{path.read_text().strip()}' for path in documents]
+    if p4_wireless:
+        vendor_license = Path('firmware/boards/espp4-a/vendor/p4_wireless/LICENSE')
+        sections.append(f'{vendor_license}\n\n{(ROOT / vendor_license).read_text().strip()}')
     # Keep original host-source notices, including the FreeBSD mbuf grant.
     seen = set()
     header_comment = re.compile(r'\s*(/\*.*?\*/|//[^\n]*(?:\n[ \t]*//[^\n]*)*)', re.S)

@@ -1,7 +1,12 @@
 #include "radio.h"
+#include "sdkconfig.h"
 
 #include <stdatomic.h>
+#if CONFIG_BT_CONTROLLER_ENABLED
 #include "esp_bt.h"
+#else
+#include "radio_p4_hci.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
@@ -24,7 +29,11 @@ uint8_t pxa_bt_radio_capabilities(void)
 
 bool pxa_bt_radio_is_on(void)
 {
+#if CONFIG_BT_CONTROLLER_ENABLED
     return events && esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED;
+#else
+    return host_running;
+#endif
 }
 
 static void finish_scan(uint32_t token, esp_err_t status)
@@ -114,6 +123,7 @@ static esp_err_t power_off(void)
         host_running = false;
     }
     if (port_initialized) {
+#if CONFIG_BT_CONTROLLER_ENABLED
         /* A previous partial deinit may already have stopped the host and
          * disabled the controller. Resume from the SDK's actual stage. */
         switch (esp_bt_controller_get_status()) {
@@ -127,6 +137,9 @@ static esp_err_t power_off(void)
             err = ESP_OK;
             break;
         }
+#else
+        err = nimble_port_deinit();
+#endif
         if (err != ESP_OK) return err;
         port_initialized = false;
     }
@@ -145,13 +158,18 @@ esp_err_t pxa_bt_radio_power(bool enabled)
         esp_err_t err = power_off();
         if (err != ESP_OK) return err;
     }
+#if CONFIG_BT_CONTROLLER_ENABLED
     if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) return ESP_ERR_INVALID_STATE;
+#endif
     events = xEventGroupCreate();
     if (!events) return ESP_ERR_NO_MEM;
 
     esp_err_t err = nimble_port_init();
+    port_initialized = err == ESP_OK;
+#if !CONFIG_BT_CONTROLLER_ENABLED
+    if (err == ESP_OK) err = pxa_bt_p4_hci_status();
+#endif
     if (err == ESP_OK) {
-        port_initialized = true;
         ble_hs_cfg.sync_cb = host_sync;
         ble_hs_cfg.reset_cb = host_reset;
         /* One stack task, with the same affinity, stack and priority as the IDF port.
@@ -190,7 +208,7 @@ esp_err_t pxa_bt_radio_scan(uint8_t transport, uint8_t seconds, uint32_t token)
     return rc == BLE_HS_ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
 }
 
-/* S3 is built with only the observer role. The service owns the stored name. */
+/* Observer builds scan for peers. The service owns the stored local name. */
 uint8_t pxa_bt_radio_visibility_capabilities(void) { return 0; }
 uint8_t pxa_bt_radio_link_capabilities(void) { return 0; }
 
