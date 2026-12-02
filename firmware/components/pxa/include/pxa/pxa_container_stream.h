@@ -19,6 +19,7 @@ pxa_status_t pxa_host_container_stream_begin_volume(uint64_t epoch,const char *d
 int pxa_host_container_stream_volume_path(uint64_t epoch,const char *directory);
 pxa_status_t pxa_host_container_stream_feed(pxa_host_container_stream_t *,const uint8_t *,size_t);
 pxa_status_t pxa_host_container_stream_finish(pxa_host_container_stream_t *);
+const char *pxa_host_container_stream_failure(const pxa_host_container_stream_t *);
 /* Fetch signed container bytes from an explicitly supplied HTTP URL. No
  * redirects; success includes full container and file verification. */
 pxa_status_t pxa_host_container_stream_fetch(pxa_host_container_stream_t *,const char *url);

@@ -480,6 +480,22 @@ or a built-in overlay. For `PACKAGES volume=0`, use `PACKAGE paths` and `VOLUMES
 to find that original volume. Existing private and media paths are retained;
 selecting a different volume is rejected. Moving legacy data or adding separate
 resource packages requires explicit migration through the device's move action.
+
+Before releasing firmware, run the signed install regression on each supported
+board, transport and install volume. Use two signed versions of a disposable
+`pxa-transfer-probe-*` app with the same publisher and increasing release
+sequences. Use an index smaller than 32 KiB for the first version and a larger
+index for the second. Repeat `--volume` for each volume on the board.
+
+```sh
+python3 tools/verify-device-install.py --port /dev/ttyACM0 \
+  --volume internal --volume sd --short short.pxa --large large.pxa \
+  --output "local/artifacts/device-install/$(date +%Y%m%d-%H%M%S)"
+```
+
+The check verifies negotiation, installation and update, rejection of damaged
+signatures and payloads, and cleanup of each failed candidate. It records the
+tested firmware and volume and exits with a failure status if any check fails.
 Older firmware continues to use the inbox/Store update path.
 
 `PACKAGE move <qualified-identity>` queues the same native confirmation as

@@ -1008,6 +1008,20 @@ void StartFsUpload(unsigned long sequence, const char* encoded_path,
 }
 
 #if CONFIG_PXA_ENABLED
+size_t StreamFastLimit(uint64_t capabilities) {
+    return capabilities & PXA_VOLUME_REMOVABLE ? kFsBulkSize : 3840;
+}
+
+const char* StreamUploadFailure(pxa_status_t status, const char* fallback) {
+    if(status==PXA_STATUS_OK)return "";
+    if(status==PXA_STATUS_RESOURCE_LIMIT)return "insufficient_memory";
+    const char* reason=pxa_host_container_stream_failure(CurrentSession().upload.stream);
+    if(reason)return reason;
+    if(status==PXA_STATUS_IO_ERROR)return "stream_storage_failed";
+    if(status==PXA_STATUS_UNAVAILABLE || status==PXA_STATUS_NOT_FOUND)return "stream_volume_unavailable";
+    return fallback;
+}
+
 void StartFsStream(unsigned long sequence, const char* encoded_path,
                    const char* size_text, const char* expected_sha256, const char* epoch_text,
                    const char* encoded_name, const char* encoded_version) {
@@ -1051,7 +1065,7 @@ void StartFsStream(unsigned long sequence, const char* encoded_path,
         pxa_host_container_stream_begin(path,size,digest,&CurrentSession().upload.stream);
     if (status!=PXA_STATUS_OK) {
         EndInstallUi(status);
-        SendFrame(sequence,"ERR",status==PXA_STATUS_RESOURCE_LIMIT?"insufficient_memory":"stream_open_failed");return;
+        SendFrame(sequence,"ERR",StreamUploadFailure(status,"stream_open_failed"));return;
     }
     CurrentSession().upload.total=CurrentSession().upload.remaining=size;
     CurrentSession().upload.stream_epoch=epoch;
@@ -1075,11 +1089,11 @@ void FetchFsStream(unsigned long sequence,const char* encoded_url) {
             pxa_debug_install_progress(CurrentSession().install_ui,
                 received>=total?PXA_DEBUG_INSTALL_VERIFY:PXA_DEBUG_INSTALL_RECEIVE,received,total);
         },nullptr);
+    const char* result=StreamUploadFailure(status,"stream_fetch_failed");
     if(status==PXA_STATUS_OK)CurrentSession().upload.remaining=0;
     if(status!=PXA_STATUS_OK)EndInstallUi(status);
     if(status!=PXA_STATUS_OK || !CurrentSession().upload.stream_epoch)AbortFileUpload(true);
-    SendFrame(sequence,status==PXA_STATUS_OK?"OK":"ERR",status==PXA_STATUS_OK?"":
-        status==PXA_STATUS_RESOURCE_LIMIT?"insufficient_memory":"stream_fetch_failed");
+    SendFrame(sequence,status==PXA_STATUS_OK?"OK":"ERR",result);
 }
 #endif
 
@@ -1098,10 +1112,10 @@ void CommitFsUploadBytes(unsigned long sequence, const uint8_t* bytes, size_t le
             if (CurrentSession().upload.remaining) {SendFsUploadReady(sequence);return;}
             status=pxa_host_container_stream_finish(CurrentSession().upload.stream);
         }
+        const char* result=StreamUploadFailure(status,"stream_verification_failed");
         if(status!=PXA_STATUS_OK)EndInstallUi(status);
         if(status!=PXA_STATUS_OK || !CurrentSession().upload.stream_epoch)AbortFileUpload(true);
-        SendFrame(sequence,status==PXA_STATUS_OK?"OK":"ERR",status==PXA_STATUS_OK?"":
-            status==PXA_STATUS_RESOURCE_LIMIT?"insufficient_memory":"stream_verification_failed");
+        SendFrame(sequence,status==PXA_STATUS_OK?"OK":"ERR",result);
         return;
     }
 #endif
@@ -1200,10 +1214,19 @@ void StartFsFast(unsigned long sequence, const char* requested) {
     const unsigned long wanted=requested?strtoul(requested,&end,10):0;
     if(!FileUploadActive() || !CurrentSession().upload.remaining || !requested || end==requested || *end ||
        wanted<256 || wanted>65536) {SendFrame(sequence,"ERR","invalid_fast_request");return;}
+    size_t limit=wanted;
+#if CONFIG_PXA_ENABLED
+    if(const uint64_t epoch=CurrentSession().upload.stream_epoch) {
+        pxa_volume_info_t volume={};
+        const size_t maximum=pxa_esp_storage_volume(epoch,&volume)==PXA_STATUS_OK
+            ?StreamFastLimit(volume.capabilities):kFsBulkSize;
+        limit=std::min(limit,maximum);
+    }
+#endif
     ResetBulkUpload();
     // Prefer PSRAM. Fall back to a small internal buffer on devices without it.
     for(unsigned caps : {MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT}) {
-        size_t chunk=fast_chunk_limit(wanted,heap_caps_get_free_size(caps),heap_caps_get_largest_free_block(caps));
+        size_t chunk=fast_chunk_limit(limit,heap_caps_get_free_size(caps),heap_caps_get_largest_free_block(caps));
         for(;chunk>=256;chunk=chunk>512?chunk/2:256) {
             const size_t raw=chunk+24, capacity=raw+raw/254+1;
             auto* buffer=static_cast<uint8_t*>(heap_caps_malloc(capacity,caps));
@@ -2624,7 +2647,7 @@ void HandleVolumes(unsigned long sequence) {
         auto& volume=volumes[i];
         char path[PXA_ESP_STORAGE_PATH_BYTES]={};
         // The response includes both the absolute path and its relative suffix.
-        char payload[2 * sizeof(path) + sizeof(volume.name) + 192]={};
+        char payload[2 * sizeof(path) + sizeof(volume.name) + 256]={};
         (void)pxa_esp_storage_refresh_volume(volume.mount_epoch);
         (void)pxa_esp_storage_volume(volume.mount_epoch,&volume);
         (void)pxa_esp_storage_volume_path(volume.mount_epoch,path,sizeof(path));
@@ -2632,10 +2655,11 @@ void HandleVolumes(unsigned long sequence) {
         const char *relative=!strcmp(path,kPxaMountPoint)?".":
             (!strncmp(path,kPxaMountPoint,root_length) && path[root_length]=='/'?path+root_length+1:"");
         snprintf(payload,sizeof(payload),"epoch=%" PRIu64 ";capabilities=%" PRIu64
-            ";free=%" PRIu64 ";known=%u;ambiguous=%u;path=%s;name=%s;relative=%s;state=%u;unit=%u;private_bytes=%" PRIu64,
+            ";free=%" PRIu64 ";known=%u;ambiguous=%u;path=%s;name=%s;relative=%s;state=%u;unit=%u;private_bytes=%" PRIu64 ";stream_max_fast=%u",
             volume.mount_epoch,volume.capabilities,volume.free_bytes,
             unsigned(volume.space_known),unsigned(volume.ambiguous),path,volume.name,relative,
-            unsigned(volume.state),unsigned(volume.allocation_unit),pxa_host_package_private_capacity());
+            unsigned(volume.state),unsigned(volume.allocation_unit),pxa_host_package_private_capacity(),
+            unsigned(StreamFastLimit(volume.capabilities)));
         if(!SendFrame(sequence,"DATA",payload)) {heap_caps_free(volumes);return;}
     }
     heap_caps_free(volumes);SendFrame(sequence,"OK","");

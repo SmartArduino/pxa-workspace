@@ -98,7 +98,8 @@ def main():
                         fs.put(path, root, progress=lambda *_: None, stream_install=True)
                         raise AssertionError("tampered stream accepted")
                     except pxadb.PxaDbRejectedError as error:
-                        assert str(error) == "stream_verification_failed", str(error)
+                        expected = "stream_index_signature_failed" if name == "index-tamper" else "stream_payload_verification_failed"
+                        assert str(error) in ("stream_verification_failed", expected), str(error)
                     request("FSABORT")
                     assert not any(name == Path(root).name for _, _, name in fs.list("pxa-state/inbox"))
                     report["faults"].append(dict(name=name, passed=True)); save()

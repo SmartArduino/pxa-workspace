@@ -20,6 +20,7 @@ struct pxa_host_container_stream {
     uint64_t volume_epoch;
     uint8_t digest[32],has_digest,finished;
     pxa_status_t status;
+    const char *failure;
 };
 int pxa_host_container_stream_volume_path(uint64_t epoch,const char *directory) {
     char prefix[PXA_ESP_STORAGE_PATH_BYTES+32];
@@ -94,9 +95,15 @@ pxa_status_t pxa_host_container_stream_feed(pxa_host_container_stream_t *s,const
         pxa_volume_info_t volume;
         s->status=pxa_esp_storage_volume(s->volume_epoch,&volume);
         if(s->status==PXA_STATUS_OK && (volume.state!=PXA_VOLUME_READY || volume.ambiguous))s->status=PXA_STATUS_UNAVAILABLE;
-        if(s->status!=PXA_STATUS_OK)return s->status;
+        if(s->status!=PXA_STATUS_OK) {
+            s->failure="stream_volume_unavailable";
+            return s->status;
+        }
     }
-    if(size>s->expected-s->received)return s->status=PXA_STATUS_DENIED;
+    if(size>s->expected-s->received) {
+        s->failure="stream_size_mismatch";
+        return s->status=PXA_STATUS_DENIED;
+    }
     s->status=pxa_openssl_sha256_stream_update(&s->hash,data,size);
     if(s->status==PXA_STATUS_OK)s->status=pxa_posix_container_stream_feed(s->stream,data,size);
     if(s->status==PXA_STATUS_OK)s->received+=size;
@@ -107,9 +114,15 @@ pxa_status_t pxa_host_container_stream_finish(pxa_host_container_stream_t *s) {
     if(!s)return PXA_STATUS_INVALID_ARGUMENT;
     if(s->status!=PXA_STATUS_OK)return s->status;
     if(s->finished)return PXA_STATUS_OK;
-    if(s->received!=s->expected)return s->status=PXA_STATUS_DENIED;
+    if(s->received!=s->expected) {
+        s->failure="stream_incomplete";
+        return s->status=PXA_STATUS_DENIED;
+    }
     s->status=pxa_openssl_sha256_stream_finish(&s->hash,digest);
-    if(s->status==PXA_STATUS_OK && s->has_digest && memcmp(digest,s->digest,32))s->status=PXA_STATUS_DENIED;
+    if(s->status==PXA_STATUS_OK && s->has_digest && memcmp(digest,s->digest,32)) {
+        s->failure="stream_package_digest_mismatch";
+        s->status=PXA_STATUS_DENIED;
+    }
     if(s->status==PXA_STATUS_OK)s->status=pxa_posix_container_stream_finish(s->stream);
     if(s->status==PXA_STATUS_OK) {
         s->finished=1;
@@ -118,6 +131,13 @@ pxa_status_t pxa_host_container_stream_finish(pxa_host_container_stream_t *s) {
         heap_caps_free(s->workspace);s->workspace=NULL;
     }
     return s->status;
+}
+const char *pxa_host_container_stream_failure(const pxa_host_container_stream_t *s) {
+    if(!s || s->status==PXA_STATUS_OK)return NULL;
+    if(s->failure)return s->failure;
+    const char *failure=pxa_posix_container_stream_failure(s->stream);
+    if(failure)return failure;
+    return s->status==PXA_STATUS_INTERNAL?"stream_verification_unavailable":NULL;
 }
 void pxa_host_container_stream_close(pxa_host_container_stream_t *s) {
     if(!s)return;

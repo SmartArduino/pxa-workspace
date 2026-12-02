@@ -102,6 +102,11 @@ allocation, and the receive ring. PSRAM is preferred; small internal buffers
 are allowed. This allocation lasts only for that transfer. The old `FSBULK`
 path remains available with `PXADB_FAST=0`.
 
+For a volume-bound `FSINSTALL`, `VOLUMES` can advertise `stream_max_fast` in
+bytes. Clients can use it when requesting `FSFAST`. The device applies the
+selected volume's limit during negotiation and can return a smaller chunk
+when memory is limited. Clients always use the size in the `FSFAST` reply.
+
 Each data frame is COBS encoded and terminated by zero. Its decoded layout is
 little-endian (independent of the socket PXADB2 framing below):
 
@@ -302,8 +307,14 @@ and always stop the local monitor when a measurement fails.
 `FSINSTALL <base64-path> <container-bytes> <sha256>` 打开
 `pxa-state/inbox/.receiving-<app-id>`，随后沿用 FSBULK / FSDATA2 的已确认偏移。
 输入是完整 0.2 `.pxa` 字节流，输出是接收目录；设备不保存完整压缩包。
-接收器先验证签名索引，再逐块验证编码数据、解压写入并验证文件摘要。
+接收器按固定大小暂存包头和签名索引，读回校验摘要后再验证清单和索引的签名。
+随后逐块验证编码数据、解压写入并验证文件摘要。
 完整容器的传输 SHA-256 也必须匹配，最后才返回 OK。
+
+新版固件可分别返回 `stream_storage_failed`、`stream_prefix_readback_mismatch`、
+`stream_manifest_signature_failed`、`stream_index_signature_failed` 和
+`stream_payload_verification_failed`。客户端应保留原始错误，旧固件可能返回统一的
+`stream_verification_failed`。这些失败都会阻止提交并触发候选清理。
 
 DEFLATE 要求 `package_codecs` 包含 `2`，解压块大小不得超过
 `package_max_block`；客户端在创建接收目录前检查这些能力，即使设备没有
