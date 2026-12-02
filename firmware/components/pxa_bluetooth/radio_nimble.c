@@ -66,9 +66,12 @@ static int discovery(struct ble_gap_event *event, void *arg)
 #if MYNEWT_VAL(BLE_EXT_ADV)
         if (event->type != BLE_GAP_EVENT_EXT_DISC) return 0;
         const struct ble_gap_ext_disc_desc *dev = &event->ext_disc;
+        bool connectable = (dev->props & (BLE_HCI_ADV_CONN_MASK | BLE_HCI_ADV_SCAN_RSP_MASK)) == BLE_HCI_ADV_CONN_MASK;
 #else
         if (event->type != BLE_GAP_EVENT_DISC) return 0;
         const struct ble_gap_disc_desc *dev = &event->disc;
+        bool connectable = dev->event_type == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
+                           dev->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND;
 #endif
         if (atomic_load(&scan_token) != token) return 0;
         size_t name_len;
@@ -78,7 +81,7 @@ static int discovery(struct ble_gap_event *event, void *arg)
             address[i] = dev->addr.val[sizeof(address) - 1 - i];
         }
         pxa_bt_radio_result(token, PXA_BT_RADIO_BLE, address, dev->addr.type, dev->rssi,
-                            name, name_len);
+                            name, name_len, connectable);
     }
     return 0;
 }
@@ -186,3 +189,27 @@ esp_err_t pxa_bt_radio_scan(uint8_t transport, uint8_t seconds, uint32_t token)
     atomic_store(&scan_token, 0);
     return rc == BLE_HS_ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
 }
+
+/* S3 is built with only the observer role. The service owns the stored name. */
+uint8_t pxa_bt_radio_visibility_capabilities(void) { return 0; }
+uint8_t pxa_bt_radio_link_capabilities(void) { return 0; }
+
+esp_err_t pxa_bt_radio_set_name(const char *name)
+{
+    (void)name;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t pxa_bt_radio_set_visible(uint8_t transports)
+{
+    return transports ? ESP_ERR_NOT_SUPPORTED : ESP_OK;
+}
+
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type)
+{
+    (void)address;
+    (void)addr_type;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t pxa_bt_radio_disconnect(void) { return ESP_ERR_NOT_SUPPORTED; }

@@ -1,6 +1,3 @@
-# Keep the factory app and LittleFS sizes and all media decoders. Assertions
-# still abort on failure. Use the ELF/backtrace for diagnostics in this profile.
-CONFIG_COMPILER_OPTIMIZATION_PERF=n
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
-CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
-CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=y
+# Retain system status and logs while keeping Bluedroid's internal diagnostic
+# strings out of the 5 MiB app image.
+CONFIG_BT_STACK_NO_LOG=y

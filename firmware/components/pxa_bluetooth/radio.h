@@ -12,6 +12,17 @@ enum {
 
 /* The service serializes calls on a worker, outside callback/GUI locks. */
 uint8_t pxa_bt_radio_capabilities(void);
+uint8_t pxa_bt_radio_visibility_capabilities(void);
+uint8_t pxa_bt_radio_link_capabilities(void);
+/* Apply a validated UTF-8 name while hidden. Persistence and the bounded
+ * discoverable window belong to the service. Hiding stops new connections and
+ * leaves an established link alone; power-off releases it. */
+esp_err_t pxa_bt_radio_set_name(const char *name);
+esp_err_t pxa_bt_radio_set_visible(uint8_t transports);
+/* An accepted direct open may still fail. The controller supplies the final
+ * link event. disconnect() cancels either a pending open or an established link. */
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type);
+esp_err_t pxa_bt_radio_disconnect(void);
 bool pxa_bt_radio_is_on(void);
 esp_err_t pxa_bt_radio_power(bool enabled);
 esp_err_t pxa_bt_radio_scan(uint8_t transport, uint8_t seconds, uint32_t token);
@@ -20,8 +31,14 @@ esp_err_t pxa_bt_radio_cancel(void);
 /* Callbacks may run before scan() returns. Address bytes are in display order.
  * Address and name are borrowed only for this call; name need not be terminated. */
 void pxa_bt_radio_result(uint32_t token, uint8_t transport, const uint8_t address[6],
-                         uint8_t addr_type, int8_t rssi, const uint8_t *name, size_t name_len);
+                         uint8_t addr_type, int8_t rssi, const uint8_t *name, size_t name_len,
+                         bool connectable);
 void pxa_bt_radio_scan_done(uint32_t token, esp_err_t status);
+
+/* Physical BLE link events. No pairing, bonding or profile is implied.
+ * A failed outgoing attempt reports connected=false and its error. */
+void pxa_bt_radio_link_changed(const uint8_t address[6], uint8_t addr_type,
+                               bool connected, esp_err_t status);
 
 /* BLE advertising and classic EIR both use length/type/value elements. */
 static inline const uint8_t *pxa_bt_radio_name(const uint8_t *data, size_t len, size_t *name_len)

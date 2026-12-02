@@ -8,17 +8,21 @@ BOARD = Path(__file__).resolve().parents[1]
 
 
 class GameKitBluetoothProfile(unittest.TestCase):
-    def configure(self, discovery, large, layout, compiler_flags=()):
+    def configure(self, discovery, large, layout, compiler_flags=(), no_stack_log=True):
         with tempfile.TemporaryDirectory() as work:
             probe = Path(work) / "probe.cmake"
             probe.write_text("\n".join([
                 "cmake_minimum_required(VERSION 3.16)",
                 f"set(PXA_BLUETOOTH_DISCOVERY {discovery})",
                 f"set(PXA_GAMEKIT2_LARGE_APP {large})",
+                f"set(CONFIG_BT_STACK_NO_LOG {'ON' if no_stack_log else 'OFF'})",
                 f'set(CONFIG_PARTITION_TABLE_CUSTOM_FILENAME "boards/doit-gamekit-2/{layout}")',
                 *(f"set(CONFIG_COMPILER_OPTIMIZATION_{flag} ON)" for flag in compiler_flags),
                 f'include("{BOARD / "build_profile.cmake"}")',
                 "pxa_gamekit2_check_build_profile()",
+                "if(COMMAND pxa_bluetooth_check_compact_profile)",
+                "    pxa_bluetooth_check_compact_profile()",
+                "endif()",
                 'message("defaults=${SDKCONFIG_DEFAULTS}")',
             ]))
             return subprocess.run(["cmake", "-P", probe], capture_output=True, text=True)
@@ -27,7 +31,11 @@ class GameKitBluetoothProfile(unittest.TestCase):
         flags = ("SIZE", "ASSERTIONS_SILENT", "CHECKS_SILENT")
         result = self.configure("ON", "OFF", "partitions.csv", flags)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bluetooth/compact.defaults", result.stderr)
         self.assertIn("sdkconfig.stock-bluetooth.defaults", result.stderr)
+        logged = self.configure("ON", "OFF", "partitions.csv", flags, no_stack_log=False)
+        self.assertNotEqual(logged.returncode, 0)
+        self.assertIn("Bluedroid logs", logged.stderr)
         for missing in flags:
             with self.subTest(missing=missing):
                 result = self.configure("ON", "OFF", "partitions.csv",
@@ -39,7 +47,7 @@ class GameKitBluetoothProfile(unittest.TestCase):
         result = self.configure("ON", "ON", "partitions-large-app.csv")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("sdkconfig.large-app.defaults", result.stderr)
-        self.assertNotIn("stock-bluetooth", result.stderr)
+        self.assertNotIn("compact.defaults", result.stderr)
         for discovery in ("OFF", "AUTO"):
             with self.subTest(discovery=discovery):
                 result = self.configure(discovery, "OFF", "partitions.csv")

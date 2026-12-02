@@ -1,4 +1,5 @@
 #include "radio.h"
+#include "radio_bluedroid_peer.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -6,6 +7,8 @@
 #include "esp_bt_main.h"
 #include "esp_gap_ble_api.h"
 #include "esp_gap_bt_api.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 
@@ -38,6 +41,7 @@ static void finish_scan(esp_err_t status, EventBits_t signal)
 
 static void ble_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
 {
+    pxa_bt_peer_ble_event(event, param);
     switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
         xEventGroupSetBits(events, param->scan_param_cmpl.status == ESP_BT_STATUS_SUCCESS
@@ -74,7 +78,8 @@ static void ble_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
                 }
             }
             pxa_bt_radio_result(token, PXA_BT_RADIO_BLE, dev->bda, dev->ble_addr_type,
-                                dev->rssi, name, name_len);
+                                dev->rssi, name, name_len, dev->ble_evt_type == ESP_BLE_EVT_CONN_ADV ||
+                                dev->ble_evt_type == ESP_BLE_EVT_CONN_DIR_ADV);
         }
         break;
     }
@@ -85,6 +90,7 @@ static void ble_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 
 static void classic_event(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
 {
+    pxa_bt_peer_classic_event(event, param);
     if (atomic_load(&scan_transport) != PXA_BT_RADIO_CLASSIC) return;
     if (event == ESP_BT_GAP_DISC_STATE_CHANGED_EVT) {
         if (param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STOPPED) {
@@ -110,7 +116,7 @@ static void classic_event(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *pa
             name = pxa_bt_radio_name(prop->val, prop->len, &name_len);
         }
     }
-    pxa_bt_radio_result(token, PXA_BT_RADIO_CLASSIC, dev->bda, 0, rssi, name, name_len);
+    pxa_bt_radio_result(token, PXA_BT_RADIO_CLASSIC, dev->bda, 0, rssi, name, name_len, false);
 }
 
 static esp_err_t wait_stop(void)
@@ -138,12 +144,16 @@ esp_err_t pxa_bt_radio_cancel(void)
 static esp_err_t power_off(void)
 {
     if (!events) return ESP_OK;
-    esp_err_t err = pxa_bt_radio_cancel();
-    if (err != ESP_OK) return err;
+    esp_err_t err;
     if (controller_owned && esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED) {
+        /* Host disable is the final barrier even if GAP cancel did not complete. */
+        (void)pxa_bt_radio_cancel();
+        (void)pxa_bt_peer_stop();
         err = esp_bluedroid_disable();
         if (err != ESP_OK) return err;
         configured = false;
+        stop_wait = 0;
+        atomic_store(&scan_token, 0);
     }
     if (controller_owned && esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_INITIALIZED) {
         err = esp_bluedroid_deinit();
@@ -153,12 +163,16 @@ static esp_err_t power_off(void)
         err = esp_bt_controller_disable();
         if (err != ESP_OK) return err;
     }
-    /* S31's public IDF contract does not support re-init after controller deinit.
-     * Retain the disabled controller after first use. The host is fully released. */
-    if (events) {
-        vEventGroupDelete(events);
-        events = NULL;
+#if PXA_BT_S31_CONTROLLER_RESTART
+    if (controller_owned && esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) {
+        err = esp_bt_controller_deinit();
+        if (err != ESP_OK) return err;
+        controller_owned = false;
     }
+#endif
+    pxa_bt_peer_reset(NULL);
+    vEventGroupDelete(events);
+    events = NULL;
     return ESP_OK;
 }
 
@@ -166,6 +180,16 @@ static esp_err_t power_on(void)
 {
     esp_err_t err;
     if (!controller_owned) {
+        /* Some S31 controller releases cannot unwind a partial DMA-pool
+         * allocation. Check the same heap capabilities that the driver uses. */
+        const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+        const size_t available = heap_caps_get_free_size(caps);
+        const size_t largest = heap_caps_get_largest_free_block(caps);
+        if (available < 84u * 1024u || largest < 16u * 1024u) {
+            ESP_LOGW("PxaBluetooth", "Controller needs DMA SRAM: free=%u largest=%u",
+                     (unsigned)available, (unsigned)largest);
+            return ESP_ERR_NO_MEM;
+        }
         esp_bt_controller_config_t cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
         err = esp_bt_controller_init(&cfg);
         if (err != ESP_OK) return err;
@@ -181,6 +205,8 @@ static esp_err_t power_on(void)
     err = esp_bt_gap_register_callback(classic_event);
     if (err != ESP_OK) return err;
     err = esp_ble_gap_register_callback(ble_event);
+    if (err != ESP_OK) return err;
+    err = esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
     if (err != ESP_OK) return err;
     esp_ble_scan_params_t params = {
         .scan_type = BLE_SCAN_TYPE_ACTIVE,
@@ -214,6 +240,7 @@ esp_err_t pxa_bt_radio_power(bool enabled)
     }
     events = xEventGroupCreate();
     if (!events) return ESP_ERR_NO_MEM;
+    pxa_bt_peer_reset(events);
     esp_err_t err = power_on();
     if (err != ESP_OK) {
         esp_err_t cleanup = power_off();

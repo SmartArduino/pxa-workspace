@@ -61,10 +61,6 @@ if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" OR
     list(APPEND SDKCONFIG_DEFAULTS
         "${CMAKE_CURRENT_LIST_DIR}/cmake/bluetooth/${PXA_BOARD_TARGET}.defaults")
 endif()
-if(PXA_BOARD STREQUAL "doit-gamekit-2")
-    include("${CMAKE_CURRENT_LIST_DIR}/boards/doit-gamekit-2/build_profile.cmake")
-endif()
-
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/h264_decoder.cmake")
 if(pxa_esp_openh264_dir)
     list(APPEND EXTRA_COMPONENT_DIRS "${pxa_esp_openh264_dir}")
@@ -75,6 +71,13 @@ if(pxa_esp_openh264_dir)
     if(EXISTS "${board_codec_defaults}")
         list(APPEND SDKCONFIG_DEFAULTS "${board_codec_defaults}")
     endif()
+endif()
+
+# Apply the flash layout profile after codec defaults, which may select -O2.
+if(PXA_BOARD STREQUAL "doit-gamekit-2")
+    include("${CMAKE_CURRENT_LIST_DIR}/boards/doit-gamekit-2/build_profile.cmake")
+elseif(PXA_BOARD STREQUAL "esp-mosaico" AND PXA_BLUETOOTH_DISCOVERY STREQUAL "ON")
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/bluetooth/compact.cmake")
 endif()
 
 # Keep the generated Kconfig state per board. The shared firmware/sdkconfig
@@ -125,12 +128,16 @@ project(pxa_esp_platform)
 if(PXA_BOARD STREQUAL "doit-gamekit-2")
     pxa_gamekit2_check_build_profile()
 endif()
+if(COMMAND pxa_bluetooth_check_compact_profile)
+    pxa_bluetooth_check_compact_profile()
+endif()
 if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" AND (NOT CONFIG_BT_ENABLED
    OR (PXA_BOARD_TARGET STREQUAL "esp32s3" AND
        (NOT CONFIG_BT_NIMBLE_ENABLED OR NOT CONFIG_BT_NIMBLE_ROLE_OBSERVER))
    OR (PXA_BOARD_TARGET STREQUAL "esp32s31" AND
        (NOT CONFIG_BT_BLUEDROID_ENABLED OR NOT CONFIG_BTDM_CTRL_MODE_BTDM
-        OR NOT CONFIG_BT_CLASSIC_ENABLED OR NOT CONFIG_BT_BLE_42_SCAN_EN))))
+        OR NOT CONFIG_BT_CLASSIC_ENABLED OR NOT CONFIG_BT_BLE_42_SCAN_EN
+        OR NOT CONFIG_BT_GATTC_ENABLE OR NOT CONFIG_BT_BLE_42_ADV_EN))))
     message(FATAL_ERROR "Existing sdkconfig overrides the Bluetooth profile. Use a fresh PXA_FIRMWARE_BUILD_ROOT for the Bluetooth build.")
 endif()
 if(PXA_BLUETOOTH_DISCOVERY STREQUAL "OFF" AND CONFIG_BT_ENABLED AND

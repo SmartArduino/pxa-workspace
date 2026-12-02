@@ -594,6 +594,21 @@ partition table matches.
 
 ## Build and use
 
+The opt-in Bluetooth development profile uses the 6 MiB application layout.
+It retains the media decoders and fonts, uses `-Os`, and keeps assertions
+active with address-based diagnostics. Radio startup needs free contiguous
+internal DMA memory. On a running system below the controller's memory
+budget, Settings keeps Bluetooth off and reports insufficient memory.
+Media frame rates on this build require on-device measurement.
+
+```sh
+run_dir="$PWD/local/artifacts/bluetooth/$(date +%Y%m%d-%H%M%S)"
+export PXA_FIRMWARE_BUILD_ROOT="$run_dir/build"
+tools/firmware.sh esp-mosaico build -DPXA_BLUETOOTH_DISCOVERY=ON
+# After verifying the installed 6 MiB layout, update only the application.
+tools/firmware.sh esp-mosaico app-flash -DPXA_BLUETOOTH_DISCOVERY=ON --port /dev/ttyACM0
+```
+
 Run from the workspace root:
 
 ```sh

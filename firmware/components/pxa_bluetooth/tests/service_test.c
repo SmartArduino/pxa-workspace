@@ -22,6 +22,68 @@ int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg,
     pending = fn;
     return pdPASS;
 }
+static char stored_name[PXSYS_BT_NAME_MAX], live_name[PXSYS_BT_NAME_MAX];
+static unsigned writes, reads, windows;
+static bool fail_store;
+static bool rename_while_visible;
+static bool defer_connection;
+static TickType_t now;
+static uint8_t linked_peer[6];
+static uint8_t linked_type;
+TickType_t xTaskGetTickCount(void) { return now; }
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)&now; }
+void xTaskNotifyGive(TaskHandle_t task) { assert(task == (void *)&now); }
+uint32_t ulTaskNotifyTake(int clear, TickType_t ticks)
+{
+    assert(!locked && clear && ticks);
+    if (rename_while_visible) {
+        rename_while_visible = false;
+        now += pdMS_TO_TICKS(500);
+        assert(pxa_bluetooth_provider()->set_name(NULL, "游戏机") == PXSYS_STATUS_OK);
+        return 1;
+    }
+    now += ticks;
+    return 0;
+}
+uint8_t pxa_bt_radio_visibility_capabilities(void) { return 3; }
+uint8_t pxa_bt_radio_link_capabilities(void) { return PXSYS_BT_LE; }
+esp_err_t pxa_bt_load_name(char name[PXSYS_BT_NAME_MAX])
+{
+    ++reads;
+    if (stored_name[0]) strcpy(name, stored_name);
+    return ESP_OK;
+}
+esp_err_t pxa_bt_save_name(const char *name)
+{
+    ++writes;
+    if (fail_store) return ESP_FAIL;
+    strcpy(stored_name, name);
+    return ESP_OK;
+}
+esp_err_t pxa_bt_radio_set_name(const char *name)
+{
+    assert(powered && !locked);
+    strcpy(live_name, name);
+    return ESP_OK;
+}
+esp_err_t pxa_bt_radio_set_visible(uint8_t mask)
+{
+    assert(powered && !locked);
+    if (mask) ++windows;
+    return ESP_OK;
+}
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t type)
+{
+    memcpy(linked_peer, address, 6);
+    linked_type = type;
+    if (!defer_connection) pxa_bt_radio_link_changed(address, type, true, ESP_OK);
+    return ESP_OK;
+}
+esp_err_t pxa_bt_radio_disconnect(void)
+{
+    pxa_bt_radio_link_changed(linked_peer, linked_type, false, ESP_OK);
+    return ESP_OK;
+}
 static void run_worker(void)
 {
     void (*fn)(void *) = pending;
@@ -44,7 +106,7 @@ esp_err_t pxa_bt_radio_scan(uint8_t transport, uint8_t seconds, uint32_t token)
     ++starts;
     active = token;
     uint8_t a[6] = {9};
-    pxa_bt_radio_result(token, transport, a, 0, -41, (const uint8_t *)"PXA", 3);
+    pxa_bt_radio_result(token, transport, a, 0, -41, (const uint8_t *)"PXA", 3, true);
     return ESP_OK;
 }
 esp_err_t pxa_bt_radio_cancel(void)
@@ -66,6 +128,17 @@ int main(void)
     bt->read(NULL, 0, &snap, NULL, 0);
     assert(snap.power == PXSYS_BT_OFF && snap.generation && !pending);
     assert(bt->scan_start(NULL, PXSYS_BT_LE, &token) == PXSYS_STATUS_BAD_STATE);
+    pxsys_bt_identity_t identity;
+    assert(reads == 0 && !pending);
+    assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(reads == 1 && writes == 0);
+    assert(bt->set_name(NULL, "") == PXSYS_STATUS_INVALID_ARGUMENT);
+    assert(bt->set_name(NULL, "    ") == PXSYS_STATUS_INVALID_ARGUMENT);
+    assert(bt->set_name(NULL, "PXA GameKit") == PXSYS_STATUS_OK);
+    run_worker();
+    assert(writes == 1 && !strcmp(stored_name, "PXA GameKit"));
+    assert(bt->set_name(NULL, "PXA GameKit") == PXSYS_STATUS_OK && !pending);
     fail_dispatch = true;
     assert(pxa_bluetooth_set_toggle(NULL, PXSYS_TOGGLE_BLUETOOTH, 1) == PXSYS_STATUS_NO_MEMORY);
     fail_dispatch = false;
@@ -75,6 +148,20 @@ int main(void)
     assert(!powered);
     assert(pxa_bluetooth_set_toggle(NULL, PXSYS_TOGGLE_BLUETOOTH, 1) == PXSYS_STATUS_OK);
     run_worker();
+    assert(!strcmp(live_name, stored_name));
+    fail_store = true;
+    assert(bt->set_name(NULL, "bad write") == PXSYS_STATUS_OK);
+    run_worker();
+    assert(!strcmp(live_name, stored_name));
+    fail_store = false;
+    assert(bt->set_discoverable(NULL, 3, 121) == PXSYS_STATUS_INVALID_ARGUMENT);
+    rename_while_visible = true;
+    assert(bt->set_discoverable(NULL, 3, 3) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(windows == 2 && now == pdMS_TO_TICKS(3000));
+    assert(!strcmp(stored_name, "游戏机") && !strcmp(live_name, stored_name));
+    assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK);
+    assert(!identity.pending && !identity.discoverable_transports);
     fail_dispatch = true;
     assert(bt->scan_start(NULL, PXSYS_BT_LE, &token) == PXSYS_STATUS_NO_MEMORY && !token);
     fail_dispatch = false;
@@ -88,24 +175,24 @@ int main(void)
     bt->read(NULL, 0, &snap, rows, 1);
     assert(snap.session == token && snap.count == 1 && !strcmp(rows[0].name, "PXA"));
     uint32_t before = snap.generation;
-    pxa_bt_radio_result(token, PXSYS_BT_LE, a, 0, -42, NULL, 0);
-    pxa_bt_radio_result(token, PXSYS_BT_LE, a, 0, INT8_MAX, NULL, 0);
+    pxa_bt_radio_result(token, PXSYS_BT_LE, a, 0, -42, NULL, 0, false);
+    pxa_bt_radio_result(token, PXSYS_BT_LE, a, 0, INT8_MAX, NULL, 0, false);
     rows[0].address_type = 99;
     bt->read(NULL, before, &snap, rows, 1);
     assert(snap.generation == before && rows[0].address_type == 99);
     const uint8_t weak[6] = {8};
-    pxa_bt_radio_result(token, PXSYS_BT_LE, weak, 1, INT8_MAX, NULL, 0);
+    pxa_bt_radio_result(token, PXSYS_BT_LE, weak, 1, INT8_MAX, NULL, 0, false);
     bt->read(NULL, 0, &snap, rows, 2);
     assert(rows[0].rssi == -41 && rows[1].rssi == INT8_MIN);
-    pxa_bt_radio_result(token, PXSYS_BT_LE, weak, 1, -127, NULL, 0);
+    pxa_bt_radio_result(token, PXSYS_BT_LE, weak, 1, -127, NULL, 0, false);
     bt->read(NULL, 0, &snap, rows, 2);
     assert(rows[1].rssi == -127);
     for (unsigned i = 0; i < 32; ++i) {
         uint8_t next[6] = {0, (uint8_t)i};
-        pxa_bt_radio_result(token, PXSYS_BT_LE, next, 1, -60, NULL, 0);
+        pxa_bt_radio_result(token, PXSYS_BT_LE, next, 1, -60, NULL, 0, false);
     }
     uint8_t named[6] = {7, 7};
-    pxa_bt_radio_result(token, PXSYS_BT_LE, named, 1, -48, (const uint8_t *)"Test peer", 9);
+    pxa_bt_radio_result(token, PXSYS_BT_LE, named, 1, -48, (const uint8_t *)"Test peer", 9, false);
     pxa_bt_radio_scan_done(active, ESP_OK);
     active = 0;
     assert(bt->read_session(NULL, token, 0, &snap, 1, rows, 1) == PXSYS_STATUS_OK);
@@ -123,5 +210,29 @@ int main(void)
     bt->read(NULL, 0, &snap, rows, 1);
     assert(!pending && !snap.count && !snap.session && snap.power == PXSYS_BT_OFF && cancels == 1);
     assert(bt->read_session(NULL, next, 0, &snap, 0, rows, 1) == PXSYS_STATUS_NOT_FOUND);
+    assert(bt->connect(NULL, a, 0) == PXSYS_STATUS_BAD_STATE);
+    assert(pxa_bluetooth_set_toggle(NULL, PXSYS_TOGGLE_BLUETOOTH, 1) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(bt->scan_start(NULL, PXSYS_BT_LE, &token) == PXSYS_STATUS_OK);
+    run_worker();
+    pxa_bt_radio_scan_done(token, ESP_OK);
+    active = 0;
+    assert(bt->connect(NULL, weak, 1) == PXSYS_STATUS_NOT_FOUND);
+    assert(bt->connect(NULL, a, 0) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK);
+    assert(identity.link_state == PXSYS_BT_LINK_CONNECTED && !memcmp(identity.peer, a, 6));
+    assert(bt->disconnect(NULL) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK && identity.link_state == PXSYS_BT_LINK_IDLE);
+    defer_connection = true;
+    TickType_t before_connect = now;
+    assert(bt->connect(NULL, a, 0) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(now - before_connect == pdMS_TO_TICKS(20000));
+    assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK);
+    assert(identity.link_state == PXSYS_BT_LINK_IDLE && identity.last_error == PXSYS_STATUS_TIMEOUT);
+    bt->scan_stop(NULL, token);
     puts("Cold start, allocation failure, early cancel, bounded results, duplicate suppression, scoped paging, stale callbacks and power-off passed.");
+    puts("Stored names, live rename rollback, visibility expiry, BLE connect, disconnect and timeout passed.");
 }

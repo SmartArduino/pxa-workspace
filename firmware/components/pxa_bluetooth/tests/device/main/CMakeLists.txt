@@ -1,2 +1,22 @@
-idf_component_register(SRCS "discovery_test.c"
-    PRIV_REQUIRES pxa_bluetooth esp_timer heap freertos nvs_flash)
+set(test_sources discovery_test.c)
+set(test_includes)
+if(PXA_BT_PEER_TEST)
+    if(NOT IDF_TARGET STREQUAL "esp32s31" OR NOT PXA_BT_PEER_TEST MATCHES "^(gamekit2|mosaico)$")
+        message(FATAL_ERROR "PXA_BT_PEER_TEST requires ESP32-S31 and either gamekit2 or mosaico")
+    endif()
+    set(test_sources peer_test.c)
+    list(APPEND test_includes "../../..")
+    if(PXA_BT_PEER_TEST STREQUAL "mosaico")
+        set(board "${CMAKE_CURRENT_LIST_DIR}/../../../../../boards/esp-mosaico")
+        list(APPEND test_sources peer_rom.cc "${board}/src/esp_mosaico_usb_restart.cc")
+        list(APPEND test_includes "${board}/include")
+    endif()
+endif()
+
+# Dependency discovery runs before IDF propagates project cache options.
+idf_component_register(SRCS ${test_sources} PRIV_INCLUDE_DIRS ${test_includes}
+    PRIV_REQUIRES pxa_bluetooth esp_timer heap freertos nvs_flash esp_driver_gpio esp_hal_usb)
+if(PXA_BT_PEER_TEST STREQUAL "mosaico")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_PEER_PERIPHERAL=1)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_cpu_reset")
+endif()
