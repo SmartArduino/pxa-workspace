@@ -97,6 +97,9 @@ static void directory_prompt_test(pxa_esp_fs_roots_t *roots,uint64_t epoch) {
     cancel_access(roots,1,9);assert(!roots->prompt_id && dismissed_prompt==prompt && !modals);
     assert(pxa_esp_storage_directory_check(prompt,epoch,"Picker")==PXA_STATUS_CANCELLED);
     assert(!pxa_esp_storage_choose_directory(prompt,epoch,"Picker"));
+    assert(!request_access(roots,1,11,bytes("Receive media"),15,1));
+    assert(!pxa_esp_storage_directory_check(roots->prompt_id,epoch,"Picker"));
+    cancel_access(roots,1,11);
     assert(!unlink(CONFIG_PXA_MOUNT_POINT "/Picker/game.gb"));
     assert(!rmdir(CONFIG_PXA_MOUNT_POINT "/Picker/Empty") && !rmdir(CONFIG_PXA_MOUNT_POINT "/Picker"));
 }
@@ -279,6 +282,22 @@ int main(void) {
     assert(!save_grants(roots));roots->grants[0]=saved;
     memset(roots->grants,0,sizeof(roots->grants));roots->persisted_mask=0;load_grants(roots);
     assert(roots->persisted_mask==1 && !strcmp(roots->grants[0].relative_path,"documents"));
+    /* A persisted write grant keeps its rights and publishes through the
+     * firmware's wrapped backend, whose root and file contexts differ. */
+    assert(!mkdir(CONFIG_PXA_MOUNT_POINT "/documents",0700));
+    roots->grants[0].rights=PXA_FS_RIGHT_READ|PXA_FS_RIGHT_ENUMERATE|PXA_FS_RIGHT_WRITE|PXA_FS_RIGHT_CREATE;
+    assert(save_grants(roots));
+    memset(roots->grants,0,sizeof(roots->grants));load_grants(roots);
+    assert(!backend->open_root(backend->context,PXA_FS_ROOT_GRANT,saved.id,&directory,&rights));
+    assert(rights==15);
+    assert(!backend->open_at(backend->context,directory,bytes("clip.mp4"),PXA_FS_OPEN_STAGED,&file,&entry,&features));
+    size_t written=0;
+    assert(!backend->files.write(backend->files.context,file,(const uint8_t*)"clip",4,&written) && written==4);
+    assert(!backend->publish(backend->files.context,file,written));
+    backend->files.close(backend->files.context,file,PXA_FS_KIND_REGULAR);
+    backend->files.close(backend->files.context,directory,PXA_FS_KIND_DIRECTORY);
+    assert(!unlink(CONFIG_PXA_MOUNT_POINT "/documents/clip.mp4"));
+    assert(!rmdir(CONFIG_PXA_MOUNT_POINT "/documents"));
     uint8_t encoded[GRANT_FILE_BYTES];native=open(roots->store_path,O_RDWR);assert(native>=0);
     assert(read(native,encoded,sizeof(encoded))==sizeof(encoded));encoded[16]^=8;
     assert(digest(encoded,sizeof(encoded)-32,encoded+sizeof(encoded)-32));
