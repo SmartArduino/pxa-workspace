@@ -234,9 +234,6 @@ idf_component_register(
 if(CONFIG_PXA_NATIVE_EMULATOR_PROBE)
     include("${CMAKE_CURRENT_LIST_DIR}/native_emulator.cmake")
 endif()
-if(CONFIG_PXA_NATIVE_GBA)
-    include("${CMAKE_CURRENT_LIST_DIR}/native_gba.cmake")
-endif()
 if(CONFIG_PXA_RENDER_ACCEL)
     set_property(SOURCE "${PXA_C_CORE_ROOT}/src/services/game_render/raster.c"
         "${PXA_C_CORE_ROOT}/src/services/game_render/raster_rgb565.c"

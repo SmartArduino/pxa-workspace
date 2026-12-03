@@ -19,14 +19,6 @@
 #define PXA_NATIVE_EMULATOR_SERVICE_COUNT 0
 #endif
 
-#ifdef CONFIG_PXA_NATIVE_GBA
-#include "pxa_esp_native_gba.h"
-#include "pxa_native_gba.h"
-#define PXA_NATIVE_GBA_SERVICE_COUNT 1
-#else
-#define PXA_NATIVE_GBA_SERVICE_COUNT 0
-#endif
-
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -109,7 +101,7 @@
 #define PXA_ESP_HOST_MAX_APP_ID PXA_HOST_COMMAND_MAX_IDENTITY_BYTES
 #define PXA_ESP_HOST_MAX_PATH 160
 #define PXA_ESP_HOST_MAX_SERVICES (23 + PXA_GUEST_BLUETOOTH + PXA_VOICE_TRIGGER_SERVICE_COUNT + \
-    PXA_PERIPHERALS_SERVICE_COUNT + PXA_NATIVE_EMULATOR_SERVICE_COUNT + PXA_NATIVE_GBA_SERVICE_COUNT)
+    PXA_PERIPHERALS_SERVICE_COUNT + PXA_NATIVE_EMULATOR_SERVICE_COUNT)
 #if PXA_ENABLE_PERIPHERALS
 #define PXA_PERIPHERALS_SERVICE_COUNT 1
 #else
@@ -3193,15 +3185,6 @@ static pxa_status_t native_emulator_control(void *context, pxa_runtime_t *runtim
 }
 #endif
 
-#ifdef CONFIG_PXA_NATIVE_GBA
-static pxa_status_t native_gba_control(void *context, pxa_runtime_t *runtime,
-    pxa_component_t component, const pxa_message_view_t *message) {
-    (void)context;
-    return pxa_esp_native_gba_open(runtime, component, message,
-        g_host.activation.active_identity, g_host.activation.active_package_root);
-}
-#endif
-
 static pxa_status_t reset_runtime(uint16_t max_components) {
     pxa_runtime_limits_t limits;
     pxa_service_ops_t operations;
@@ -3258,17 +3241,6 @@ static pxa_status_t reset_runtime(uint16_t max_components) {
         .service_id = PXA_NATIVE_EMULATOR_SERVICE,
         .major = PXA_NATIVE_EMULATOR_ABI,
         .control = native_emulator_control,
-    };
-    status = pxa_service_register(g_host.activation.runtime, &operations);
-    if (status != PXA_STATUS_OK) goto failed;
-#endif
-
-#ifdef CONFIG_PXA_NATIVE_GBA
-    operations = (pxa_service_ops_t){
-        .struct_size = sizeof(operations),
-        .service_id = PXA_NATIVE_GBA_SERVICE,
-        .major = PXA_NATIVE_GBA_ABI,
-        .control = native_gba_control,
     };
     status = pxa_service_register(g_host.activation.runtime, &operations);
     if (status != PXA_STATUS_OK) goto failed;
