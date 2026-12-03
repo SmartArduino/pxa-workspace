@@ -235,14 +235,14 @@ static void load_grants(pxa_esp_fs_roots_t *r) {
         uint8_t id=0,volume=0;
         if(!p[44]) continue;
         if(p[44]!=1 || p[45] || len>=sizeof(g->relative_path) || len>=GRANT_RECORD_BYTES-48 ||
-            pxa_read_u32(p+40)!=3 || !pxa_read_u64(p+32)) { bad=1; break; }
+            (pxa_read_u32(p+40)!=3 && pxa_read_u32(p+40)!=15) || !pxa_read_u64(p+32)) { bad=1; break; }
         for(j=0;j<16;++j) { id|=p[j]; volume|=p[16+j]; }
         if(!id || !volume || (len && !pxa_fs_scoped_path_is_valid(
             (pxa_bytes_t){p+48,len}))) { bad=1; break; }
         for(j=0;j<i;++j) if(r->grants[j].active && !memcmp(r->grants[j].id,p,16)) bad=1;
         if(bad) break;
         memcpy(g->id,p,16); memcpy(g->volume_id.bytes,p+16,16);
-        g->revision=pxa_read_u64(p+32); g->rights=3; g->active=1;
+        g->revision=pxa_read_u64(p+32); g->rights=pxa_read_u32(p+40); g->active=1;
         memcpy(g->relative_path,p+48,len); g->relative_path[len]=0;
         r->persisted_mask|=(uint8_t)(1u<<i);
     }
@@ -395,7 +395,7 @@ pxa_status_t pxa_esp_storage_directory_check(uint32_t id,uint64_t epoch,const ch
     if(status==PXA_STATUS_OK && r->persistent && volume.identity_strength<PXA_VOLUME_ID_FILESYSTEM)
         status=PXA_STATUS_UNSUPPORTED;
     if(status==PXA_STATUS_OK) {
-        pxa_scoped_fs_grant_t grant={.active=1,.rights=3,.revision=1};
+        pxa_scoped_fs_grant_t grant={.active=1,.rights=r->rights,.revision=1};
         grant.id[0]=1;grant.volume_id=volume.id;strcpy(grant.relative_path,path);
         status=pxa_scoped_fs_validate_grant(r->fs,&grant);
     }
@@ -415,7 +415,7 @@ static void cancel_access(void *context,pxa_component_t component,pxa_request_to
 static pxa_status_t request_access(void *context,pxa_component_t c,
     pxa_request_token_t t,pxa_bytes_t purpose,uint32_t rights,uint8_t persistent) {
     pxa_esp_fs_roots_t *r=context; pxa_esp_ui_directory_prompt_t prompt={0};
-    if(rights!=3) return PXA_STATUS_UNSUPPORTED;
+    if(rights!=3 && rights!=15) return PXA_STATUS_UNSUPPORTED;
     if(r->prompt_id) return PXA_STATUS_BUSY;
     if(purpose.size>=sizeof(prompt.purpose)) return PXA_STATUS_LIMIT_EXCEEDED;
     pxa_volume_info_t first;
@@ -471,7 +471,7 @@ void pxa_esp_fs_roots_poll(pxa_esp_fs_roots_t *r) {
             status=PXA_STATUS_UNSUPPORTED;
         if(status==PXA_STATUS_OK) {
             for(i=0;i<MAX_GRANTS;++i) {
-                if(r->grants[i].active && !memcmp(r->grants[i].volume_id.bytes,v.id.bytes,16) &&
+                if(r->grants[i].active && r->grants[i].rights==r->rights && !memcmp(r->grants[i].volume_id.bytes,v.id.bytes,16) &&
                     !strcmp(r->grants[i].relative_path,relative)) { slot=i; break; }
                 if(!r->grants[i].active && slot==MAX_GRANTS) slot=i;
             }
