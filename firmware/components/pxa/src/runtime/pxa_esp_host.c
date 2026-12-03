@@ -56,6 +56,7 @@
 #include "pxa/ipc.h"
 #include "pxa/lease.h"
 #include "pxa/lvgl/pxa_lvgl_ui.h"
+#include "pxa/lvgl/pxa_lvgl_dialog_style.h"
 #include "pxa/net.h"
 #include "pxa/package.h"
 #include "pxa/permission.h"
@@ -384,20 +385,27 @@ static pxa_host_window_changed_fn g_window_changed_callback;
 static void *g_window_changed_context;
 static portMUX_TYPE g_window_changed_lock = portMUX_INITIALIZER_UNLOCKED;
 
+static pxa_lvgl_dialog_fonts_t g_dialog_fonts;
+
+void pxa_host_set_dialog_fonts(const lv_font_t *body, const lv_font_t *label,
+                               const lv_font_t *caption, const lv_font_t *title) {
+    g_dialog_fonts = (pxa_lvgl_dialog_fonts_t){.body=body, .label=label, .caption=caption, .title=title};
+}
+
 const lv_font_t *pxa_esp_host_ui_body_font(void) {
-    return g_host.ui_body_font;
+    return g_dialog_fonts.body ? g_dialog_fonts.body : g_host.ui_body_font;
 }
 
 const lv_font_t *pxa_esp_host_ui_label_font(void) {
-    return g_host.ui_label_font;
+    return g_dialog_fonts.label ? g_dialog_fonts.label : g_host.ui_label_font;
 }
 
 const lv_font_t *pxa_esp_host_ui_caption_font(void) {
-    return g_host.ui_caption_font;
+    return g_dialog_fonts.caption ? g_dialog_fonts.caption : g_host.ui_caption_font;
 }
 
 const lv_font_t *pxa_esp_host_ui_title_font(void) {
-    return g_host.ui_title_font;
+    return g_dialog_fonts.title ? g_dialog_fonts.title : g_host.ui_title_font;
 }
 
 uint32_t pxa_esp_host_ui_color(uint8_t index) {

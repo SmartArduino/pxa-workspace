@@ -146,13 +146,33 @@ constexpr bool KnownTeTiming(uint32_t period_us, uint32_t blank_us) {
     return period_us >= 12000 && period_us <= 25000 && blank_us < period_us / 3;
 }
 
-// A queued edge can still be used before the normal full-row start.
-// Keep the same scan window as a refresh that waited for a fresh edge.
+constexpr uint32_t kRowWireUs = (kWidth * 4u * 1000000u + kPixelClockHz - 1) / kPixelClockHz;
+
+constexpr uint32_t QueuedRowBudgetUs(uint32_t rows) {
+    const uint32_t wire_us = rows * kRowWireUs;
+    return wire_us + wire_us / 8 + 2000;
+}
+
+constexpr uint8_t kQueuedRowRecoveryFrames = 32;
+
+// Only sustained, on-budget row transfers qualify the worker after a stall.
+constexpr uint8_t QueuedRowRecovery(uint8_t remaining, bool on_time, uint32_t rows, uint32_t elapsed_us) {
+    if (!on_time || elapsed_us > QueuedRowBudgetUs(rows)) return kQueuedRowRecoveryFrames;
+    if (remaining && rows >= kHeight / 4) return remaining - 1;
+    return remaining;
+}
+
+// For contiguous UI rows the slow QSPI writer stays behind the panel scan.
+// Keep a margin for DMA setup and contention before the *next* scan reaches
+// the last row. A queued edge is useful throughout this part of the cycle.
 template <typename Area>
-bool CanUseQueuedRows(const TransferPlan<Area>& plan, uint32_t age_us,
-                      uint32_t period_us, uint32_t blank_us) {
-    return !plan.compact && KnownTeTiming(period_us, blank_us) &&
-           age_us < period_us && age_us <= plan.start_us;
+uint32_t LatestQueuedRowStart(const TransferPlan<Area>& plan, uint32_t period_us,
+                              uint32_t blank_us, bool allow_late) {
+    if (plan.compact || !KnownTeTiming(period_us, blank_us)) return 0;
+    if (!allow_late || period_us - blank_us >= kHeight * kRowWireUs) return plan.start_us;
+    const uint32_t budget = QueuedRowBudgetUs(plan.area.y2 - plan.area.y1 + 1u);
+    if (plan.deadline_us <= budget) return plan.start_us;
+    return std::max(plan.start_us, std::min(period_us - 1, plan.deadline_us - budget));
 }
 
 // The rectangles have already been clipped to the physical display.

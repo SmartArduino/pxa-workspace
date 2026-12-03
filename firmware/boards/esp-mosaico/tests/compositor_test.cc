@@ -902,21 +902,32 @@ void TestPackedScanTiming() {
 }
 
 void TestQueuedTeTiming() {
-    using mosaico_board::CanUseQueuedRows;
+    using mosaico_board::LatestQueuedRowStart;
     using mosaico_board::PlanTransfer;
     constexpr uint32_t period = 16931, blank = 800;
     const auto whole = PlanTransfer(lv_area_t{0, 0, 479, 479}, period, blank);
-    assert(CanUseQueuedRows(whole, 0, period, blank));
-    assert(!CanUseQueuedRows(whole, whole.start_us + 1, period, blank));
+    const auto latest = LatestQueuedRowStart(whole, period, blank, true);
+    assert(latest > whole.start_us && latest < period);
+    assert(latest + 19200 + 2400 + 2000 == whole.deadline_us);
+    assert(LatestQueuedRowStart(whole, period, blank, false) == whole.start_us);
     const auto lower = PlanTransfer(lv_area_t{0, 200, 479, 400}, period, blank);
     assert(lower.start_us > 5000);
-    assert(CanUseQueuedRows(lower, lower.start_us, period, blank));
-    assert(!CanUseQueuedRows(lower, lower.start_us + 1, period, blank));
-    assert(!CanUseQueuedRows(lower, period, period, blank));
-    assert(!CanUseQueuedRows(lower, 0, 0, blank));
-    assert(!CanUseQueuedRows(lower, 0, period, period / 3));
+    assert(LatestQueuedRowStart(lower, period, blank, true) == period - 1);
+    assert(LatestQueuedRowStart(lower, 24000, blank, true) == lower.start_us);
+    assert(!LatestQueuedRowStart(lower, 0, blank, true));
+    assert(!LatestQueuedRowStart(lower, period, period / 3, true));
     const auto strip = PlanTransfer(lv_area_t{200, 0, 279, 479}, period, blank, true, true);
-    assert(strip.compact && !CanUseQueuedRows(strip, 0, period, blank));
+    assert(strip.compact && !LatestQueuedRowStart(strip, period, blank, true));
+    using mosaico_board::QueuedRowRecovery;
+    constexpr auto recovery = mosaico_board::kQueuedRowRecoveryFrames;
+    constexpr auto rows = mosaico_board::kHeight / 4;
+    constexpr auto budget = mosaico_board::QueuedRowBudgetUs(rows);
+    assert(QueuedRowRecovery(0, false, rows, 0) == recovery);
+    assert(QueuedRowRecovery(1, true, rows, budget + 1) == recovery);
+    assert(QueuedRowRecovery(recovery, true, 1, 100) == recovery);
+    for (uint8_t left = recovery; left; --left)
+        assert(QueuedRowRecovery(left, true, rows, budget) == left - 1);
+    assert(QueuedRowRecovery(0, true, rows, budget) == 0);
 }
 
 void TestCompactTransferTiming() {

@@ -515,7 +515,12 @@ the rebuilt board firmware before retrying `tools/dev.sh device`.
 TE is connected to GPIO43. CO5300 mode 0 drives TE high during vertical blanking.
 Both edges are observed to measure the blanking duration. A retained LVGL
 refresh can reuse a pending falling edge for unrotated, contiguous full-row
-DMA if panel timing is known and the scheduled start is still ahead. Full-row
+DMA. Once the first row has been scanned, the worker can still start if the
+remaining window covers the wire time, a 12.5% allowance and a 2 ms scheduling
+margin. It checks again after waking. After a TE timeout, a missed full-row UI
+deadline or an over-budget row transfer, the worker defers later starts until
+32 synchronized UI transfers of at least a quarter of the screen height finish
+within budget. Full-row
 transfers wait for the panel to scan the first affected row. At 48 MHz,
 writing complete rows is slower than the approximately 60 Hz panel scan. The
 writer follows the current scan and must finish before the following scan

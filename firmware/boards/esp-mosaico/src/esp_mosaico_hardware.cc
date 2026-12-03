@@ -561,7 +561,9 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_
         const uint32_t blank = te_blank_us_.load();
         const auto plan =
             mosaico_board::PlanTransfer(dirty, measured, blank, compact_te_enabled_.load(), packed);
-        if (pending && !mosaico_board::CanUseQueuedRows(plan, age, measured, blank)) continue;
+        const uint32_t latest = pending ? mosaico_board::LatestQueuedRowStart(
+            plan, measured, blank, queued_row_recovery_ == 0) : 0;
+        if (pending && (!latest || age > latest)) continue;
         te_consumed_us_ = tick;
         const int64_t edge = checked - age;
         const int64_t start = edge + plan.start_us;
@@ -571,9 +573,9 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_
             vTaskDelay(std::max<TickType_t>(1,
                 pdMS_TO_TICKS((remaining_us + 999) / 1000)));
         }
-        // Reject a queued edge if we missed its normal start by a scheduler
-        // tick. Compact windows keep their existing transfer budget.
-        if (pending && esp_timer_get_time() > start + 1000) continue;
+        // A task preempted after admission must still fit the scan window.
+        if (pending && esp_timer_get_time() > edge + (latest == plan.start_us ? latest + 1000 : latest))
+            continue;
         if (plan.compact && esp_timer_get_time() + plan.budget_us > edge + plan.deadline_us)
             continue;
         if (pending) ++te_queued_edges_;
@@ -582,6 +584,7 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_
         return;
     }
     const uint32_t timeouts = ++te_timeouts_;
+    if (direct_ui_rows) queued_row_recovery_ = mosaico_board::kQueuedRowRecoveryFrames;
     scan_deadline_us_ = 0;
     te_retry_us_ = esp_timer_get_time() + 1000000;
     if (timeouts == 1 || timeouts % 30 == 0)
@@ -1056,12 +1059,17 @@ bool EspMosaicoHardware::TransferArea(
     const uint32_t transfer_us = static_cast<uint32_t>(transfer_finished_us - transfer_started_us);
     transfer_duration_us_ = transfer_us;
     transfer_max_us_ = std::max(transfer_max_us_.load(), transfer_us);
-    if (completed && scan_deadline_us_ != 0 &&
-        transfer_finished_us >= scan_deadline_us_) {
+    const bool full_rows = area.x1 == 0 && area.x2 == mosaico_board::kWidth - 1;
+    const bool missed_deadline = scan_deadline_us_ && transfer_finished_us >= scan_deadline_us_;
+    if (direct_ui_rows && full_rows && scan_deadline_us_) {
+        queued_row_recovery_ = mosaico_board::QueuedRowRecovery(queued_row_recovery_,
+            completed && !missed_deadline, lv_area_get_height(&area), transfer_us);
+    }
+    if (completed && missed_deadline) {
         ++scan_overruns_;
         // If device scheduling exceeds the conservative quiet-window budget,
         // retain dirty snapshot copies but use full-row transfers until reboot.
-        if (area.x1 != 0 || area.x2 != mosaico_board::kWidth - 1)
+        if (!full_rows)
             compact_te_enabled_ = false;
     }
     if (!completed) {

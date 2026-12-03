@@ -326,6 +326,11 @@ bool pxa_host_set_ui_palette_extended(const uint32_t rgba[32]);
 /* Native controls use the shell's already density-adapted theme metrics.
  * A zero radius is valid for square-corner themes. */
 bool pxa_host_set_ui_metrics(uint16_t base_spacing_px, uint16_t base_radius_px);
+/* Borrow reference UI fonts for native dialogs. Set during shell setup and
+ * clear after closing dialogs, before the shell releases its fonts. */
+struct _lv_font_t;
+void pxa_host_set_dialog_fonts(const struct _lv_font_t *body, const struct _lv_font_t *label,
+                               const struct _lv_font_t *caption, const struct _lv_font_t *title);
 /* Call before starting the runtime. Borrowed LVGL fonts remain owned by the
  * native product and must outlive it. Used when the system TTF is unavailable,
  * allowing small internal-storage products to reuse their existing CJK font. */

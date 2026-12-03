@@ -163,6 +163,7 @@ private:
     std::atomic<uint32_t> te_timeouts_{0};
     std::atomic<uint32_t> te_queued_edges_{0};
     uint32_t te_consumed_us_ = 0; // Serialized by panel_mutex_.
+    uint8_t queued_row_recovery_ = 0; // Owned by the transfer worker.
     int64_t te_retry_us_ = 0;
     int64_t scan_deadline_us_ = 0; // Serialized by panel_mutex_.
     SemaphoreHandle_t present_available_ = nullptr;

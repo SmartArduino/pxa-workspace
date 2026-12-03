@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "pxa/pxa_esp_surface.h"
 #include "src/core/lv_obj_draw_private.h"
+#include "src/core/lv_refr_private.h"
 
 #define PXA_SYSTEM_OVERLAY_MAX_OBJECTS 8u
 #define PXA_SYSTEM_OVERLAY_MAX_REFERENCE_OBJECTS PXA_ESP_SYSTEM_OVERLAY_MAX_REFERENCE_OBJECTS
@@ -160,6 +161,23 @@ void pxa_esp_system_overlay_bind(void) {
   lv_unlock();
 }
 
+static bool native_overlay_covers_display(void) {
+  if (!g_object_count) return false;
+  lv_obj_t *top = lv_layer_top();
+  if (lv_obj_is_hidden(top) || lv_obj_get_layer_type(top) != LV_LAYER_TYPE_NONE ||
+      lv_obj_get_style_opa(top, LV_PART_MAIN) != LV_OPA_COVER) return false;
+  lv_obj_update_layout(top);
+  lv_display_t *display = lv_obj_get_display(top);
+  const lv_area_t screen = {0, 0, lv_display_get_horizontal_resolution(display) - 1,
+                                  lv_display_get_vertical_resolution(display) - 1};
+  for (uint8_t i = 0; i < g_object_count; ++i) {
+    lv_obj_t *root = g_objects[i];
+    if (lv_obj_get_parent(root) == top && lv_refr_get_top_obj(&screen, root) != NULL)
+      return true;
+  }
+  return false;
+}
+
 void pxa_esp_system_overlay_refresh(void) {
   lv_obj_t *ordered[PXA_SYSTEM_OVERLAY_MAX_OBJECTS +
                     PXA_SYSTEM_OVERLAY_MAX_REFERENCE_OBJECTS];
@@ -172,10 +190,11 @@ void pxa_esp_system_overlay_refresh(void) {
   uint8_t *alpha;
   if (!g_bound)
     return;
-  if (g_fullscreen_opaque) {
+  if (g_fullscreen_opaque || native_overlay_covers_display()) {
     /* A visible plane without pixels tells the presenter to preserve the
      * LVGL framebuffer over the entire Surface. All chrome above this cover
      * is already drawn there, so there is no need for ARGB snapshots. */
+    g_plane_built_for_shell = false;
     if (!g_plane.visible || g_plane_memory != NULL)
       publish_plane(NULL, 0, 0, 0, 0, true);
     return;

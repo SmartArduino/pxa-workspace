@@ -1609,6 +1609,8 @@ bool CreateSystem(const pxa_board_port_t* board,
         }
         ui_config.text_font = ui_config.fonts[PXSYS_TYPOGRAPHY_BODY];
         ui_config.title_font = ui_config.fonts[PXSYS_TYPOGRAPHY_HEADLINE];
+        pxa_host_set_dialog_fonts(ui_config.text_font, ui_config.fonts[PXSYS_TYPOGRAPHY_LABEL],
+                                  ui_config.fonts[PXSYS_TYPOGRAPHY_CAPTION], ui_config.fonts[PXSYS_TYPOGRAPHY_TITLE]);
         ui_config.features = PXSYS_REFERENCE_UI_HOME | PXSYS_REFERENCE_UI_SETTINGS;
 #if CONFIG_PXSYS_REFERENCE_UI_STATUS_BAR
         ui_config.features |= PXSYS_REFERENCE_UI_STATUS_BAR;
@@ -1907,6 +1909,7 @@ extern "C" void pxa_integration_stop(void) {
         (void)pxsys_standard_system_destroy(g_system);
         g_system = nullptr;
     }
+    pxa_host_set_dialog_fonts(nullptr, nullptr, nullptr, nullptr);
     if (g_renderer != nullptr) {
         (void)pxsys_lvgl_renderer_destroy(g_renderer);
         g_renderer = nullptr;
