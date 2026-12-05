@@ -56,6 +56,7 @@ public:
     WifiStation& operator=(const WifiStation&) = delete;
 
     void AddAuth(const std::string &&ssid, const std::string &&password);
+    void ReadJoinTarget(char* ssid, size_t capacity);
     bool GetConnectedAccessPoint(WifiConnectedAp* out);
     bool ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh = false);
     // Enqueue a copied request; true means accepted. OnConnected/IP reports
@@ -113,6 +114,7 @@ private:
     std::vector<WifiNetwork> cached_scan_results_;
     int64_t cached_scan_at_us_ = 0;
     wifi_event_sta_connected_t association_{};
+    std::string requested_join_ssid_, active_join_ssid_;
     bool association_used_password_ = false;
     bool scan_succeeded_ = false;
     int64_t scan_deadline_us_ = 0; // Protected by manual_scan_mutex_.

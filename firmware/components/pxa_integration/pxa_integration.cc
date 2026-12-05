@@ -24,6 +24,7 @@
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_lvgl_port.h>
+#include <esp_chip_info.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
@@ -71,6 +72,7 @@ struct UserPreferences {
     bool has_locale = false;
     uint8_t scheme = 0;
     uint8_t palette = 0;
+    uint8_t contrast = PXSYS_CONTRAST_NORMAL;
     uint8_t volume = 0;
     uint8_t brightness = 0;
     char locale[PXSYS_LOCALE_TAG_MAX_BYTES + 1u] = {};
@@ -109,6 +111,10 @@ void LoadUserPreferences() {
     g_preferences.has_palette =
         nvs_get_u8(handle, "palette", &g_preferences.palette) == ESP_OK &&
         g_preferences.palette < PXSYS_THEME_PALETTE_COUNT;
+    uint8_t contrast;
+    if (nvs_get_u8(handle, "contrast", &contrast) == ESP_OK &&
+        contrast <= PXSYS_CONTRAST_HIGH)
+        g_preferences.contrast = contrast;
     g_preferences.has_volume =
         nvs_get_u8(handle, "volume", &g_preferences.volume) == ESP_OK &&
         g_preferences.volume <= 100;
@@ -227,20 +233,24 @@ void SaveTheme(void*, const pxsys_theme_snapshot_t* theme) {
         if (!found) return;
     }
     const uint8_t scheme = static_cast<uint8_t>(theme->effective_scheme);
+    const uint8_t contrast = static_cast<uint8_t>(theme->contrast);
     if (g_preferences.has_scheme && g_preferences.has_palette &&
-        g_preferences.scheme == scheme && g_preferences.palette == palette)
+        g_preferences.scheme == scheme && g_preferences.palette == palette &&
+        g_preferences.contrast == contrast)
         return;
     nvs_handle_t handle;
     if (nvs_open(kPreferencesNamespace, NVS_READWRITE, &handle) != ESP_OK)
         return;
     esp_err_t result = nvs_set_u8(handle, "scheme", scheme);
     if (result == ESP_OK) result = nvs_set_u8(handle, "palette", palette);
+    if (result == ESP_OK) result = nvs_set_u8(handle, "contrast", contrast);
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
     if (result == ESP_OK) {
         g_preferences.has_scheme = g_preferences.has_palette = true;
         g_preferences.scheme = scheme;
         g_preferences.palette = palette;
+        g_preferences.contrast = contrast;
     } else {
         ESP_LOGW(kTag, "Could not save theme: %s", esp_err_to_name(result));
     }
@@ -925,26 +935,67 @@ void FillDeviceInfo(
         std::snprintf(values[PXSYS_REFERENCE_DEVICE_FIRMWARE_VERSION],
                       PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%s", app->version);
     }
+    CopyText(values[PXSYS_REFERENCE_DEVICE_MODEL], PXSYS_REFERENCE_DEVICE_VALUE_MAX,
+             PXA_DEVICE_BOARD_ID);
+#if CONFIG_IDF_TARGET_ESP32P4
+    constexpr const char* processor = "ESP32-P4";
+#elif CONFIG_IDF_TARGET_ESP32S31
+    constexpr const char* processor = "ESP32-S31";
+#elif CONFIG_IDF_TARGET_ESP32S3
+    constexpr const char* processor = "ESP32-S3";
+#else
+    constexpr const char* processor = CONFIG_IDF_TARGET;
+#endif
+    esp_chip_info_t chip = {};
+    esp_chip_info(&chip);
+    std::snprintf(values[PXSYS_REFERENCE_DEVICE_PROCESSOR],
+                  PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%s · %u cores · v%u.%u",
+                  processor, static_cast<unsigned>(chip.cores),
+                  static_cast<unsigned>(chip.revision / 100),
+                  static_cast<unsigned>(chip.revision % 100));
     std::snprintf(values[PXSYS_REFERENCE_DEVICE_SYSTEM_VERSION],
-                  PXSYS_REFERENCE_DEVICE_VALUE_MAX, "PXA %s",
-                  PXA_VERSION_STRING);
-    std::snprintf(values[PXSYS_REFERENCE_DEVICE_DISPLAY],
-                  PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%lu x %lu",
-                  static_cast<unsigned long>(g_display_width),
-                  static_cast<unsigned long>(g_display_height));
-    std::snprintf(values[PXSYS_REFERENCE_DEVICE_MEMORY],
-                  PXSYS_REFERENCE_DEVICE_VALUE_MAX, "SRAM %.0fK  PSRAM %.1fM",
-                  (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024.0,
-                  (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) /
-                      (1024.0 * 1024.0));
-    {
-        uint64_t total=0,free_bytes=0;size_t volumes=0;
-        if (pxa_esp_storage_usage(&total,&free_bytes,&volumes)==PXA_STATUS_OK) {
-            std::snprintf(values[PXSYS_REFERENCE_DEVICE_STORAGE],
-                          PXSYS_REFERENCE_DEVICE_VALUE_MAX,
-                          "%.1f / %.1f MB",
-                          (double)(total-free_bytes) / (1024.0 * 1024.0),
-                          (double)total / (1024.0 * 1024.0));
+                  PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%s", PXA_VERSION_STRING);
+    pxsys_display_profile_t display = {};
+    display.struct_size = sizeof(display);
+    if (pxsys_display_service_get(pxsys_standard_system_display(g_system), &display) == PXSYS_STATUS_OK) {
+        std::snprintf(values[PXSYS_REFERENCE_DEVICE_DISPLAY],
+                      PXSYS_REFERENCE_DEVICE_VALUE_MAX, "%lu × %lu · %u dpi",
+                      static_cast<unsigned long>(display.width),
+                      static_cast<unsigned long>(display.height),
+                      static_cast<unsigned>(display.density_dpi));
+    }
+    const size_t sram_kib = heap_caps_get_total_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u;
+    const size_t psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    auto& memory = values[PXSYS_REFERENCE_DEVICE_MEMORY];
+    if (psram != 0) {
+        std::snprintf(memory, sizeof(memory), "%zu KiB SRAM · %.1f MiB PSRAM",
+                      sram_kib, static_cast<double>(psram) / (1024.0 * 1024.0));
+    } else {
+        std::snprintf(memory, sizeof(memory), "%zu KiB SRAM", sram_kib);
+    }
+
+    // The cached snapshot avoids a FAT scan on the LVGL thread when the page opens.
+    pxa_volume_info_t volumes[PXA_ESP_STORAGE_MAX_VOLUMES];
+    const size_t count = pxa_esp_storage_volumes(volumes, PXA_ESP_STORAGE_MAX_VOLUMES);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& volume = volumes[i];
+        if (volume.state != PXA_VOLUME_READY || volume.ambiguous ||
+            !(volume.space_known & PXA_VOLUME_TOTAL_KNOWN) || !volume.total_bytes)
+            continue;
+        auto& storage = values[(volume.capabilities & PXA_VOLUME_REMOVABLE)
+            ? PXSYS_REFERENCE_DEVICE_REMOVABLE_STORAGE : PXSYS_REFERENCE_DEVICE_STORAGE];
+        if (storage[0] != '\0') continue;
+        constexpr uint64_t mib = 1024u * 1024u;
+        constexpr uint64_t gib = 1024u * mib;
+        const bool large = volume.total_bytes >= gib;
+        const double unit = large ? gib : mib;
+        const char* suffix = large ? "GiB" : "MiB";
+        if ((volume.space_known & PXA_VOLUME_FREE_KNOWN) && volume.free_bytes <= volume.total_bytes) {
+            std::snprintf(storage, sizeof(storage), "%.1f / %.1f %s",
+                          (volume.total_bytes - volume.free_bytes) / unit,
+                          volume.total_bytes / unit, suffix);
+        } else {
+            std::snprintf(storage, sizeof(storage), "%.1f %s", volume.total_bytes / unit, suffix);
         }
     }
 }
@@ -1582,6 +1633,8 @@ bool CreateSystem(const pxa_board_port_t* board,
         ? static_cast<pxsys_color_scheme_t>(g_preferences.scheme)
         : profile->display_scheme;
     pxsys_theme_snapshot_init(&system_config.initial_theme, initial_scheme);
+    system_config.initial_theme.contrast =
+        static_cast<pxsys_contrast_t>(g_preferences.contrast);
     system_config.initial_theme.configured_mode =
         initial_scheme == PXSYS_COLOR_SCHEME_DARK
             ? PXSYS_THEME_MODE_DARK : PXSYS_THEME_MODE_LIGHT;
@@ -1774,6 +1827,9 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.wifi_scan_start = StartWifiScan;
         ui_config.wifi_scan_on_open = OpenWifiScan;
         ui_config.wifi_details = WifiDetails;
+        ui_config.wifi_join_target = [](void*, char* ssid, size_t capacity) {
+            return WifiManager::GetInstance().ReadJoinTarget(ssid, capacity);
+        };
         ui_config.wifi_connect = ConnectWifi;
         ui_config.wifi_connect_saved = ConnectSavedWifi;
         ui_config.wifi_current = CurrentWifi;

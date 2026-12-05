@@ -1,4 +1,5 @@
 #include "wifi_station.h"
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
 
@@ -25,7 +26,7 @@ constexpr int32_t kRetryTimer = 2;
 constexpr int kScanTimeoutMs = 15000;
 constexpr int64_t kSwitchTimeoutUs = 2000000;
 constexpr int64_t kJoinTimeoutUs = 30000000;
-constexpr int64_t kPreferredAssociationTimeoutUs = 5000000;
+constexpr int64_t kPreferredAssociationTimeoutUs = 12000000;
 constexpr int64_t kFallbackDelayUs = 1000000;
 struct ControlRequest {
     WifiStation* owner;
@@ -89,6 +90,14 @@ static void copy_visible_networks(const std::vector<WifiNetwork>& access_points,
 static bool has_bssid(const uint8_t* address) {
     static constexpr uint8_t empty[6]{};
     return std::memcmp(address, empty, sizeof(empty)) != 0;
+}
+
+void WifiStation::ReadJoinTarget(char* ssid, size_t capacity) {
+    if (!ssid || !capacity) return;
+    std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+    const char* target = manual_connect_pending_ ? requested_join_ssid_.c_str()
+                       : connecting_ ? active_join_ssid_.c_str() : "";
+    std::snprintf(ssid, capacity, "%s", target);
 }
 
 bool WifiStation::GetConnectedAccessPoint(WifiConnectedAp* out) {
@@ -202,6 +211,10 @@ bool WifiStation::QueueConnection(const std::string& ssid, const std::string* pa
     request.control = {this, ++connect_generation_};
     std::memcpy(request.ssid, ssid.data(), ssid.size());
     request.use_saved = password == nullptr;
+    {
+        std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+        requested_join_ssid_ = ssid;
+    }
     if (password)
         std::memcpy(request.password, password->data(), password->size());
     // The event loop owns radio transitions and copies the request. NVS and
@@ -298,6 +311,10 @@ void WifiStation::StartSelectedConnection() {
         return;
     }
     ssid_ = std::move(selected_ssid_);
+    {
+        std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+        active_join_ssid_ = ssid_;
+    }
     password_ = std::move(selected_password_);
     reconnect_count_ = 0;
     if (on_connect_) on_connect_(ssid_);
@@ -329,7 +346,7 @@ void WifiStation::HandleRetryTimer() {
         return;
     }
     if (connecting_) {
-        ESP_LOGW(TAG, "Wi-Fi network did not obtain an address");
+        ESP_LOGW(TAG, "Wi-Fi %s timed out", link_ready_ ? "DHCP" : "association");
         (void)esp_wifi_disconnect();
         connecting_ = false;
         link_ready_ = false;
@@ -631,6 +648,10 @@ bool WifiStation::TrySavedConnection(const WifiApRecord& ap_record) {
     std::string saved_password;
     if (!SsidManager::GetInstance().FindPassword(ap_record.ssid, saved_password)) return false;
     ssid_ = ap_record.ssid;
+    {
+        std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+        active_join_ssid_ = ssid_;
+    }
     password_ = std::move(saved_password);
 
     if (on_connect_) {

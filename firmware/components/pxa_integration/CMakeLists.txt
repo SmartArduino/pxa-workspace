@@ -16,6 +16,7 @@ idf_component_register(SRCS "pxa_integration.cc" ${system_ui_bitmap_sources}
              espressif__esp_lvgl_port pxadb 78__esp-wifi-connect
     PRIV_REQUIRES pxa_lvgl_input esp_hw_support esp_partition)
 
+target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_DEVICE_BOARD_ID="${pxa_integration_board}")
 if(system_ui_bitmap_sources)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_EMBED_SYSTEM_UI_BITMAP=1)
 endif()

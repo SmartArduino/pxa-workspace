@@ -207,6 +207,14 @@ int WifiManager::GetChannel() const {
     return station_->GetChannel();
 }
 
+bool WifiManager::ReadJoinTarget(char* ssid, size_t capacity) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock || !ssid || !capacity) return false;
+    ssid[0] = 0;
+    if (station_active_ && station_) station_->ReadJoinTarget(ssid, capacity);
+    return true;
+}
+
 bool WifiManager::GetConnectedAccessPoint(WifiConnectedAp* out) {
     std::lock_guard<std::mutex> lock(mutex_);
     return station_ && station_->GetConnectedAccessPoint(out);

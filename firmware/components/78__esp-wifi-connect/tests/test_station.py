@@ -175,6 +175,8 @@ int main(){
  WifiStation station;station.Start();
  std::string name="example-net",password="test-password";
  assert(station.Connect(name,password));
+ char target[33]{};
+ station.ReadJoinTarget(target,sizeof(target));assert(std::string(target)==name);
  assert(radio_connects==0 && radio_configs==0 && saves==0); // UI never calls driver/NVS.
  name="changed";password="changed";
  assert(!station.Connect(name,password)); // One pending request, no duplicate submission.
@@ -184,11 +186,13 @@ int main(){
  assert(radio_connects==0); // A stale background scan cannot override explicit selection.
  pump();
  assert(radio_connects==1 && radio_configs==1 && radio_disconnects==0 && saves==0);
+ station.ReadJoinTarget(target,sizeof(target));assert(std::string(target)=="example-net");
  assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="example-net");
  assert(std::string(reinterpret_cast<char*>(last_config.sta.password))=="test-password");
  // The first join did not unnecessarily disconnect the idle driver.
  join_current();
  assert(station.IsConnected());
+ station.ReadJoinTarget(target,sizeof(target));assert(!*target);
  deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
  assert(radio_connects==1); // A healthy connection survives background scan completion.
  assert(station.Connect("example-net","test-password"));pump();
@@ -362,7 +366,7 @@ int main(){
  // Association without DHCP must still try the next saved AP.
  WifiStation station;station.Start();
  deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
- assert(timer_delay==5000000);
+ assert(timer_delay==12000000);
  expire_timer();pump(); // The preferred AP did not associate; survey the alternatives.
  deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
  assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="fallback");
