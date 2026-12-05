@@ -137,9 +137,20 @@ void pxa_esp_ime_attach(pxa_runtime_t *runtime, pxa_wamr_engine_t *engine,
     lv_lock(); ime.runtime=runtime; ime.engine=engine; ime.operations=*operations; ime.profile=*profile;
     ime.next_instance=next_instance; ime.post=post; ime.wake=wake; lv_unlock();
 }
+static void apply_system_keyboard_fonts(void) {
+#if PXA_IME_SYSTEM_UI_FONTS
+    const lv_font_t *body = pxa_esp_host_ui_body_font();
+    const lv_font_t *label = pxa_esp_host_ui_label_font();
+    const lv_font_t *caption = pxa_esp_host_ui_caption_font();
+    if (body) ime.ui.theme.body_font = body;
+    if (label) ime.ui.theme.label_font = label;
+    if (caption) ime.ui.theme.caption_font = caption;
+#endif
+}
 void pxa_esp_ime_environment(const pxa_ui_environment_t *environment, const pxa_lvgl_ui_theme_t *theme) {
     lv_lock(); ime.ui.environment=*environment; ime.ui.theme=*theme;
-    if (ime.keyboard) pxa_lvgl_ime_set_appearance(ime.keyboard,environment,theme);
+    apply_system_keyboard_fonts();
+    if (ime.keyboard) pxa_lvgl_ime_set_appearance(ime.keyboard,environment,&ime.ui.theme);
     lv_unlock();
 }
 void pxa_esp_ime_editor_focus(void *context, void *textarea, bool focused) {
@@ -147,6 +158,8 @@ void pxa_esp_ime_editor_focus(void *context, void *textarea, bool focused) {
     if (focused) {
         if (!ime.selected) return;
         if (!ime.keyboard) {
+            // Reference fonts may have been published since host initialization.
+            apply_system_keyboard_fonts();
             ime.keyboard=pxa_lvgl_ime_create(&ime.ui);
             if (ime.keyboard) pxa_esp_system_overlay_add(pxa_lvgl_ime_root(ime.keyboard));
         }

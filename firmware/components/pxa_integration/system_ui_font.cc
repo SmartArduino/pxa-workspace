@@ -15,6 +15,8 @@ namespace {
 struct BitmapFace {
     unsigned size;
     const lv_font_fmt_txt_dsc_t* data;
+    unsigned line_height = 0;
+    unsigned base_line = 0;
 };
 
 #if PXA_SYSTEM_UI_BITMAP_P4
@@ -42,20 +44,23 @@ bool IsFactorySystemUiFont(const char* path) {
     return matches;
 }
 
-const lv_font_t* SystemUiBitmapFont(unsigned size, const lv_font_t* scalable,
+const lv_font_t* SystemUiBitmapFont(unsigned size, const lv_font_t* fallback,
                                    lv_font_t& bitmap) {
-    if (scalable == nullptr) return nullptr;
+    if (fallback == nullptr) fallback = LV_FONT_DEFAULT;
     for (const auto& face : kFaces) {
         if (face.size != size) continue;
-        // Preserve the scalable face's line metrics and the existing fallbacks.
-        bitmap = *scalable;
+        bitmap = *fallback;
+        if (face.line_height) {
+            bitmap.line_height = face.line_height;
+            bitmap.base_line = face.base_line;
+        }
         bitmap.get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt;
         bitmap.get_glyph_bitmap = lv_font_get_bitmap_fmt_txt;
         bitmap.release_glyph = nullptr;
         bitmap.static_bitmap = 1;
         bitmap.dsc = face.data;
-        bitmap.fallback = scalable;
+        bitmap.fallback = fallback;
         return &bitmap;
     }
-    return scalable;
+    return fallback;
 }

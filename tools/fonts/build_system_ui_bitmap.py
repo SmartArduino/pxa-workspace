@@ -3,9 +3,12 @@
 
 Build the helper using the host FreeType headers and library from pkg-config.
 The firmware build consumes the generated descriptors and bitmap file directly.
+For --board espp4-a install fontTools and pass --cjk-source pointing to the
+OFL Noto Sans CJK Regular 2.004 collection used to build the factory face.
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -19,11 +22,31 @@ FACTORY = ROOT / "factory/base/system/fonts"
 FONT = FACTORY / "noto_sans_cjk_common.ttf"
 CATALOG = ROOT / "deps/pxa-system/ui/reference/lvgl/src/reference_lvgl.c"
 COMPONENT = ROOT / "firmware/components/pxa_integration"
-# Caption, label, body and headline after the board's reference DPI scaling.
+# Reference typography sizes after the board's DPI scaling.
 PROFILES = {
     "esp-mosaico": ("", (18, 21, 24, 36)),
-    "espp4-a": ("_p4", (14, 17, 19, 29)),
+    "espp4-a": ("_p4", (14, 17, 19, 24, 29, 34)),
 }
+
+
+def p4_ui_characters():
+    """Fixed system strings only. Candidate dictionaries and app content are data."""
+    sdk = ROOT / "deps/pxa-system"
+    host = ROOT / "firmware/components/pxa/src"
+    sources = [sdk / "libpxa/adapters/lvgl/pxa_lvgl_ime.c",
+               sdk / "libpxa/adapters/lvgl/pxa_lvgl_file_picker.c",
+               COMPONENT / "pxa_integration.cc"]
+    for directory in (host / "ui", host / "runtime", host / "package",
+                      ROOT / "firmware/boards/espp4-a/src",
+                      sdk / "ui/reference/src", CATALOG.parent):
+        sources.extend(p for p in directory.iterdir() if p.suffix in (".c", ".h", ".cc"))
+    points = set(range(32, 127))
+    tokens = re.compile(r'"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\n]*|\'(?:[^\'\\]|\\.)*\'', re.S)
+    for path in sources:
+        for token in tokens.findall(path.read_text()):
+            if token.startswith('"'):
+                points.update(ord(ch) for ch in token if ord(ch) >= 128)
+    return sorted(points)
 
 
 def selected_characters(sizes):
@@ -48,26 +71,28 @@ def selected_characters(sizes):
         yield size, points
 
 
-def load_glyphs(rasterizer, size, points):
+def load_glyphs(rasterizer, size, points, font=FONT, face=0):
     lines = subprocess.check_output(
-        [str(rasterizer), str(FONT), str(size), *(f"{point:x}" for point in points)],
+        [str(rasterizer), str(font), str(size), "--face", str(face),
+         *(f"{point:x}" for point in points)],
         text=True,
     ).splitlines()
     if len(lines) != len(points):
         raise ValueError(f"Wrong glyph count at {size}px")
     for line, point in zip(lines, points):
-        encoded_point, advance, width, height, x, y, pixels = line.split()
+        encoded_point, advance, width, height, x, y, pixels = line.split(" ")
         metrics = tuple(map(int, (advance, width, height, x, y)))
         if (int(encoded_point, 16) != point or len(pixels) != metrics[1] * metrics[2] or
                 any(not -128 <= value <= 127 for value in metrics[3:]) or
-                any(not 1 <= value <= 255 for value in metrics[:3])):
+                not 1 <= metrics[0] <= 255 or
+                any(not (0 if point == 32 else 1) <= value <= 255 for value in metrics[1:3])):
             raise ValueError(f"Invalid glyph U+{point:04X} at {size}px")
         if len(pixels) % 2:
             pixels += "0"
         yield metrics, bytes.fromhex(pixels)
 
 
-def generate(rasterizer, output, board):
+def generate(rasterizer, output, board, cjk_source):
     # The SFNT adjustment plus size selects the matching factory face cheaply.
     # It is a compatibility hint, not a file authentication check.
     font = FONT.read_bytes()
@@ -86,10 +111,30 @@ def generate(rasterizer, output, board):
     payload = bytearray()
     selection = []
     suffix, sizes = PROFILES[board]
-    for size, points in selected_characters(sizes):
+    if board == "espp4-a":
+        from fontTools.ttLib import TTFont
+        # Same OFL source and SC face as the factory font (see factory NOTICE).
+        if hashlib.sha256(cjk_source.read_bytes()).hexdigest() != (
+                "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a"):
+            raise ValueError("Expected the Noto Sans CJK Regular 2.004 collection")
+        points = p4_ui_characters()
+        with TTFont(FONT) as base:
+            missing = sorted(set(points) - base.getBestCmap().keys())
+        faces = [(size, points) for size in sizes]
+    else:
+        missing = []
+        faces = selected_characters(sizes)
+    for size, points in faces:
+        if not points or points[-1] - points[0] + 1 > 65535:
+            raise ValueError(f"UI codepoints at {size}px exceed one LVGL sparse cmap")
         start = len(payload)
         source += ["", f"const lv_font_fmt_txt_glyph_dsc_t kGlyphs{size}[] = {{", "    {}, // Missing glyph"]
-        for (advance, width, height, x, y), bitmap in load_glyphs(rasterizer, size, points):
+        regular = sorted(set(points) - set(missing))
+        glyphs = dict(zip(regular, load_glyphs(rasterizer, size, regular), strict=True))
+        if missing:
+            glyphs.update(zip(missing, load_glyphs(rasterizer, size, missing, cjk_source, 2), strict=True))
+        for point in points:
+            (advance, width, height, x, y), bitmap = glyphs[point]
             source.append(f"    {{{len(payload)-start}, {advance*16}, {width}, {height}, {x}, {y}}},")
             payload.extend(bitmap)
         source += ["};", f"const uint16_t kCodepoints{size}[] = {{"]
@@ -110,7 +155,12 @@ def generate(rasterizer, output, board):
             "    .bitmap_format = LV_FONT_FMT_TXT_PLAIN,",
             "};",
         ]
-        selection.append(f"    {{{size}, &kFace{size}}},")
+        metrics = ""
+        if board == "espp4-a":
+            line, baseline = subprocess.check_output(
+                [rasterizer, FONT, str(size), "--metrics"], text=True).split()
+            metrics = f", {line}, {baseline}"
+        selection.append(f"    {{{size}, &kFace{size}{metrics}}},")
     source += ["", "constexpr BitmapFace kFaces[] = {", *selection, "};", ""]
     for notice in ("NOTICE", "OFL.txt", "OFL-Latin.txt"):
         payload.extend(b"\n" + (FACTORY / notice).read_bytes())
@@ -124,5 +174,7 @@ if __name__ == "__main__":
     parser.add_argument("rasterizer", type=Path)
     parser.add_argument("--output", type=Path, default=COMPONENT)
     parser.add_argument("--board", choices=PROFILES, default="esp-mosaico")
+    parser.add_argument("--cjk-source", type=Path,
+                        default=Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"))
     args = parser.parse_args()
-    generate(args.rasterizer.resolve(), args.output, args.board)
+    generate(args.rasterizer.resolve(), args.output, args.board, args.cjk_source)

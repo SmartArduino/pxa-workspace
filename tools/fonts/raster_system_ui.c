@@ -3,20 +3,32 @@
 #include FT_FREETYPE_H
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     FT_Library library;
     FT_Face face;
     if (FT_Init_FreeType(&library)) return 1;
-    if (FT_New_Face(library, argv[1], 0, &face)) {
+    int first = 3;
+    long face_index = 0;
+    if (argc > 5 && strcmp(argv[first], "--face") == 0) {
+        face_index = strtol(argv[first + 1], NULL, 10);
+        first += 2;
+    }
+    if (FT_New_Face(library, argv[1], face_index, &face)) {
         FT_Done_FreeType(library);
         return 1;
     }
     /* LVGL would consult a legacy kerning table in the scalable fallback. */
     int failed = FT_HAS_KERNING(face) ||
         FT_Set_Pixel_Sizes(face, 0, strtoul(argv[2], NULL, 10));
-    for (int i = 3; !failed && i < argc; ++i) {
+    if (!failed && strcmp(argv[first], "--metrics") == 0) {
+        printf("%ld %ld\n", face->size->metrics.height >> 6,
+               -(face->size->metrics.descender >> 6));
+        ++first;
+    }
+    for (int i = first; !failed && i < argc; ++i) {
         const unsigned long codepoint = strtoul(argv[i], NULL, 16);
         const FT_UInt index = FT_Get_Char_Index(face, codepoint);
         if (!index || FT_Load_Glyph(face, index, FT_LOAD_COMPUTE_METRICS | FT_LOAD_NO_AUTOHINT)) {

@@ -1587,7 +1587,11 @@ bool CreateSystem(const pxa_board_port_t* board,
         const char* font_path=pxa_esp_font_source_path(g_typography_source);
 #if PXA_EMBED_SYSTEM_UI_BITMAP
         static lv_font_t system_ui_bitmaps[PXSYS_TYPOGRAPHY_ROLE_COUNT];
+#if PXA_SYSTEM_UI_BITMAP_P4
+        static lv_font_t system_ui_symbols[PXSYS_TYPOGRAPHY_ROLE_COUNT];
+#else
         const bool use_ui_bitmaps = IsFactorySystemUiFont(profile->font_path);
+#endif
 #endif
         for (size_t i = 0; i < PXSYS_TYPOGRAPHY_ROLE_COUNT; ++i) {
             const uint16_t size = system_config.initial_theme.typography_px[i];
@@ -1599,12 +1603,18 @@ bool CreateSystem(const pxa_board_port_t* board,
 #if CONFIG_LV_FONT_MONTSERRAT_24
             if (size >= 24) fallback = &lv_font_montserrat_24;
 #endif
-            ui_config.fonts[i] = LoadFont(font_path, size,
-                                          &g_typography_fonts[i], fallback);
+            // P4 system text and private-use icons must also work without storage.
+#if PXA_SYSTEM_UI_BITMAP_P4
+            system_ui_symbols[i] = *fallback;
+            system_ui_symbols[i].fallback = LoadFont(font_path, size, &g_typography_fonts[i], nullptr);
+            ui_config.fonts[i] = SystemUiBitmapFont(size, &system_ui_symbols[i], system_ui_bitmaps[i]);
+#else
+            ui_config.fonts[i] = LoadFont(font_path, size, &g_typography_fonts[i], fallback);
 #if PXA_EMBED_SYSTEM_UI_BITMAP
             if (use_ui_bitmaps && g_typography_fonts[i] != nullptr)
                 ui_config.fonts[i] = SystemUiBitmapFont(
-                    size, g_typography_fonts[i], system_ui_bitmaps[i]);
+                    size, ui_config.fonts[i], system_ui_bitmaps[i]);
+#endif
 #endif
         }
         ui_config.text_font = ui_config.fonts[PXSYS_TYPOGRAPHY_BODY];
@@ -1826,6 +1836,13 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
     if (initial_display.density_dpi == 0) initial_display.density_dpi = 160;
     lv_lock();
     lv_display_set_dpi(display, initial_display.density_dpi);
+#if PXA_SYSTEM_UI_BITMAP_P4
+    // Host dialogs and the app keyboard can run before the reference UI exists.
+    static lv_font_t builtin_body, builtin_title;
+    pxa_host_set_ui_fallback_fonts(
+        SystemUiBitmapFont(19, &lv_font_montserrat_20, builtin_body),
+        SystemUiBitmapFont(24, &lv_font_montserrat_20, builtin_title));
+#endif
     lv_unlock();
     ESP_LOGI(kTag, "Display prepared for Host: %ux%u dpi=%u",
              static_cast<unsigned>(initial_display.width),
