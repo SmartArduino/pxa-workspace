@@ -108,11 +108,12 @@ inline int nvs_get_u8(int,const char*,uint8_t*){return ESP_FAIL;}
 inline void nvs_close(int){}
 inline const char* esp_err_to_name(int){return "fake-error";}
 using wifi_auth_mode_t=int;
-constexpr int WIFI_IF_STA=0, WIFI_MODE_STA=0, WIFI_AUTH_OPEN=0;
+constexpr int WIFI_IF_STA=0, WIFI_MODE_STA=0, WIFI_AUTH_OPEN=0, WIFI_AUTH_MAX=18;
 struct wifi_ap_record_t {uint8_t ssid[33]{};int8_t rssi=-40;int authmode=1;uint8_t bssid[6]{};uint8_t primary=1;};
 struct wifi_config_t {struct {uint8_t ssid[32],password[64];int listen_interval,channel;uint8_t bssid[6];bool bssid_set;}sta;};
+struct wifi_event_sta_scan_done_t {unsigned status;};
 struct wifi_event_sta_disconnected_t {int reason;};
-struct wifi_event_sta_connected_t {uint8_t ssid[32];uint8_t ssid_len;};
+struct wifi_event_sta_connected_t {uint8_t ssid[32];uint8_t ssid_len;uint8_t bssid[6],channel;int authmode;};
 using wifi_ps_type_t=int;
 constexpr int WIFI_PS_MAX_MODEM=0,WIFI_PS_MIN_MODEM=1,WIFI_PS_NONE=2;
 inline int radio_connects=0,radio_disconnects=0,radio_scans=0,radio_configs=0;
@@ -137,13 +138,15 @@ inline int esp_wifi_set_max_tx_power(int){return ESP_OK;}
 inline int esp_wifi_set_ps(int){return ESP_OK;}
 inline std::string visible_ssid="example-net", weaker_ssid;
 inline int scan_record_reads=0;
+inline uint8_t primary_channel=1, secondary_channel=1;
 inline int esp_wifi_scan_get_ap_num(uint16_t* n){*n=visible_ssid.empty()?0:(weaker_ssid.empty()?1:2);return ESP_OK;}
 inline int esp_wifi_scan_get_ap_records(uint16_t* n,wifi_ap_record_t* a){
- ++scan_record_reads;*a={};std::strcpy(reinterpret_cast<char*>(a->ssid),visible_ssid.c_str());
- if(*n>1){a[1]={};a[1].rssi=-70;std::strcpy(reinterpret_cast<char*>(a[1].ssid),weaker_ssid.c_str());}
+ ++scan_record_reads;*a={};a->bssid[5]=1;a->primary=primary_channel;std::strcpy(reinterpret_cast<char*>(a->ssid),visible_ssid.c_str());
+ if(*n>1){a[1]={};a[1].bssid[5]=2;a[1].primary=secondary_channel;a[1].rssi=-70;std::strcpy(reinterpret_cast<char*>(a[1].ssid),weaker_ssid.c_str());}
  return ESP_OK;
 }
-inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* a){*a={};return linked?ESP_OK:ESP_FAIL;}
+inline wifi_ap_record_t active_ap{};
+inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* a){*a=active_ap;return linked?ESP_OK:ESP_FAIL;}
 using esp_netif_t=int;
 inline auto esp_netif_create_default_wifi_sta(){return new int(0);}
 inline void esp_netif_destroy_default_wifi(esp_netif_t* n){delete n;}
@@ -328,8 +331,9 @@ int main(){
  store.AddSsid("fallback","other-secret");
  store.SetDefaultSsid("preferred","secret");
  visible_ssid="preferred";weaker_ssid="fallback";
- scan_start_result=ESP_FAIL;
+ configure_result=ESP_FAIL;scan_start_result=ESP_FAIL;
  deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ configure_result=ESP_OK;
  assert(timer_delay);
  scan_start_result=ESP_OK;
  expire_timer();
@@ -358,6 +362,8 @@ int main(){
  // Association without DHCP must still try the next saved AP.
  WifiStation station;station.Start();
  deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ assert(timer_delay==5000000);
+ expire_timer();pump(); // The preferred AP did not associate; survey the alternatives.
  deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
  assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="fallback");
  assert(timer_delay==30000000);
@@ -389,6 +395,48 @@ int main(){
  }
  selecting.join();
  assert(nvs_strings.at("ssid")=="c" && !nvs_strings.count("ssid2"));
+ }
+ {
+ auto& store=SsidManager::GetInstance();store.Clear();store.AddSsid("hidden","test-key");
+ WifiStation station;station.Start();
+ const int scans=radio_scans, joins=radio_connects;
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ assert(radio_scans==scans && radio_connects==joins+1 && !last_config.sta.channel);
+ assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="hidden");
+ join_current();assert(station.IsConnected() && radio_scans==scans);
+ std::strcpy(reinterpret_cast<char*>(active_ap.ssid),"hidden");
+ active_ap.authmode=WIFI_AUTH_OPEN;active_ap.primary=6;
+ WifiConnectedAp details;
+ assert(station.GetConnectedAccessPoint(&details) && details.used_password && details.record.authmode!=WIFI_AUTH_OPEN);
+ visible_ssid=weaker_ssid="hidden";primary_channel=11;secondary_channel=6;
+ deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
+ assert(station.GetConnectedAccessPoint(&details) && details.bssid_from_scan && details.record.bssid[5]==2);
+ primary_channel=6;
+ deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);
+ assert(station.GetConnectedAccessPoint(&details) && !details.bssid_from_scan && !details.record.bssid[5]);
+ active_ap.bssid[5]=9;
+ assert(station.GetConnectedAccessPoint(&details) && !details.bssid_from_scan && details.record.bssid[5]==9);
+ primary_channel=secondary_channel=1;weaker_ssid.clear();
+ active_ap={};
+ }
+ {
+ WifiStation station;station.Start();
+ const int scans=radio_scans;
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ wifi_event_sta_disconnected_t absent{WIFI_REASON_NO_AP_FOUND};lose_link(absent);
+ assert(radio_scans==scans+1);
+ visible_ssid.clear();weaker_ssid.clear();
+ wait_hook=[]{deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);};
+ std::vector<WifiNetwork> networks;
+ assert(station.ScanNetworks(&networks,true) && networks.empty() && radio_scans==scans+1);
+ assert(station.ScanNetworks(&networks,false) && networks.empty() && radio_scans==scans+1);
+ fake_now+=16000000;
+ visible_ssid="hidden";
+ wait_hook=[]{wifi_event_sta_scan_done_t aborted{1};deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,&aborted);};
+ assert(!station.ScanNetworks(&networks,false) && radio_scans==scans+2);
+ wait_hook=[]{deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);};
+ assert(station.ScanNetworks(&networks,true) && networks.size()==1 && radio_scans==scans+3);
+ assert(networks[0].channel==1 && last_config.sta.channel==1 && !last_config.sta.bssid_set);
  }
  assert(registrations.empty());
  puts("Station: saved credential switching, single-consumer scan, late DHCP, retry backoff, DHCP timeouts and fallback passed");

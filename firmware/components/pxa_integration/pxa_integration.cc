@@ -24,6 +24,7 @@
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_lvgl_port.h>
+#include <esp_netif.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -565,26 +566,51 @@ std::vector<WifiNetwork> g_wifi_scan_results;
 bool g_wifi_scan_running = false;
 bool g_wifi_scan_failed = false;
 
+template<bool Refresh>
 void WifiScanTask(void*) {
     std::vector<WifiNetwork> found;
-    const bool success = WifiManager::GetInstance().ScanNetworks(&found, true);
+    const bool success = WifiManager::GetInstance().ScanNetworks(&found, Refresh);
     {
         std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-        g_wifi_scan_results = std::move(found);
+        if (success) g_wifi_scan_results = std::move(found);
         g_wifi_scan_failed = !success;
         g_wifi_scan_running = false;
     }
     vTaskDelete(nullptr);
 }
 
-void StartWifiScan(void*) {
+void RequestWifiScan(bool refresh) {
     std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
     if (g_wifi_scan_running) return;
     g_wifi_scan_running = true;
-    g_wifi_scan_results.clear();
-    if (xTaskCreate(WifiScanTask, "wifi_scan_ui", 6144, nullptr, 4, nullptr) != pdPASS) {
+    if (xTaskCreate(refresh ? WifiScanTask<true> : WifiScanTask<false>,
+                    "wifi_scan_ui", 6144, nullptr, 4, nullptr) != pdPASS) {
         g_wifi_scan_running = false;
         g_wifi_scan_failed = true;
+    }
+}
+
+void StartWifiScan(void*) { RequestWifiScan(true); }
+void OpenWifiScan(void*) { RequestWifiScan(false); }
+
+const char* WifiSecurity(wifi_auth_mode_t auth) {
+    switch (auth) {
+        case WIFI_AUTH_OPEN: return "Open";
+        case WIFI_AUTH_WEP: return "WEP";
+        case WIFI_AUTH_WPA_PSK: return "WPA-Personal";
+        case WIFI_AUTH_WPA2_PSK: return "WPA2-Personal";
+        case WIFI_AUTH_WPA_WPA2_PSK: return "WPA/WPA2-Personal";
+        case WIFI_AUTH_WPA3_PSK: return "WPA3-Personal";
+        case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/WPA3-Personal";
+        case WIFI_AUTH_WPA_ENTERPRISE: return "WPA-Enterprise";
+        case WIFI_AUTH_WPA2_ENTERPRISE: return "WPA2-Enterprise";
+        case WIFI_AUTH_WPA3_ENTERPRISE: return "WPA3-Enterprise";
+        case WIFI_AUTH_WPA2_WPA3_ENTERPRISE: return "WPA2/WPA3-Enterprise";
+        case WIFI_AUTH_WPA3_ENT_192: return "WPA3-Enterprise 192-bit";
+        case WIFI_AUTH_OWE: return "OWE";
+        case WIFI_AUTH_WAPI_PSK: return "WAPI-PSK";
+        case WIFI_AUTH_DPP: return "DPP";
+        default: return "";
     }
 }
 
@@ -599,7 +625,8 @@ size_t ScanWifi(void*, pxsys_reference_wifi_network_t* networks,
         std::snprintf(networks[index].ssid, sizeof(networks[index].ssid), "%s",
                       g_wifi_scan_results[index].ssid.c_str());
         networks[index].rssi = g_wifi_scan_results[index].rssi;
-        networks[index].secured = g_wifi_scan_results[index].authmode != WIFI_AUTH_OPEN;
+        const auto auth = g_wifi_scan_results[index].authmode;
+        networks[index].secured = auth == WIFI_AUTH_OPEN ? 0 : *WifiSecurity(auth) ? 1 : 2;
     }
     return count;
 }
@@ -623,6 +650,42 @@ bool CurrentWifi(void*, char* ssid, size_t capacity) {
     std::snprintf(ssid, capacity, "%.*s", 32,
                   reinterpret_cast<const char*>(access_point.ssid));
     return ssid[0] != '\0';
+}
+
+bool WifiDetails(void*, const char* ssid, pxsys_reference_wifi_details_t* out) {
+    if (out == nullptr) return false;
+    *out = {};
+    wifi_auth_mode_t auth;
+    bool used_password = false;
+    if (ssid == nullptr) {
+        WifiConnectedAp current;
+        if (!WifiManager::GetInstance().GetConnectedAccessPoint(&current)) return false;
+        const auto& ap = current.record;
+        out->bssid_from_scan = current.bssid_from_scan;
+        used_password = current.used_password;
+        std::snprintf(out->ssid, sizeof(out->ssid), "%.*s", 32, reinterpret_cast<const char*>(ap.ssid));
+        std::memcpy(out->bssid, ap.bssid, sizeof(out->bssid));
+        out->channel = ap.primary;
+        out->rssi = ap.rssi;
+        auth = ap.authmode;
+        esp_netif_ip_info_t ip = {};
+        auto* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (netif && esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0)
+            esp_ip4addr_ntoa(&ip.ip, out->ipv4, sizeof(out->ipv4));
+    } else {
+        std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
+        const auto found = std::find_if(g_wifi_scan_results.begin(), g_wifi_scan_results.end(),
+            [ssid](const WifiNetwork& ap) { return ap.ssid == ssid; });
+        if (found == g_wifi_scan_results.end()) return false;
+        std::snprintf(out->ssid, sizeof(out->ssid), "%s", found->ssid.c_str());
+        std::memcpy(out->bssid, found->bssid, sizeof(out->bssid));
+        out->channel = found->channel;
+        out->rssi = found->rssi;
+        auth = found->authmode;
+    }
+    const char* security = WifiSecurity(auth);
+    std::snprintf(out->security, sizeof(out->security), "%s", !*security && used_password ? "Secured" : security);
+    return true;
 }
 
 size_t ListSavedWifi(void*, pxsys_reference_wifi_saved_t* networks,
@@ -1709,6 +1772,8 @@ bool CreateSystem(const pxa_board_port_t* board,
 #endif
         ui_config.wifi_scan = ScanWifi;
         ui_config.wifi_scan_start = StartWifiScan;
+        ui_config.wifi_scan_on_open = OpenWifiScan;
+        ui_config.wifi_details = WifiDetails;
         ui_config.wifi_connect = ConnectWifi;
         ui_config.wifi_connect_saved = ConnectSavedWifi;
         ui_config.wifi_current = CurrentWifi;

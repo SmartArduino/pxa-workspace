@@ -25,12 +25,19 @@ struct WifiApRecord {
     uint8_t bssid[6];
 };
 
+struct WifiConnectedAp {
+    wifi_ap_record_t record{};
+    bool bssid_from_scan = false;
+    bool used_password = false;
+};
+
 struct WifiNetwork {
     std::string ssid;
     int8_t rssi = 0;
     wifi_auth_mode_t authmode = WIFI_AUTH_OPEN;
     uint8_t bssid[6]{};
     int64_t observed_at_us = 0;
+    uint8_t channel = 0;
 };
 
 /**
@@ -49,6 +56,7 @@ public:
     WifiStation& operator=(const WifiStation&) = delete;
 
     void AddAuth(const std::string &&ssid, const std::string &&password);
+    bool GetConnectedAccessPoint(WifiConnectedAp* out);
     bool ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh = false);
     // Enqueue a copied request; true means accepted. OnConnected/IP reports
     // readiness later, without blocking the caller on NVS or the radio driver.
@@ -104,12 +112,18 @@ private:
     std::vector<WifiApRecord> connect_queue_;
     std::vector<WifiNetwork> cached_scan_results_;
     int64_t cached_scan_at_us_ = 0;
+    wifi_event_sta_connected_t association_{};
+    bool association_used_password_ = false;
+    bool scan_succeeded_ = false;
+    int64_t scan_deadline_us_ = 0; // Protected by manual_scan_mutex_.
+    bool direct_join_ = false;     // Event-loop owner only.
     std::mutex manual_scan_mutex_;
     bool was_connected_ = false;  // Track if we were connected before disconnection
 
     void HandleScanResult();
     void ScheduleScan();
     bool ArmRetryTimer(int64_t delay_us);
+    esp_err_t StartRadioScan();
     void StartAutomaticScan();
     void HandleRetryTimer();
     void StartConnect();

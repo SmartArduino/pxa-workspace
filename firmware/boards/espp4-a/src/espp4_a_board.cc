@@ -1157,7 +1157,7 @@ void Board::Status() {
     s.network_connected = s.wifi_connected = connected;
     s.network_type = connected ? PXSYS_NETWORK_WIFI : PXSYS_NETWORK_NONE;
     const int rssi = connected ? wifi.GetRssi() : -100;
-    s.network_signal_level = s.wifi_signal_level = !connected ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
+    s.network_signal_level = s.wifi_signal_level = !connected || rssi == 0 ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
     (void)pxa_board_update_status(&s);
     // The Bluetooth controller becomes reachable once the SDIO driver has initialized.
     s.bluetooth_supported = s.bluetooth_supported && wifi_ready_;

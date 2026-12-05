@@ -207,6 +207,11 @@ int WifiManager::GetChannel() const {
     return station_->GetChannel();
 }
 
+bool WifiManager::GetConnectedAccessPoint(WifiConnectedAp* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return station_ && station_->GetConnectedAccessPoint(out);
+}
+
 bool WifiManager::ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh) {
     WifiStation* station = nullptr;
     {
