@@ -309,16 +309,14 @@ static bool file_view_path(const pxsys_message_t* message, pxsys_bytes_t* path) 
             message->payload.size, &intent, &target) != PXSYS_STATUS_OK ||
         intent.action.size != sizeof(PXSYS_INTENT_ACTION_VIEW) - 1u ||
         memcmp(intent.action.data, PXSYS_INTENT_ACTION_VIEW, intent.action.size) ||
-        intent.arguments.size < 2 || intent.arguments.size >= PXA_FILE_VIEW_PATH_BYTES ||
-        intent.arguments.data[0] != '/' ||
-        memchr(intent.arguments.data, 0, intent.arguments.size) != NULL)
+        !pxa_file_view_valid_source(intent.arguments.data,intent.arguments.size))
         return false;
     *path = intent.arguments;
     return true;
 }
 
 static bool post_file_view(esp_pxa_instance_t* instance, pxsys_bytes_t path) {
-    uint8_t request[8u + PXA_FILE_VIEW_PATH_BYTES];
+    uint8_t request[8u + PXA_FILE_VIEW_SCOPED_PREFIX + PXA_FILE_VIEW_PATH_BYTES];
     pxa_write_u64(request, instance->host_instance_id);
     memcpy(request + 8u, path.data, path.size);
     request[8u + path.size] = 0;

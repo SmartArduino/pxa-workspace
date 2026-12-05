@@ -1746,6 +1746,42 @@ bool CreateSystem(const pxa_board_port_t* board,
 }
 }  // namespace
 
+#if CONFIG_PXSYS_REFERENCE_UI && CONFIG_PXSYS_REFERENCE_UI_BUILTIN_SETTINGS
+extern "C" pxa_status_t pxa_product_open_with(const char* identity,const char* path,uint64_t epoch,bool choose) {
+    lv_lock();
+    pxsys_instance_ref_t current{};
+    pxsys_instance_snapshot_t snapshot{};
+    snapshot.struct_size=sizeof(snapshot);
+    pxa_status_t status=PXA_STATUS_DENIED;
+    if (g_reference_ui && g_system && identity && std::strlen(identity)>65 && identity[64]==':' &&
+        pxsys_task_manager_task(pxsys_standard_system_tasks(g_system),0,&current,&snapshot)==PXSYS_STATUS_OK &&
+        snapshot.app) {
+        const auto& caller=snapshot.app->identity;
+        static constexpr char hex[]="0123456789abcdef";
+        bool match=caller.app_id.size==std::strlen(identity+65) &&
+            !std::memcmp(caller.app_id.data,identity+65,caller.app_id.size);
+        for (size_t i=0;match && i<sizeof(caller.publisher_root);++i)
+            match=identity[2*i]==hex[caller.publisher_root[i]>>4] &&
+                identity[2*i+1]==hex[caller.publisher_root[i]&15];
+        if (match) {
+            switch (pxsys_reference_lvgl_view_file(g_reference_ui,current,path,epoch,choose)) {
+                case PXSYS_STATUS_OK: status=PXA_STATUS_OK; break;
+                case PXSYS_STATUS_NOT_FOUND: status=PXA_STATUS_NOT_FOUND; break;
+                case PXSYS_STATUS_BUSY: status=PXA_STATUS_BUSY; break;
+                case PXSYS_STATUS_UNSUPPORTED: status=PXA_STATUS_UNSUPPORTED; break;
+                case PXSYS_STATUS_INVALID_ARGUMENT: status=PXA_STATUS_INVALID_ARGUMENT; break;
+                case PXSYS_STATUS_NO_MEMORY:
+                case PXSYS_STATUS_RESOURCE_LIMIT: status=PXA_STATUS_RESOURCE_LIMIT; break;
+                case PXSYS_STATUS_DENIED: break;
+                default: status=PXA_STATUS_UNAVAILABLE; break;
+            }
+        }
+    }
+    lv_unlock();
+    return status;
+}
+#endif
+
 extern "C" void pxa_product_profile_init(pxa_product_profile_t* profile) {
     if (profile == nullptr) return;
     std::memset(profile, 0, sizeof(*profile));

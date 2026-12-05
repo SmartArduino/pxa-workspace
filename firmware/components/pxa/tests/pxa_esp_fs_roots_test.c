@@ -295,7 +295,23 @@ int main(void) {
     assert(!backend->files.write(backend->files.context,file,(const uint8_t*)"clip",4,&written) && written==4);
     assert(!backend->publish(backend->files.context,file,written));
     backend->files.close(backend->files.context,file,PXA_FS_KIND_REGULAR);
+    pxa_fs_root_info_t root_info;
+    assert(!backend->query_root(backend->context,directory,&root_info));
+    assert(root_info.capabilities & PXA_FS_ROOT_CAP_STAGED_REPLACE);
+    assert(!backend->open_at(backend->context,directory,bytes("clip.mp4"),PXA_FS_OPEN_STAGED_REPLACE,&file,&entry,&features));
+    assert(!backend->files.write(backend->files.context,file,(const uint8_t*)"updated",7,&written) && written==7);
+    assert(!backend->publish(backend->files.context,file,written));
+    backend->files.close(backend->files.context,file,PXA_FS_KIND_REGULAR);
     backend->files.close(backend->files.context,directory,PXA_FS_KIND_DIRECTORY);
+    /* Simulate reset between the two FAT renames and reopen the grant. */
+    assert(!mkdir(CONFIG_PXA_MOUNT_POINT "/documents/.pxa-restore",0700));
+    assert(!rename(CONFIG_PXA_MOUNT_POINT "/documents/clip.mp4",
+                   CONFIG_PXA_MOUNT_POINT "/documents/.pxa-restore/clip.mp4"));
+    assert(!backend->open_root(backend->context,PXA_FS_ROOT_GRANT,saved.id,&directory,&rights));
+    backend->files.close(backend->files.context,directory,PXA_FS_KIND_DIRECTORY);
+    char replaced[8]={0};
+    native=open(CONFIG_PXA_MOUNT_POINT "/documents/clip.mp4",O_RDONLY);assert(native>=0);
+    assert(read(native,replaced,sizeof(replaced))==7 && !memcmp(replaced,"updated",7)); assert(!close(native));
     assert(!unlink(CONFIG_PXA_MOUNT_POINT "/documents/clip.mp4"));
     assert(!rmdir(CONFIG_PXA_MOUNT_POINT "/documents"));
     uint8_t encoded[GRANT_FILE_BYTES];native=open(roots->store_path,O_RDWR);assert(native>=0);

@@ -618,12 +618,15 @@ static void complete_system_request(pxa_host_system_response_t *response) {
 /* The queue carries a private instance id and path. Only the read handle
  * and display name cross into the application. */
 static void post_file_view(pxa_component_t component, pxa_bytes_t request) {
-    if (request.size < 10 || request.size > 8u + PXA_FILE_VIEW_PATH_BYTES ||
+    if (request.size < 10 || request.size > 8u + PXA_FILE_VIEW_SCOPED_PREFIX + PXA_FILE_VIEW_PATH_BYTES ||
         pxa_read_u64(request.data) != g_host.activation.active_instance_id)
         return;
-    const char *path = (const char *)request.data + 8u;
-    const size_t length = request.size - 9u;
-    if (path[length] || memchr(path, 0, length)) return;
+    const uint8_t *source=request.data+8;
+    size_t length=request.size-9;
+    if (source[length] || !pxa_file_view_valid_source(source,length)) return;
+    const uint64_t epoch=source[0] ? 0 : pxa_read_u64(source+1);
+    if (epoch) { source+=PXA_FILE_VIEW_SCOPED_PREFIX; length-=PXA_FILE_VIEW_SCOPED_PREFIX; }
+    const char *path=(const char*)source;
     const char *name = strrchr(path, '/');
     if (!name || !*++name) return;
     const size_t name_size = (size_t)(path + length - name);
@@ -632,7 +635,7 @@ static void post_file_view(pxa_component_t component, pxa_bytes_t request) {
     pxa_handle64_t handle = 0;
     uint64_t size = 0;
     pxa_status_t status = pxa_esp_fs_roots_open_view(g_host.activation.services.fs_roots,
-        component, path, &handle, &size);
+        component, path, epoch, &handle, &size);
     pxa_write_u32(payload, (uint32_t)status);
     size_t payload_size = 4;
     if (status == PXA_STATUS_OK) {

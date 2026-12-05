@@ -358,6 +358,30 @@ static pxa_status_t app_open_at(void *c,void *d,pxa_bytes_t p,uint32_t flags,
     pxa_esp_fs_roots_t *r=c;
     return r->base.open_at(r->base.context,d,p,flags,f,i,features);
 }
+/* Optional product shell integration. A headless Host does not advertise the feature. */
+extern pxa_status_t pxa_product_open_with(const char *identity,const char *path,uint64_t epoch,bool choose)
+    __attribute__((weak));
+static pxa_status_t app_view_at(void *context,void *dir,pxa_bytes_t path,bool choose) {
+    pxa_esp_fs_roots_t *r=context;
+    void *file=NULL;
+    pxa_fs_entry_t info;
+    uint64_t features=0,epoch=0;
+    pxa_status_t status=app_open_at(r,dir,path,PXA_FS_OPEN_READ,&file,&info,&features);
+    if (status!=PXA_STATUS_OK) return status;
+    char native[sizeof(CONFIG_PXA_MOUNT_POINT)+PXA_FILE_VIEW_PATH_BYTES];
+    status=pxa_scoped_fs_file_location(r->fs,file,&epoch,native,sizeof(native));
+    r->base.files.close(r->base.files.context,file,PXA_FS_KIND_REGULAR);
+    if (status!=PXA_STATUS_OK) return status;
+    const size_t prefix=sizeof(CONFIG_PXA_MOUNT_POINT)-1;
+    if (strncmp(native,CONFIG_PXA_MOUNT_POINT,prefix) || native[prefix]!='/') return PXA_STATUS_DENIED;
+    return pxa_product_open_with(r->identity,native+prefix,epoch,choose);
+}
+static pxa_status_t app_open_with_at(void *context,void *dir,pxa_bytes_t path) {
+    return app_view_at(context,dir,path,true);
+}
+static pxa_status_t app_open_default_at(void *context,void *dir,pxa_bytes_t path) {
+    return app_view_at(context,dir,path,false);
+}
 static pxa_status_t app_stat_at(void *c,void *d,pxa_bytes_t p,pxa_fs_entry_t *i) {
     pxa_esp_fs_roots_t *r=c; return r->base.stat_at(r->base.context,d,p,i);
 }
@@ -567,6 +591,10 @@ pxa_status_t pxa_esp_fs_roots_create(const pxa_esp_fs_roots_config_t *config,pxa
     r->api.stat_at=app_stat_at; r->api.query_root=app_query_root;
     /* read_at deliberately keeps files.context, unlike root callbacks which
      * use api.context. Copying the base callback preserves that contract. */
+    if(pxa_product_open_with) {
+        r->api.open_with_at=app_open_with_at;
+        r->api.open_default_at=app_open_default_at;
+    }
     r->api.request_access=config->user_directories?request_access:NULL;
     r->api.cancel_access=config->user_directories?cancel_access:NULL;
     r->api.app_media_path=app_media_path;
@@ -587,7 +615,7 @@ void pxa_esp_fs_roots_bind(pxa_esp_fs_roots_t *r,pxa_fs_service_t *service) {
     if(r) r->service=service;
 }
 pxa_status_t pxa_esp_fs_roots_open_view(pxa_esp_fs_roots_t *r, pxa_component_t component,
-    const char *logical, pxa_handle64_t *handle, uint64_t *size) {
+    const char *logical, uint64_t expected_epoch, pxa_handle64_t *handle, uint64_t *size) {
     if (!r || !r->service) return PXA_STATUS_UNSUPPORTED;
     if (!logical || logical[0] != '/' || !logical[1]) return PXA_STATUS_INVALID_ARGUMENT;
     char native[sizeof(CONFIG_PXA_MOUNT_POINT) + PXA_FILE_VIEW_PATH_BYTES];
@@ -596,6 +624,7 @@ pxa_status_t pxa_esp_fs_roots_open_view(pxa_esp_fs_roots_t *r, pxa_component_t c
     pxa_volume_info_t volume;
     pxa_status_t status = pxa_esp_storage_resolve_volume(native, &volume);
     if (status != PXA_STATUS_OK) return status;
+    if (expected_epoch && volume.mount_epoch != expected_epoch) return PXA_STATUS_UNAVAILABLE;
     char mount[PXA_ESP_STORAGE_PATH_BYTES];
     status = pxa_esp_storage_volume_path(volume.mount_epoch, mount, sizeof(mount));
     if (status != PXA_STATUS_OK) return status;
@@ -616,7 +645,9 @@ uint64_t pxa_esp_fs_roots_features(const pxa_esp_fs_roots_t *r) {
     return PXA_FS_FEATURE_SCOPED_ROOTS | r->api.features |
         (r->api.read_at?PXA_FS_FEATURE_READ_AT:0) |
         (r->api.request_access?PXA_FS_FEATURE_USER_DIRECTORY_GRANTS:0) |
-        (r->api.request_import?PXA_FS_FEATURE_FILE_IMPORT:0);
+        (r->api.request_import?PXA_FS_FEATURE_FILE_IMPORT:0) |
+        (r->api.open_with_at?PXA_FS_FEATURE_OPEN_WITH:0) |
+        (r->api.open_default_at?PXA_FS_FEATURE_OPEN_DEFAULT:0);
 }
 void pxa_esp_fs_roots_destroy(pxa_esp_fs_roots_t *r) {
     if(!r) return;

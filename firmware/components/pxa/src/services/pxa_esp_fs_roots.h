@@ -18,7 +18,7 @@ pxa_status_t pxa_esp_fs_roots_create(const pxa_esp_fs_roots_config_t *,pxa_esp_f
     pxa_fs_roots_backend_t **backend);
 void pxa_esp_fs_roots_bind(pxa_esp_fs_roots_t *,pxa_fs_service_t *);
 pxa_status_t pxa_esp_fs_roots_open_view(pxa_esp_fs_roots_t *, pxa_component_t,
-    const char *logical, pxa_handle64_t *handle, uint64_t *size);
+    const char *logical, uint64_t expected_epoch, pxa_handle64_t *handle, uint64_t *size);
 uint64_t pxa_esp_fs_roots_features(const pxa_esp_fs_roots_t *);
 void pxa_esp_fs_roots_poll(pxa_esp_fs_roots_t *);
 /* Runtime-owner Back routing: consume before dispatching a Guest Window event. */
