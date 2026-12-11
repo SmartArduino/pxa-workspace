@@ -5,7 +5,8 @@
 #include "esp32s31_korvo_1_pxa_surface.h"
 #include "korvo_lvgl_accel.h"
 #include <pxa_board_common/display_completion.h>
-#include <pxa_board_common/rgb_port.h>
+#include "korvo_ws2812.h"
+#include <esp_rom_sys.h>
 #include <led_strip.h>
 
 #include <algorithm>
@@ -27,13 +28,63 @@
 #include <pxa_board_api.h>
 #include <pxsys/standard_system.h>
 #include <pxsys/reference_lvgl.h>
+#include <src/core/lv_refr_private.h>
+#include <src/display/lv_display_private.h>
+#include <src/misc/lv_area_private.h>
 #include <wifi_manager.h>
 
 namespace {
 constexpr char kTag[] = "korvo_hw";
 constexpr int kTouchPollMs = 6;
+uint32_t lvgl_tick_offset_ms;
+
+uint32_t LvglMonotonicTick() {
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000) + lvgl_tick_offset_ms;
+}
+
+void UseMonotonicLvglClock(lv_timer_t*) {
+    const uint32_t previous_tick = lv_tick_get();
+    const esp_err_t stopped = lvgl_port_stop();
+    if (stopped == ESP_OK) {
+        lvgl_tick_offset_ms = previous_tick - static_cast<uint32_t>(esp_timer_get_time() / 1000);
+        lv_tick_set_cb(LvglMonotonicTick);
+    }
+    // The port stop API also pauses LVGL timers. Resume the handler with
+    // its monotonic clock, or with the port clock if stopping failed.
+    lv_timer_enable(true);
+}
+
 constexpr size_t kFrameBufferBytes =
     KORVO_DISPLAY_WIDTH * KORVO_DISPLAY_HEIGHT * sizeof(uint16_t);
+constexpr int kPerformanceOverlayLeft =
+    (KORVO_DISPLAY_WIDTH - PXA_BOARD_PERFORMANCE_OVERLAY_WIDTH) / 2;
+constexpr lv_area_t kPerformanceOverlay = {
+    kPerformanceOverlayLeft, 0,
+    kPerformanceOverlayLeft + PXA_BOARD_PERFORMANCE_OVERLAY_WIDTH - 1,
+    PXA_BOARD_PERFORMANCE_OVERLAY_HEIGHT - 1,
+};
+
+void MergeNearbyInvalidations(lv_display_t* display) {
+    // One slightly larger region avoids another complete LVGL traversal.
+    // Bound the additional raster work for small, distant updates.
+    for (uint32_t i = 0; i < display->inv_p; ++i) {
+        if (display->inv_area_joined[i]) continue;
+        auto& area = display->inv_areas[i];
+        for (uint32_t j = i + 1; j < display->inv_p; ++j) {
+            if (display->inv_area_joined[j]) continue;
+            const auto& other = display->inv_areas[j];
+            lv_area_t joined, overlap;
+            lv_area_join(&joined, &area, &other);
+            int32_t pixels = lv_area_get_size(&area) + lv_area_get_size(&other);
+            if (lv_area_intersect(&overlap, &area, &other))
+                pixels -= lv_area_get_size(&overlap);
+            if (lv_area_get_size(&joined) - pixels > std::min<int32_t>(1536, pixels / 8))
+                continue;
+            area = joined;
+            display->inv_area_joined[j] = true;
+        }
+    }
+}
 constexpr std::array<gpio_num_t, 16> kRgbDataPins = {
     KORVO_LCD_D0, KORVO_LCD_D1, KORVO_LCD_D2, KORVO_LCD_D3,
     KORVO_LCD_D4, KORVO_LCD_D5, KORVO_LCD_D6, KORVO_LCD_D7,
@@ -64,7 +115,12 @@ struct KorvoAdcButtonDriver {
     uint16_t max_mv;
 };
 
+constexpr uint16_t kRangesMv[kButtonCount][2] = {
+    {160, 600}, {600, 1080}, {1080, 1605}, {1605, 1935},
+};
+
 KorvoAdcButtonDriver kAdcButtonDrivers[kButtonCount];
+KorvoNavigationKey set_key, mode_key;
 
 uint8_t ReadKorvoAdcButton(button_driver_t* driver) {
     auto* button = reinterpret_cast<KorvoAdcButtonDriver*>(driver);
@@ -79,6 +135,12 @@ uint8_t ReadKorvoAdcButton(button_driver_t* driver) {
     if (esp32s31_korvo_1_adc_raw_to_mv(
             ADC_UNIT_1, static_cast<int>(raw_sum / 4), &millivolts) != ESP_OK)
         return BUTTON_INACTIVE;
+    if (button == &kAdcButtonDrivers[kSet] || button == &kAdcButtonDrivers[kMode]) {
+        auto& key = button == &kAdcButtonDrivers[kSet] ? set_key : mode_key;
+        const bool released = millivolts < kRangesMv[kVolumeUp][0] ||
+                              millivolts > kRangesMv[kSet][1];
+        if (!key.ready(released, esp_timer_get_time())) return BUTTON_INACTIVE;
+    }
     return millivolts >= button->min_mv && millivolts <= button->max_mv
                ? BUTTON_ACTIVE
                : BUTTON_INACTIVE;
@@ -88,11 +150,11 @@ uint8_t ReadKorvoAdcButton(button_driver_t* driver) {
 void Esp32S31Korvo1InitializeSd();
 bool Esp32S31Korvo1InitializeVision(i2c_master_bus_handle_t bus);
 
-bool Esp32S31Korvo1Hardware::Initialize() {
-    if (!InitializeI2c() || !InitializeDisplay()) return false;
-    ShowInitialFrame();
-    Esp32S31Korvo1InitializeSd();
-    if (!Esp32S31Korvo1InitializeVision(i2c_bus_)) ESP_LOGW(kTag, "Camera application interface unavailable");
+namespace {
+void KeepRgbIndicatorOff() {
+    // Also clear a latched color when only the application image was updated.
+    korvo_ws2812_drive_low();
+    esp_rom_delay_us(300);
     led_strip_handle_t indicator = nullptr;
     const led_strip_config_t strip_config = {
         .strip_gpio_num = KORVO_RGB_LED,
@@ -106,13 +168,32 @@ bool Esp32S31Korvo1Hardware::Initialize() {
         .resolution_hz = 10 * 1000 * 1000,
         .flags = {.with_dma = false},
     };
-    if (led_strip_new_rmt_device(&strip_config, &strip_rmt, &indicator) == ESP_OK) {
-        (void)led_strip_clear(indicator);
-        if (!pxa_board_rgb_port_initialize(indicator, [](void* context, unsigned r, unsigned g, unsigned b) {
-                auto strip = static_cast<led_strip_handle_t>(context);
-                return led_strip_set_pixel(strip, 0, r, g, b) == ESP_OK && led_strip_refresh(strip) == ESP_OK;
-            })) ESP_LOGW(kTag, "RGB application interface unavailable");
-    } else ESP_LOGW(kTag, "Continuing without RGB indicator");
+    esp_err_t err = led_strip_new_rmt_device(&strip_config, &strip_rmt, &indicator);
+    if (err == ESP_OK) {
+        err = led_strip_clear(indicator);
+        // Keep the pad driven low while the RMT driver releases its GPIO.
+        korvo_ws2812_drive_low();
+        gpio_ll_hold_en(&GPIO, KORVO_RGB_LED);
+        const esp_err_t released = led_strip_del(indicator);
+        if (released != ESP_OK) ESP_LOGW(kTag, "LED RMT cleanup: %s", esp_err_to_name(released));
+    }
+    korvo_ws2812_drive_low();
+    gpio_ll_hold_en(&GPIO, KORVO_RGB_LED);
+    const bool held = gpio_ll_is_digital_io_hold(&GPIO, KORVO_RGB_LED);
+    const int level = gpio_ll_get_level(&GPIO, KORVO_RGB_LED);
+    if (err == ESP_OK && held && level == 0)
+        ESP_LOGI(kTag, "WS2812 black frame sent, GPIO37 reads low with pad hold enabled");
+    else
+        ESP_LOGW(kTag, "WS2812 clear=%s GPIO37=%d hold=%d", esp_err_to_name(err), level, held);
+}
+}
+
+bool Esp32S31Korvo1Hardware::Initialize() {
+    KeepRgbIndicatorOff();
+    if (!InitializeI2c() || !InitializeDisplay()) return false;
+    ShowInitialFrame();
+    Esp32S31Korvo1InitializeSd();
+    if (!Esp32S31Korvo1InitializeVision(i2c_bus_)) ESP_LOGW(kTag, "Camera application interface unavailable");
     if (!InitializeTouch()) ESP_LOGW(kTag, "Continuing without GT1151 touch");
     if (!InitializeButtons()) ESP_LOGW(kTag, "Continuing without ADC buttons");
     audio_initialized_.store(audio_.Initialize(i2c_bus_));
@@ -171,6 +252,7 @@ void Esp32S31Korvo1Hardware::SetVolume(uint8_t percent) {
 bool Esp32S31Korvo1Hardware::InitializeWifi() {
     WifiManagerConfig config;
     config.ssid_prefix = "S31-Korvo-1";
+    config.station_for_picker = true;
     config.language = "zh-CN";
     auto& wifi = WifiManager::GetInstance();
     wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
@@ -218,9 +300,6 @@ bool Esp32S31Korvo1Hardware::InitializeButtons() {
         return false;
 
     constexpr uint16_t kCentersMv[kButtonCount] = {380, 820, 1340, 1870};
-    constexpr uint16_t kRangesMv[kButtonCount][2] = {
-        {160, 600}, {600, 1080}, {1080, 1605}, {1605, 1935},
-    };
     const button_config_t button_config = {
         .long_press_time = 1200,
         .short_press_time = 0,
@@ -261,14 +340,24 @@ bool Esp32S31Korvo1Hardware::InitializeButtons() {
                                if (pxa_host_captures_volume_keys())
                                    (void)pxa_host_post_key(PXA_HOST_KEY_VOLUME_DOWN_RELEASED);
                            }, this);
-    iot_button_register_cb(buttons_[kMode], BUTTON_SINGLE_CLICK, nullptr,
-                           [](void*, void* context) {
-                               static_cast<Esp32S31Korvo1Hardware*>(context)->NavigateHome();
-                           }, this);
-    iot_button_register_cb(buttons_[kSet], BUTTON_SINGLE_CLICK, nullptr,
-                           [](void*, void* context) {
-                               static_cast<Esp32S31Korvo1Hardware*>(context)->StartWifiProvisioning();
-                           }, this);
+    const auto nav_down = [](void* handle, void* context) {
+        auto* self = static_cast<Esp32S31Korvo1Hardware*>(context);
+        auto& key = handle == self->buttons_[kSet] ? set_key : mode_key;
+        key.press(esp_timer_get_time());
+    };
+    const auto nav_up = [](void* handle, void* context) {
+        auto* self = static_cast<Esp32S31Korvo1Hardware*>(context);
+        const bool is_set = handle == self->buttons_[kSet];
+        auto& key = is_set ? set_key : mode_key;
+        const auto button = is_set ? KorvoNavigationButton::Set : KorvoNavigationButton::Mode;
+        const auto action = key.release(button, esp_timer_get_time());
+        if (action != KorvoNavigationAction::None) (void)self->QueueNavigation(action);
+    };
+    for (const auto index : {kSet, kMode}) {
+        if (iot_button_register_cb(buttons_[index], BUTTON_PRESS_DOWN, nullptr, nav_down, this) != ESP_OK ||
+            iot_button_register_cb(buttons_[index], BUTTON_PRESS_UP, nullptr, nav_up, this) != ESP_OK)
+            return false;
+    }
     return true;
 }
 
@@ -277,22 +366,27 @@ void Esp32S31Korvo1Hardware::AdjustVolume(int delta) {
     SetVolume(static_cast<uint8_t>(target));
 }
 
-void Esp32S31Korvo1Hardware::NavigateHome() {
-    if (reference_ui_ == nullptr) return;
-    lv_lock();
-    lv_async_call([](void* context) {
-        auto* self = static_cast<Esp32S31Korvo1Hardware*>(context);
-        if (self->reference_ui_ != nullptr)
-            (void)pxsys_reference_lvgl_home(self->reference_ui_);
-    }, this);
-    lv_unlock();
+namespace {
+template <auto Navigate>
+void NavigateOnLvgl(void* context) {
+    lv_display_trigger_activity(nullptr);
+    (void)Navigate(static_cast<pxsys_reference_lvgl_t*>(context));
+}
 }
 
-void Esp32S31Korvo1Hardware::StartWifiProvisioning() {
-    if (!wifi_initialized_.load()) return;
-    wifi_enabled_.store(true);
-    WifiManager::GetInstance().StartConfigAp();
-    ScheduleStatusUpdate();
+bool Esp32S31Korvo1Hardware::QueueNavigation(KorvoNavigationAction action) {
+    lv_async_cb_t callback;
+    switch (action) {
+        case KorvoNavigationAction::Back: callback = NavigateOnLvgl<pxsys_reference_lvgl_back>; break;
+        case KorvoNavigationAction::Home: callback = NavigateOnLvgl<pxsys_reference_lvgl_home>; break;
+        case KorvoNavigationAction::Recents: callback = NavigateOnLvgl<pxsys_reference_lvgl_show_recents>; break;
+        default: return false;
+    }
+    lv_lock();
+    const bool queued = reference_ui_ != nullptr &&
+        lv_async_call(callback, reference_ui_) == LV_RESULT_OK;
+    lv_unlock();
+    return queued;
 }
 
 bool Esp32S31Korvo1Hardware::InitializeI2c() {
@@ -363,12 +457,23 @@ bool Esp32S31Korvo1Hardware::InitializeDisplay() {
         return false;
 
     const lvgl_port_cfg_t port_config = {
-        .task_priority = 4,
+        .task_priority = LV_DRAW_THREAD_PRIO,
+#ifdef PXA_KORVO_INLINE_DRAW_ACTIVE
+        .task_stack = CONFIG_LV_DRAW_THREAD_STACK_SIZE,
+#else
         .task_stack = 12288,
-        // Keep input and render dispatch off the Guest audio producer's core.
-        .task_affinity = 0,
+#endif
+        // Core 1 provides PIE for the renderer. Wi-Fi and the parallel PXA
+        // raster worker run on Core 0.
+        .task_affinity = 1,
         .task_max_sleep_ms = 100,
+#ifdef PXA_KORVO_INLINE_DRAW_ACTIVE
+        // On S31, internal DMA RAM is DRAM and supports PIE context saves.
+        // IDF's reserved DMA pool does not advertise MALLOC_CAP_SIMD.
+        .task_stack_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA,
+#else
         .task_stack_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
+#endif
         .timer_period_ms = 2,
     };
     if (lvgl_port_init(&port_config) != ESP_OK) return false;
@@ -379,6 +484,11 @@ bool Esp32S31Korvo1Hardware::InitializeDisplay() {
     struct DisplaySetupGuard {
         ~DisplaySetupGuard() { lv_unlock(); lvgl_port_unlock(); }
     } display_setup_guard;
+
+    // The port starts its tick timer on the display task after init returns.
+    // Switch clocks from that task after the port timer exists.
+    if (lv_timer_t* clock = lv_timer_create(UseMonotonicLvglClock, 1, nullptr))
+        lv_timer_set_repeat_count(clock, 1);
     constexpr size_t kDrawBufferBytes =
         KORVO_DISPLAY_WIDTH * KORVO_DISPLAY_HEIGHT * sizeof(uint16_t);
     display_ = lv_display_create(KORVO_DISPLAY_WIDTH, KORVO_DISPLAY_HEIGHT);
@@ -412,25 +522,15 @@ bool Esp32S31Korvo1Hardware::InitializeDisplay() {
     lv_display_set_3rd_draw_buffer(display_, &draw_buffers_[2]);
     lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_DIRECT);
     latest_frame_buffer_ = frame_buffers_[0];
-    /* Give LVGL enough candidate tiles to keep both software draw units busy
-     * when the full-width settings view is invalidated. */
-    lv_display_set_tile_cnt(display_, 4);
+    stale_frames_[1].Fill();
+    stale_frames_[2].Fill();
+    /* One task list per refresh. Extra tiles repeat the whole object-tree walk
+     * (the dominant cost with bitmap text) while the raster phase stays small. */
+    lv_display_set_tile_cnt(display_, 1);
     korvo_lvgl_accel_init();
     lv_display_set_user_data(display_, this);
     lv_display_set_flush_cb(display_, FlushDisplay);
-    lv_display_set_sync_cb(display_, SyncDisplay);
     lv_display_add_event_cb(display_, OnDisplayEvent, LV_EVENT_ALL, this);
-#if PXA_KORVO_LVGL_DIAGNOSTICS
-    /* Collect the last flip even when a static page produces no next flush.
-     * LVGL owns this callback; direct Surface presentation keeps its semaphore.
-     * This records the ISR timestamp, not the later polling time. */
-    if (lv_timer_create([](lv_timer_t* timer) {
-            auto* hardware = static_cast<Esp32S31Korvo1Hardware*>(
-                lv_timer_get_user_data(timer));
-            if (!korvo_pxa_surface::DirectScanoutActive())
-                (void)hardware->WaitForPendingFrame(0);
-        }, 10, this) == nullptr) return false;
-#endif
     if (!korvo_pxa_surface::Install(display_, panel_, frame_done_sem_,
                                     &frame_done_us_low_,
                                     OnDirectScanoutTransition, this)) {
@@ -505,6 +605,13 @@ void Esp32S31Korvo1Hardware::RecordFrame() {
              flush_average_us / 1000, perf_flush_max_us_ / 1000,
              vsync_average_us / 1000, perf_vsync_max_us_ / 1000,
              perf_vsync_timeouts_);
+#if PXA_KORVO_LVGL_DIAGNOSTICS
+    ESP_LOGI(kTag, "PERF damage frames=%u draw_rects=%u writeback_rows=%u repair_bytes=%u",
+             perf_frames_, perf_draw_rects_, perf_writeback_rows_, perf_repair_bytes_);
+    perf_draw_rects_ = 0;
+    perf_writeback_rows_ = 0;
+    perf_repair_bytes_ = 0;
+#endif
     perf_report_started_us_ = now_us;
     perf_frames_ = 0;
     korvo_lvgl_accel_log();
@@ -526,110 +633,93 @@ void Esp32S31Korvo1Hardware::RecordFrame() {
     perf_vsync_max_us_ = 0;
 }
 
-void Esp32S31Korvo1Hardware::SyncFrameBuffers(lv_display_t* display,
-                                               const lv_area_t* area) {
-    if (display == nullptr || area == nullptr) return;
-    lv_draw_buf_t* const draw_buffer = lv_display_get_buf_active(display);
-    void* const destination = draw_buffer != nullptr ? draw_buffer->data : nullptr;
-    void* const source = latest_frame_buffer_;
-    if (source == nullptr || destination == nullptr) {
-        ESP_LOGE(kTag, "Cannot resolve RGB framebuffer sync buffers");
-        lv_display_sync_ready(display);
-        return;
-    }
-    RecordDeferredSyncArea(area);
-    if (source == destination) {
-        lv_display_sync_ready(display);
-        return;
-    }
-
-    CopyFrameBufferArea(source, destination, area);
-    lv_display_sync_ready(display);
+size_t Esp32S31Korvo1Hardware::FrameBufferIndex(const void* pixels) const {
+    return static_cast<size_t>(std::find(std::begin(frame_buffers_),
+                                         std::end(frame_buffers_), pixels) -
+                               std::begin(frame_buffers_));
 }
 
-void Esp32S31Korvo1Hardware::RecordDeferredSyncArea(
-    const lv_area_t* area) {
-    if (area == nullptr) return;
-    for (size_t index = 0; index < deferred_sync_area_count_; ++index) {
-        lv_area_t& recorded = deferred_sync_areas_[index];
-        const bool separated =
-            area->x2 < recorded.x1 || area->x1 > recorded.x2 ||
-            area->y2 < recorded.y1 || area->y1 > recorded.y2;
-        if (!separated) {
-            recorded.x1 = std::min(recorded.x1, area->x1);
-            recorded.y1 = std::min(recorded.y1, area->y1);
-            recorded.x2 = std::max(recorded.x2, area->x2);
-            recorded.y2 = std::max(recorded.y2, area->y2);
-            return;
-        }
-    }
-    if (deferred_sync_area_count_ < kDeferredSyncAreaCapacity) {
-        deferred_sync_areas_[deferred_sync_area_count_++] = *area;
-        return;
-    }
-
-    // Preserve correctness if LVGL produces more regions than its normal
-    // invalidation capacity by folding overflow into the last rectangle.
-    lv_area_t& recorded =
-        deferred_sync_areas_[kDeferredSyncAreaCapacity - 1];
-    recorded.x1 = std::min(recorded.x1, area->x1);
-    recorded.y1 = std::min(recorded.y1, area->y1);
-    recorded.x2 = std::max(recorded.x2, area->x2);
-    recorded.y2 = std::max(recorded.y2, area->y2);
+void Esp32S31Korvo1Hardware::IncludeCacheRows(int first, int last) {
+    cache_first_row_ = std::min(cache_first_row_, first);
+    cache_last_row_ = std::max(cache_last_row_, last);
 }
 
-void Esp32S31Korvo1Hardware::SyncReleasedFrameBuffer(
-    void* next_frame_buffer) {
-    if (deferred_sync_area_count_ == 0 || latest_frame_buffer_ == nullptr ||
-        next_frame_buffer == nullptr)
-        return;
+void Esp32S31Korvo1Hardware::PrepareFrame() {
+    auto* const pixels = lv_display_get_buf_active(display_)->data;
+    const size_t index = FrameBufferIndex(pixels);
+    if (index == stale_frames_.size()) return;
 
-    void* released_buffer = nullptr;
-    for (void* frame_buffer : frame_buffers_) {
-        if (frame_buffer != latest_frame_buffer_ &&
-            frame_buffer != next_frame_buffer) {
-            released_buffer = frame_buffer;
-            break;
-        }
-    }
-    if (released_buffer == nullptr) {
-        ESP_LOGE(kTag, "Cannot resolve released RGB framebuffer");
-        return;
+    MergeNearbyInvalidations(display_);
+    auto missing = stale_frames_[index];
+    rendered_damage_ = {};
+    cache_first_row_ = KORVO_DISPLAY_HEIGHT;
+    cache_last_row_ = -1;
+    for (uint32_t i = 0; i < display_->inv_p; ++i) {
+        if (display_->inv_area_joined[i]) continue;
+        const auto& inv = display_->inv_areas[i];
+        const FrameDamage::Area area{inv.x1, inv.y1, inv.x2, inv.y2};
+        missing.ExcludeCovered(area);
+        rendered_damage_.Include(area);
+        IncludeCacheRows(inv.y1, inv.y2);
+#if PXA_KORVO_LVGL_DIAGNOSTICS
+        ++perf_draw_rects_;
+#endif
     }
 
-    for (size_t index = 0; index < deferred_sync_area_count_; ++index) {
-        CopyFrameBufferArea(latest_frame_buffer_, released_buffer,
-                            &deferred_sync_areas_[index]);
+    // The active buffer was released before the last accepted flip. It may
+    // be two frames old, so repair just the tiles pending on this buffer.
+    missing.ForEachArea([&](FrameDamage::Area area) {
+        CopyFrameBufferArea(latest_frame_buffer_, pixels, area);
+    });
+}
+
+void Esp32S31Korvo1Hardware::CommitFrameDamage(size_t index) {
+    for (size_t i = 0; i < stale_frames_.size(); ++i) {
+        if (i == index) stale_frames_[i] = {};
+        else stale_frames_[i].Include(rendered_damage_);
     }
-    deferred_sync_area_count_ = 0;
+}
+
+void Esp32S31Korvo1Hardware::RetryFrame() {
+    // LVGL advances the active draw buffer after the final flush callback.
+    // Retain this buffer on failure: the other two can still belong to DMA.
+    const size_t index = FrameBufferIndex(display_->buf_act->data);
+    if (index < stale_frames_.size()) stale_frames_[index].Fill();
+    if (display_->buf_act == display_->buf_1) display_->buf_act = display_->buf_3;
+    else if (display_->buf_act == display_->buf_2) display_->buf_act = display_->buf_1;
+    else display_->buf_act = display_->buf_2;
+    retry_frame_ = true;
 }
 
 void Esp32S31Korvo1Hardware::CopyFrameBufferArea(
-    void* source_buffer, void* destination_buffer, const lv_area_t* area) {
-    if (source_buffer == nullptr || destination_buffer == nullptr ||
-        source_buffer == destination_buffer || area == nullptr)
-        return;
-
+    const void* source_buffer, void* destination_buffer, FrameDamage::Area area) {
     const int64_t started_us = esp_timer_get_time();
-    const uint32_t width = static_cast<uint32_t>(area->x2 - area->x1 + 1);
-    const uint32_t height = static_cast<uint32_t>(area->y2 - area->y1 + 1);
+    const uint32_t width = static_cast<uint32_t>(area.x2 - area.x1 + 1);
+    const uint32_t height = static_cast<uint32_t>(area.y2 - area.y1 + 1);
+    const size_t row_bytes = width * sizeof(uint16_t);
+#if PXA_KORVO_LVGL_DIAGNOSTICS
+    perf_repair_bytes_ += row_bytes * height;
+#endif
+    const bool full_rows = width == KORVO_DISPLAY_WIDTH;
     bool copied_by_ppa = false;
-    if (sync_ppa_client_ != nullptr && width != 0 && height != 0) {
+    // SRM invalidates entire destination rows. CPU copies preserve the
+    // untouched pixels in narrow regions and cost less for short spans.
+    if (sync_ppa_client_ != nullptr && full_rows && row_bytes * height >= 32 * 1024) {
         const ppa_srm_oper_config_t config = {
             .in = {.buffer = source_buffer,
                    .pic_w = KORVO_DISPLAY_WIDTH,
                    .pic_h = KORVO_DISPLAY_HEIGHT,
                    .block_w = width,
                    .block_h = height,
-                   .block_offset_x = static_cast<uint32_t>(area->x1),
-                   .block_offset_y = static_cast<uint32_t>(area->y1),
+                   .block_offset_x = static_cast<uint32_t>(area.x1),
+                   .block_offset_y = static_cast<uint32_t>(area.y1),
                    .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
             .out = {.buffer = destination_buffer,
                     .buffer_size = kFrameBufferBytes,
                     .pic_w = KORVO_DISPLAY_WIDTH,
                     .pic_h = KORVO_DISPLAY_HEIGHT,
-                    .block_offset_x = static_cast<uint32_t>(area->x1),
-                    .block_offset_y = static_cast<uint32_t>(area->y1),
+                    .block_offset_x = static_cast<uint32_t>(area.x1),
+                    .block_offset_y = static_cast<uint32_t>(area.y1),
                     .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
             .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
             .scale_x = 1.0f,
@@ -640,16 +730,18 @@ void Esp32S31Korvo1Hardware::CopyFrameBufferArea(
             ppa_do_scale_rotate_mirror(sync_ppa_client_, &config) == ESP_OK;
     }
     if (!copied_by_ppa) {
-        auto* const source = static_cast<uint8_t*>(source_buffer);
-        auto* const destination = static_cast<uint8_t*>(destination_buffer);
-        const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
-        for (uint32_t row = 0; row < height; ++row) {
-            const size_t offset =
-                (static_cast<size_t>(area->y1) + row) * KORVO_DISPLAY_WIDTH +
-                static_cast<size_t>(area->x1);
-            std::memcpy(destination + offset * sizeof(uint16_t),
-                        source + offset * sizeof(uint16_t), row_bytes);
+        constexpr size_t kStride = KORVO_DISPLAY_WIDTH * sizeof(uint16_t);
+        const size_t offset = static_cast<size_t>(area.y1) * kStride +
+                              static_cast<size_t>(area.x1) * sizeof(uint16_t);
+        const auto* source = static_cast<const uint8_t*>(source_buffer) + offset;
+        auto* destination = static_cast<uint8_t*>(destination_buffer) + offset;
+        if (full_rows) {
+            std::memcpy(destination, source, row_bytes * height);
+        } else {
+            for (uint32_t row = 0; row < height; ++row)
+                std::memcpy(destination + row * kStride, source + row * kStride, row_bytes);
         }
+        IncludeCacheRows(area.y1, area.y2);
     }
     if (copied_by_ppa) ++perf_sync_ppa_count_;
     else ++perf_sync_cpu_count_;
@@ -662,7 +754,6 @@ void Esp32S31Korvo1Hardware::CopyFrameBufferArea(
 void Esp32S31Korvo1Hardware::FlushDisplay(lv_display_t* display,
                                            const lv_area_t* area,
                                            uint8_t* pixels) {
-    (void)area;
     auto* hardware = static_cast<Esp32S31Korvo1Hardware*>(
         lv_display_get_user_data(display));
     /* While the presenter scans a full-screen Surface out directly, LVGL's
@@ -680,42 +771,50 @@ void Esp32S31Korvo1Hardware::FlushDisplay(lv_display_t* display,
     }
 
     if (hardware != nullptr && lv_display_flush_is_last(display)) {
+        hardware->IncludeCacheRows(area->y1, area->y2);
         /* A Surface frame is composed once after LVGL finishes all dirty
          * regions. Surface-only updates deliberately invalidate one pixel,
          * avoiding an otherwise redundant full-screen LVGL redraw. */
         const auto composed = korvo_pxa_surface::ComposeFrame(pixels);
+        if (composed.modified_pixels)
+            hardware->IncludeCacheRows(0, KORVO_DISPLAY_HEIGHT - 1);
         pxa_board_performance_note_frame();
-        pxa_board_performance_draw_rgb565(
-            reinterpret_cast<uint16_t*>(pixels), KORVO_DISPLAY_WIDTH,
-            KORVO_DISPLAY_HEIGHT, KORVO_DISPLAY_WIDTH, 0, 0,
-            KORVO_DISPLAY_WIDTH, KORVO_DISPLAY_HEIGHT, false);
+        const bool draw_overlay =
+            pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY);
+        if (draw_overlay) {
+            hardware->IncludeCacheRows(kPerformanceOverlay.y1, kPerformanceOverlay.y2);
+            hardware->rendered_damage_.Include(FrameDamage::Area{
+                kPerformanceOverlay.x1, kPerformanceOverlay.y1,
+                kPerformanceOverlay.x2, kPerformanceOverlay.y2});
+            pxa_board_performance_draw_rgb565(
+                reinterpret_cast<uint16_t*>(pixels), KORVO_DISPLAY_WIDTH,
+                KORVO_DISPLAY_HEIGHT, KORVO_DISPLAY_WIDTH, 0, 0,
+                KORVO_DISPLAY_WIDTH, KORVO_DISPLAY_HEIGHT, false);
+        }
         const int64_t wait_started_us = esp_timer_get_time();
         const bool frame_ready = hardware->WaitForPendingFrame();
         const int64_t flush_started_us = esp_timer_get_time();
-        if (!frame_ready) {
-            ESP_LOGW(kTag, "Previous RGB frame did not complete");
-            hardware->RecordPresentTime(
-                0, static_cast<uint32_t>(flush_started_us - wait_started_us),
-                false);
-            lv_display_flush_ready(display);
-            return;
+        const size_t index = hardware->FrameBufferIndex(pixels);
+        bool submitted = false;
+        if (frame_ready && index < hardware->stale_frames_.size()) {
+            // The RGB driver recognizes the panel-owned buffer and queues
+            // a flip. Its window selects the rows to write back to PSRAM.
+            (void)xSemaphoreTake(hardware->frame_done_sem_, 0);
+            submitted = esp_lcd_panel_draw_bitmap(
+                hardware->panel_, 0, hardware->cache_first_row_,
+                KORVO_DISPLAY_WIDTH, hardware->cache_last_row_ + 1, pixels) == ESP_OK;
         }
-        /* The previous flip has completed, so the third buffer is no longer
-         * scanned by the panel. Propagate the prior frame's dirty regions to
-         * it before this frame is queued. This keeps all three direct-mode
-         * buffers coherent without writing into the live scanout buffer. */
-        hardware->SyncReleasedFrameBuffer(pixels);
-        /* pixels is one of the panel frame buffers, so this only writes back
-         * the CPU cache and queues the buffer for the next VSYNC; the RGB
-         * driver switches buffers without copying any pixels. */
-        (void)xSemaphoreTake(hardware->frame_done_sem_, 0);
-        const bool submitted =
-            esp_lcd_panel_draw_bitmap(hardware->panel_, 0, 0,
-                                      KORVO_DISPLAY_WIDTH,
-                                      KORVO_DISPLAY_HEIGHT, pixels) == ESP_OK;
         if (!submitted) {
-            ESP_LOGW(kTag, "RGB frame buffer switch failed");
+            ESP_LOGW(kTag, "%s", frame_ready ? "RGB frame buffer switch failed" :
+                                             "Previous RGB frame did not complete");
+            hardware->RetryFrame();
         } else {
+#if PXA_KORVO_LVGL_DIAGNOSTICS
+            hardware->perf_writeback_rows_ +=
+                hardware->cache_last_row_ - hardware->cache_first_row_ + 1;
+#endif
+            hardware->CommitFrameDamage(index);
+            hardware->performance_overlay_drawn_ = draw_overlay;
             hardware->frame_switch_pending_ = true;
             hardware->latest_frame_buffer_ = pixels;
             hardware->pending_composed_frame_id_ = composed.frame_id;
@@ -733,19 +832,18 @@ void Esp32S31Korvo1Hardware::FlushDisplay(lv_display_t* display,
     lv_display_flush_ready(display);
 }
 
-void Esp32S31Korvo1Hardware::SyncDisplay(lv_display_t* display,
-                                         const lv_area_t* area) {
-    auto* hardware = static_cast<Esp32S31Korvo1Hardware*>(
-        lv_display_get_user_data(display));
-    if (hardware != nullptr) hardware->SyncFrameBuffers(display, area);
-    else lv_display_sync_ready(display);
-}
-
 void Esp32S31Korvo1Hardware::OnDisplayEvent(lv_event_t* event) {
     auto* hardware = static_cast<Esp32S31Korvo1Hardware*>(
         lv_event_get_user_data(event));
-    if (hardware == nullptr) return;
-    if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
+    if (hardware == nullptr || korvo_pxa_surface::DirectScanoutActive()) return;
+    if (lv_event_get_code(event) == LV_EVENT_REFR_START) {
+        if (hardware->performance_overlay_drawn_ &&
+            !pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY)) {
+            if (lv_obj_t* screen = lv_display_get_screen_active(hardware->display_))
+                lv_obj_invalidate_area(screen, &kPerformanceOverlay);
+        }
+    } else if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
+        hardware->PrepareFrame();
         hardware->render_started_us_ = esp_timer_get_time();
         hardware->draw_measured_ = false;
     } else if (lv_event_get_code(event) == LV_EVENT_RENDER_READY &&
@@ -755,6 +853,15 @@ void Esp32S31Korvo1Hardware::OnDisplayEvent(lv_event_t* event) {
             finished_us - hardware->render_started_us_));
         hardware->render_started_us_ = 0;
         hardware->RecordFrame();
+    } else if (lv_event_get_code(event) == LV_EVENT_REFR_READY) {
+        // LVGL queues its previous-frame regions before REFR_READY. The
+        // per-buffer damage tracking covers this synchronization instead.
+        lv_ll_clear(&hardware->display_->sync_areas);
+        if (hardware->retry_frame_) {
+            hardware->retry_frame_ = false;
+            const lv_area_t screen{0, 0, KORVO_DISPLAY_WIDTH - 1, KORVO_DISPLAY_HEIGHT - 1};
+            (void)lv_inv_area(hardware->display_, &screen);
+        }
     }
 }
 
@@ -770,14 +877,9 @@ bool Esp32S31Korvo1Hardware::WaitForPendingFrame(uint32_t timeout_ms) {
      * 32-bit microsecond wrap without a non-lock-free 64-bit ISR atomic. */
     const uint64_t completed_us =
         pxa_board_common::DisplayCompletionTimestamp(observed_us, completed_low);
-#if PXA_KORVO_LVGL_DIAGNOSTICS
-    pxa_esp_surface_note_display_frame_presented(completed_us);
-#endif
-    pxa_esp_surface_note_display_latency(
+    pxa_esp_surface_note_panel_presented(
         pending_composed_frame_id_, pending_composed_input_timestamp_us_,
         pending_composed_raster_ready_tick_us_, completed_us);
-    pxa_esp_surface_note_game_frame_presented(
-        pending_composed_frame_id_, completed_us);
     pending_composed_frame_id_ = 0;
     pending_composed_input_timestamp_us_ = 0;
     frame_switch_pending_ = false;
@@ -810,7 +912,9 @@ void Esp32S31Korvo1Hardware::AlignAfterDirectScanout(
     frame_switch_pending_ = false;
     pending_composed_frame_id_ = 0;
     pending_composed_input_timestamp_us_ = 0;
-    deferred_sync_area_count_ = 0;
+    for (auto& stale : stale_frames_) stale.Fill();
+    const size_t displayed_index = FrameBufferIndex(displayed_buffer);
+    if (displayed_index < stale_frames_.size()) stale_frames_[displayed_index] = {};
     (void)xSemaphoreTake(frame_done_sem_, 0);
 }
 
@@ -902,6 +1006,10 @@ void Esp32S31Korvo1Hardware::TouchReadCallback(lv_indev_t* indev,
     // publish their own slot and never consume another report.
     const int64_t now_us = esp_timer_get_time();
     if (now_us - hardware->touch_last_poll_us_ >= kTouchPollMs * 1000) {
+        // Drain the final UI flip even after the screen becomes static. This
+        // existing LVGL poll never waits or consumes the guest presenter's IRQ.
+        if (hardware->frame_switch_pending_ && !korvo_pxa_surface::DirectScanoutActive())
+            (void)hardware->WaitForPendingFrame(0);
         hardware->PollTouchController();
     }
     portENTER_CRITICAL(&hardware->touch_lock_);
@@ -1028,19 +1136,10 @@ bool Esp32S31Korvo1Hardware::CancelInjectedPointer(uint8_t id) {
 
 bool Esp32S31Korvo1Hardware::RouteInjectedKey(pxadb::TestControlKey key) {
     switch (key) {
-        case pxadb::TestControlKey::kBack: {
-            lv_lock();
-            const lv_result_t result = lv_async_call([](void* context) {
-                auto* self = static_cast<Esp32S31Korvo1Hardware*>(context);
-                if (self->reference_ui_ != nullptr)
-                    (void)pxsys_reference_lvgl_back(self->reference_ui_);
-            }, this);
-            lv_unlock();
-            return result == LV_RESULT_OK;
-        }
+        case pxadb::TestControlKey::kBack:
+            return QueueNavigation(KorvoNavigationAction::Back);
         case pxadb::TestControlKey::kHome:
-            NavigateHome();
-            return true;
+            return QueueNavigation(KorvoNavigationAction::Home);
         case pxadb::TestControlKey::kVolumeUp:
             SetVolume(static_cast<uint8_t>(std::min<int>(100, volume() + 10)));
             return true;
@@ -1051,18 +1150,26 @@ bool Esp32S31Korvo1Hardware::RouteInjectedKey(pxadb::TestControlKey key) {
     return false;
 }
 
+bool Esp32S31Korvo1Hardware::CaptureDisplayedRgb565(uint16_t* pixels, size_t pixel_count) {
+    pxadb::TestControlCaptureInfo info{};
+    return CaptureRgb565(pixels, pixel_count, true, &info);
+}
+
 bool Esp32S31Korvo1Hardware::CaptureRgb565(
     uint16_t* pixels, size_t pixel_count, bool after_present,
     pxadb::TestControlCaptureInfo* info) {
-    if (info == nullptr) return false;
+    if (pixels == nullptr || info == nullptr || !lvgl_port_lock(1000)) return false;
     if (!korvo_pxa_surface::DirectScanoutActive()) {
         /* The presenter hands each composed frame straight to the LCD, so the
          * last presented buffer is the final screen image: Surface, water/UI
          * blending and trusted chrome included. */
         constexpr size_t kFramePixels =
             static_cast<size_t>(KORVO_DISPLAY_WIDTH) * KORVO_DISPLAY_HEIGHT;
-        if (latest_frame_buffer_ == nullptr || pixel_count < kFramePixels)
+        if (latest_frame_buffer_ == nullptr || pixel_count < kFramePixels ||
+            (after_present && !WaitForPendingFrame())) {
+            lvgl_port_unlock();
             return false;
+        }
         std::memcpy(pixels, latest_frame_buffer_,
                     kFramePixels * sizeof(uint16_t));
         info->width = KORVO_DISPLAY_WIDTH;
@@ -1072,8 +1179,10 @@ bool Esp32S31Korvo1Hardware::CaptureRgb565(
         info->completed_timestamp_us =
             static_cast<uint64_t>(esp_timer_get_time());
         info->source = "panel-framebuffer";
+        lvgl_port_unlock();
         return true;
     }
+    lvgl_port_unlock();
     korvo_pxa_surface::CompletedFrameInfo frame;
     if (!korvo_pxa_surface::SnapshotDisplayedFrame(
             pixels, pixel_count, after_present, 1000, &frame)) {

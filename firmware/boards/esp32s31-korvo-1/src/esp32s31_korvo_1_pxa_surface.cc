@@ -546,6 +546,17 @@ bool PrepareUiArgb(const pxa_esp_surface_ui_alpha_plane_t& plane) {
 
 bool TryPpaBlendUi(const pxa_esp_surface_frame_t& frame, uint8_t* target) {
     const auto& plane = frame.ui_alpha_plane;
+    if ((frame.flags & PXA_SURFACE_FLAG_HOST_PRODUCED) != 0 &&
+        uint32_t(frame.width) * frame.height >= 640u * 360u) {
+        // A full-panel ARGB cache competes with the decoder's reference
+        // pictures. Keep blending video controls from their existing spans.
+        if (g_ui_argb) {
+            heap_caps_free(g_ui_argb);
+            g_ui_argb = nullptr;
+            g_ui_argb_revision = 0;
+        }
+        return false;
+    }
     if (g_ppa_blend_client == nullptr || target == nullptr ||
         !plane.visible || plane.opacity == 0)
         return false;
@@ -681,16 +692,13 @@ bool CompletePendingDirectSubmission(
         g_frame_done_us_low->load(std::memory_order_acquire);
     const uint64_t completed_us = pxa_board_common::DisplayCompletionTimestamp(
         static_cast<uint64_t>(finished_us), completed_low);
-    pxa_esp_surface_note_display_latency(
+    pxa_esp_surface_note_panel_presented(
         g_direct_pending_frame_id, g_direct_pending_input_timestamp_us,
         g_direct_pending_raster_ready_tick_us, completed_us);
-    pxa_esp_surface_note_game_frame_presented(
-        g_direct_pending_frame_id, completed_us);
-    pxa_esp_surface_note_display_frame_presented(completed_us);
     return true;
 }
 
-bool PresentDirectFrame(const pxa_esp_surface_frame_t& frame) {
+bool PresentDirectFrame(pxa_esp_surface_frame_t& frame) {
     if (g_panel == nullptr || g_frame_buffers[0] == nullptr ||
         g_frame_buffers[1] == nullptr || g_frame_buffers[2] == nullptr)
         return false;
@@ -700,7 +708,20 @@ bool PresentDirectFrame(const pxa_esp_surface_frame_t& frame) {
      * scanout buffer and the pending buffer. Compose first so LCD scanout and
      * PPA/CPU composition overlap, then wait before queueing another switch. */
     const int64_t compose_started_us = esp_timer_get_time();
-    ComposeFullFrame(frame, target);
+    // A native video lease can convert straight into the idle scanout buffer.
+    // Overlays still go through LVGL. Scaled Surfaces retain the RGB fallback.
+    bool drawn = false;
+    if (frame.native_draw && frame.width == KORVO_DISPLAY_WIDTH &&
+        frame.height == KORVO_DISPLAY_HEIGHT) {
+        const pxa_esp_surface_native_target_t output{
+            reinterpret_cast<uint16_t*>(target), kFrameBytes, KORVO_DISPLAY_WIDTH * 2,
+            KORVO_DISPLAY_WIDTH, KORVO_DISPLAY_HEIGHT, 0};
+        drawn = frame.native_draw(frame.native_payload, &output);
+    }
+    if (!drawn) {
+        if (!frame.pixels && !pxa_esp_surface_materialize_frame(&frame)) return false;
+        ComposeFullFrame(frame, target);
+    }
     pxa_board_performance_note_frame();
     pxa_board_performance_draw_rgb565(
         reinterpret_cast<uint16_t*>(target), KORVO_DISPLAY_WIDTH,
@@ -883,7 +904,7 @@ void PresenterTask(void*) {
             }
             (void)CompletePendingDirectSubmission(nullptr, 0);
             pxa_esp_surface_frame_t frame;
-            if (!pxa_esp_surface_acquire_latest_for_direct(&frame)) continue;
+            if (!pxa_esp_surface_acquire_latest_native_for_direct(&frame)) continue;
             const bool eligible = DirectFrameEligible(frame);
             const bool is_new = frame.frame_id != g_last_direct_frame_id;
             if (eligible && is_new) {
@@ -902,7 +923,7 @@ void PresenterTask(void*) {
 
         if (DirectPathViable()) {
             pxa_esp_surface_frame_t frame;
-            if (pxa_esp_surface_acquire_latest_for_direct(&frame)) {
+            if (pxa_esp_surface_acquire_latest_native_for_direct(&frame)) {
                 if (DirectFrameEligible(frame) && EnterDirectScanout()) {
                     if (PresentDirectFrame(frame))
                         g_last_direct_frame_id = frame.frame_id;
@@ -1057,15 +1078,33 @@ bool SnapshotDisplayedFrame(uint16_t* pixels, size_t pixel_count,
 ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
     if (pixels == nullptr || g_direct_active) return {};
     pxa_esp_surface_frame_t frame;
-    if (!pxa_esp_surface_acquire_latest(&frame)) return {};
+    if (!pxa_esp_surface_acquire_latest_for_composition(&frame)) return {};
     const int64_t started_us = esp_timer_get_time();
     bool used_ppa = false;
     bool ui_used_ppa = false;
     uint32_t ui_pixels = 0;
     uint32_t ui_duration_us = 0;
     if (frame.format == PXA_SURFACE_FORMAT_RGB565 && frame.visible) {
-        used_ppa = TryPpaScaleToBuffer(frame, pixels);
-        if (!used_ppa) ComposeRgb565(frame, pixels);
+        // Letterboxed movies own complete rows. Leave the LVGL top/bottom
+        // bars intact and never draw across a trusted opaque rectangle.
+        const auto geom = ResolveGeometry(frame.width, frame.height, frame.x, frame.y);
+        if (frame.native_draw && !frame.opaque_ui_region_count &&
+            geom.scale == 1 && geom.origin_x == 0 && frame.width == KORVO_DISPLAY_WIDTH &&
+            geom.origin_y >= 0 && geom.origin_y + frame.height <= KORVO_DISPLAY_HEIGHT) {
+            const size_t stride = KORVO_DISPLAY_WIDTH * sizeof(uint16_t);
+            const pxa_esp_surface_native_target_t target{
+                reinterpret_cast<uint16_t*>(pixels + size_t(geom.origin_y) * stride),
+                stride * frame.height, uint32_t(stride), frame.width, frame.height, 0};
+            used_ppa = frame.native_draw(frame.native_payload, &target);
+        }
+        if (!used_ppa) {
+            if (!frame.pixels && !pxa_esp_surface_materialize_frame(&frame)) {
+                pxa_esp_surface_release_frame(frame.lease);
+                return {};
+            }
+            used_ppa = TryPpaScaleToBuffer(frame, pixels);
+            if (!used_ppa) ComposeRgb565(frame, pixels);
+        }
         const int64_t ui_started_us = esp_timer_get_time();
         if (!frame.suppress_guest_alpha) {
             ui_used_ppa = TryPpaBlendUi(frame, pixels);
@@ -1127,7 +1166,8 @@ ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
         }
     }
     const ComposedFrameInfo result{frame.frame_id, frame.input_timestamp_us,
-                                   frame.raster_ready_tick_us};
+                                   frame.raster_ready_tick_us,
+                                   frame.format == PXA_SURFACE_FORMAT_RGB565 && frame.visible};
     pxa_esp_surface_release_frame(frame.lease);
     return result;
 }

@@ -32,6 +32,7 @@ struct ComposedFrameInfo {
     uint64_t frame_id = 0;
     uint64_t input_timestamp_us = 0;
     uint32_t raster_ready_tick_us = 0;
+    bool modified_pixels = false;
 };
 ComposedFrameInfo ComposeFrame(uint8_t* pixels);
 bool DirectScanoutActive();

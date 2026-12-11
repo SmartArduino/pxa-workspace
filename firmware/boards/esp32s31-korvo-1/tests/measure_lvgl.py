@@ -14,6 +14,18 @@ sys.path.insert(0, str(ROOT / 'tools/pxadb'))
 import pxadb
 
 
+def installation_state(rows):
+    """Opening Settings can background an app without changing its installation."""
+    result = []
+    for row in rows:
+        fields = row.split('\t', 3)
+        if len(fields) == 4:
+            fields[3] = ';'.join(flag for flag in fields[3].split(';')
+                                 if flag.partition('=')[0] != 'active')
+        result.append('\t'.join(fields))
+    return sorted(result)
+
+
 def require_settings_header(path):
     """Reject the launcher before sending a settings-list drag.
 
@@ -38,6 +50,8 @@ def main():
     parser.add_argument('--expected-serial', required=True)
     parser.add_argument('--page', choices=('settings', 'shade'), required=True)
     parser.add_argument('--runs', type=int, default=3)
+    parser.add_argument('--frames-only', action='store_true',
+                        help='Measure display completions without requiring CPU diagnostics')
     parser.add_argument('--firmware', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--settings-x', type=int, default=690)
@@ -47,12 +61,13 @@ def main():
     parser.add_argument('--packages-reference', type=Path,
                         help='Reject a changed installed-app list before injecting input')
     args = parser.parse_args()
+    if args.runs < 1: parser.error('--runs must be at least 1')
     if (args.output / 'report.json').exists(): parser.error('Use a fresh output directory')
     args.output.mkdir(parents=True, exist_ok=True)
     os.environ['PXADB_BAUD'] = '2000000'
     report = dict(page=args.page, firmware_sha256=hashlib.sha256(args.firmware.read_bytes()).hexdigest(),
                   procedure_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                  passed=False, runs=[], errors=[])
+                  frames_only=args.frames_only, passed=False, runs=[], errors=[])
     (args.output/'measure_lvgl.py').write_bytes(Path(__file__).read_bytes())
     samples=[]
     with (args.output/'serial.jsonl').open('w',buffering=1) as log, pxadb.PxaDbClient(args.port,15) as client:
@@ -97,7 +112,7 @@ def main():
             return sorted(f.payload for f in request('PACKAGES') if f.kind=='PKG')
         def check_packages():
             current=packages()
-            if current!=report['packages']:
+            if installation_state(current) != installation_state(report['packages']):
                 raise RuntimeError('Installed apps changed during measurement; no further gestures')
             return current
         monitoring=recording=control_started=False
@@ -110,7 +125,7 @@ def main():
             if args.packages_reference:
                 reference=json.loads(args.packages_reference.read_text())
                 expected=reference['packages'] if isinstance(reference,dict) else reference
-                if report['packages']!=sorted(expected):
+                if installation_state(report['packages']) != installation_state(expected):
                     raise RuntimeError('Installed apps differ from the reference; no input performed')
             client.subscribe_logs()
             control_started=True
@@ -178,7 +193,9 @@ def main():
                 check_packages()
                 print(json.dumps(dict(run=run,page=args.page,fps=row['display_fps'],cpu=row['cpu_mean'])),flush=True)
                 (args.output/'report.json').write_text(json.dumps(report,indent=2)+'\n')
-            report['passed']=not report['errors'] and all(r['cpu_mean'] is not None for r in report['runs'])
+            report['passed'] = len(report['runs']) == args.runs and not report['errors'] and all(
+                r['interval_us'] and (args.frames_only or r['cpu_mean'] is not None)
+                for r in report['runs'])
         except Exception as error:
             report['failure']=str(error)
             raise

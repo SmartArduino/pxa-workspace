@@ -29,12 +29,9 @@ static int64_t previous_us;
 
 void __real_lv_draw_sw_blend_image_to_rgb565(lv_draw_sw_blend_image_dsc_t *dsc);
 
-#if PXA_KORVO_LVGL_PIE
-void korvo_pie_argb_rows(uint16_t *, const uint8_t *, int, int, int, int, uint32_t, void *);
-
-/* Keep two workers on separate cores. S31 PIE permanently pins its user to
- * Core1; letting both workers use it would silently serialize all SW drawing.
- * Only the Core1 worker (or an already pinned Core1 caller) uses this kernel. */
+#if PXA_KORVO_LVGL_PIE || CONFIG_PXA_RENDER_ACCEL
+/* The primary draw worker uses the same Core 1 PIE path as Mosaico. With a
+ * custom two-worker configuration, put the second worker on Core 0. */
 BaseType_t __real_xTaskCreatePinnedToCore(TaskFunction_t, const char *const,
     const configSTACK_DEPTH_TYPE, void *const, UBaseType_t, TaskHandle_t *const, const BaseType_t);
 BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t code, const char *const name,
@@ -43,7 +40,7 @@ BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t code, const char *const
 {
     static unsigned worker;
     bool sw = name && strcmp(name, "swdraw") == 0;
-    BaseType_t target = sw ? (worker++ & 1u) : core;
+    BaseType_t target = sw ? 1u - (worker++ & 1u) : core;
     BaseType_t result = __real_xTaskCreatePinnedToCore(code, name, depth, argument,
                                                      priority, created, target);
     if (sw && result == pdPASS)
@@ -51,6 +48,10 @@ BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t code, const char *const
                  (int)target, (unsigned)depth);
     return result;
 }
+#endif
+
+#if PXA_KORVO_LVGL_PIE
+void korvo_pie_argb_rows(uint16_t *, const uint8_t *, int, int, int, int, uint32_t, void *);
 
 static bool try_argb(lv_draw_sw_blend_image_dsc_t *dsc)
 {

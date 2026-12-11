@@ -32,6 +32,14 @@ class FakeClient:
 
 
 class MeasurementGuards(unittest.TestCase):
+    def test_foreground_change_keeps_installation_state(self):
+        row = 'issuer:game\tGame\t1.0\tinstalled=1;active=1;volume=12'
+        self.assertEqual(measure.installation_state([row]),
+                         measure.installation_state([row.replace('active=1', 'active=0')]))
+        for field in ('installed=1', '1.0', 'volume=12', 'issuer:game'):
+            self.assertNotEqual(measure.installation_state([row]),
+                                measure.installation_state([row.replace(field, 'changed')]))
+
     def run_case(self, client, packages=None):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

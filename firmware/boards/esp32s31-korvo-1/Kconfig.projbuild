@@ -1,0 +1,13 @@
+menu "Korvo display and media"
+    depends on IDF_TARGET_ESP32S31
+
+    config PXA_KORVO_PSRAM_UI
+        bool "Keep UI rendering code and read-only data in PSRAM"
+        depends on SPIRAM_BOOT_INIT && !SPIRAM_XIP_FROM_PSRAM
+        select SPIRAM_RODATA
+        select SPIRAM_FLASH_LOAD_TO_PSRAM
+        default n
+        help
+            Map the read-only segment and selected graphics libraries through
+            the ESP-IDF PSRAM loader. Other code stays in flash.
+endmenu

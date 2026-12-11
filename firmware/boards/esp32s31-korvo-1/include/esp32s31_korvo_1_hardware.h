@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +22,10 @@
 #include <pxa_board_common/boot_screen.h>
 
 #include "esp32s31_korvo_1_audio.h"
+#include "esp32s31_korvo_1_config.h"
+#include "esp32s31_korvo_1_frame_damage.h"
 #include "esp32s31_korvo_1_touch_state.h"
+#include "korvo_navigation_key.h"
 
 struct pxsys_standard_system;
 typedef struct pxsys_standard_system pxsys_standard_system_t;
@@ -41,10 +45,11 @@ public:
     /* Registers the PXADB diagnostics adapter: logical pointer injection and
      * final visible-frame capture. Called from the board port. */
     bool ConfigurePxadbControls();
+    bool CaptureDisplayedRgb565(uint16_t* pixels, size_t pixel_count);
 
 private:
     static constexpr int kTouchMaxPointers = CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
-    static constexpr size_t kDeferredSyncAreaCapacity = 32;
+    using FrameDamage = KorvoFrameDamage<KORVO_DISPLAY_WIDTH, KORVO_DISPLAY_HEIGHT>;
 
     bool InjectPointer(uint8_t id, uint16_t x, uint16_t y, bool pressed);
     bool CancelInjectedPointer(uint8_t id);
@@ -54,19 +59,20 @@ private:
 
     bool InitializeI2c();
     bool InitializeDisplay();
-    void SyncFrameBuffers(lv_display_t* display, const lv_area_t* area);
-    void RecordDeferredSyncArea(const lv_area_t* area);
-    void SyncReleasedFrameBuffer(void* next_frame_buffer);
-    void CopyFrameBufferArea(void* source, void* destination,
-                             const lv_area_t* area);
+    void PrepareFrame();
+    size_t FrameBufferIndex(const void* pixels) const;
+    void CopyFrameBufferArea(const void* source, void* destination,
+                             FrameDamage::Area area);
+    void IncludeCacheRows(int first, int last);
+    void CommitFrameDamage(size_t index);
+    void RetryFrame();
     bool InitializeTouch();
     void PollTouchController();
     static void TouchReadCallback(lv_indev_t* indev, lv_indev_data_t* data);
     bool InitializeButtons();
     bool InitializeWifi();
     void AdjustVolume(int delta);
-    void NavigateHome();
-    void StartWifiProvisioning();
+    bool QueueNavigation(KorvoNavigationAction action);
     void ScheduleStatusUpdate();
     void PublishStatus();
     void RecordRenderTime(uint32_t duration_us);
@@ -81,7 +87,6 @@ private:
     static void OnDisplayEvent(lv_event_t* event);
     static void FlushDisplay(lv_display_t* display, const lv_area_t* area,
                              uint8_t* pixels);
-    static void SyncDisplay(lv_display_t* display, const lv_area_t* area);
     static bool OnFrameBufferComplete(
         esp_lcd_panel_handle_t panel,
         const esp_lcd_rgb_panel_event_data_t* event_data, void* context);
@@ -105,8 +110,12 @@ private:
     void* frame_buffers_[3] = {};
     lv_draw_buf_t draw_buffers_[3] = {};
     void* latest_frame_buffer_ = nullptr;
-    lv_area_t deferred_sync_areas_[kDeferredSyncAreaCapacity] = {};
-    size_t deferred_sync_area_count_ = 0;
+    std::array<FrameDamage, 3> stale_frames_{};
+    FrameDamage rendered_damage_;
+    int cache_first_row_ = KORVO_DISPLAY_HEIGHT;
+    int cache_last_row_ = -1;
+    bool retry_frame_ = false;
+    bool performance_overlay_drawn_ = false;
     ppa_client_handle_t sync_ppa_client_ = nullptr;
     SemaphoreHandle_t frame_done_sem_ = nullptr;
     bool frame_switch_pending_ = false;
@@ -122,6 +131,11 @@ private:
     uint32_t perf_sync_ppa_count_ = 0;
     uint32_t perf_sync_cpu_count_ = 0;
     uint32_t perf_vsync_timeouts_ = 0;
+#if PXA_KORVO_LVGL_DIAGNOSTICS
+    uint32_t perf_draw_rects_ = 0;
+    uint32_t perf_writeback_rows_ = 0;
+    uint32_t perf_repair_bytes_ = 0;
+#endif
     uint64_t perf_render_total_us_ = 0;
     uint64_t perf_draw_total_us_ = 0;
     uint64_t perf_sync_total_us_ = 0;

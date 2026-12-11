@@ -1,0 +1,106 @@
+# The read-only image segment is executable in PSRAM on this S31 profile.
+[scheme:korvo_ui_psram]
+entries:
+    text -> flash_rodata
+
+[mapping:korvo_ui_lvgl]
+archive: liblvgl__lvgl.a
+entries:
+    * (korvo_ui_psram)
+
+[mapping:korvo_ui_system_ui]
+archive: libpxa_system_reference_ui.a
+entries:
+    * (korvo_ui_psram)
+
+[mapping:korvo_ui_renderer]
+archive: libpxa_system_renderer_lvgl.a
+entries:
+    * (korvo_ui_psram)
+
+[mapping:korvo_ui_core]
+archive: libpxa_system_core.a
+entries:
+    * (korvo_ui_psram)
+
+[mapping:korvo_ui_pixels]
+archive: libpxa_render_accel.a
+entries:
+    * (korvo_ui_psram)
+
+[mapping:korvo_ui_board]
+archive: libesp32s31-korvo-1.a
+entries:
+    * (korvo_ui_psram)
+
+[mapping:korvo_ui_native]
+archive: libpxa_system_native.a
+entries:
+    * (korvo_ui_psram)
+
+# Keep the guest-to-display path on the same fast bus as LVGL.
+[mapping:korvo_ui_host]
+archive: libpxa.a
+entries:
+    raster (korvo_ui_psram)
+    pxa_esp_host (korvo_ui_psram)
+    pxa_lvgl_ui (korvo_ui_psram)
+    pxa_esp_surface (korvo_ui_psram)
+    pxa_wamr_engine (korvo_ui_psram)
+    surface_service (korvo_ui_psram)
+    ui_service (korvo_ui_psram)
+    scheduler_service (korvo_ui_psram)
+
+[mapping:korvo_ui_guest_runtime]
+archive: libwamr.a
+entries:
+    * (korvo_ui_psram)
+
+# Archive-specific IRAM placements take precedence over this text default.
+[mapping:korvo_stream_decoder]
+archive: libesp_openh264.a
+entries:
+    * (korvo_ui_psram)
+
+# Boot art, Wi-Fi setup HTML, certificate roots and the erased byte pattern
+# are readable on the shared S31 flash bus. Keep their PSRAM pages for apps.
+[sections:korvo_cold_data]
+entries:
+    .rodata._ZN9pxa_brand11kBootRgb565E
+    .rodata.embedded
+    .rodata.erased_block
+    .rodata.ft_adobe_glyph_list
+
+[scheme:korvo_cold_data]
+entries:
+    korvo_cold_data -> flash_text
+
+[mapping:korvo_cold_boot]
+archive: libpxa_board_common.a
+entries:
+    boot_screen (korvo_cold_data)
+
+[mapping:korvo_cold_wifi]
+archive: lib78__esp-wifi-connect.a
+entries:
+    * (korvo_cold_data)
+
+[mapping:korvo_cold_tls]
+archive: libmbedtls.a
+entries:
+    * (korvo_cold_data)
+
+[mapping:korvo_cold_storage]
+archive: libpxa.a
+entries:
+    pxa_esp_image_blockdev (korvo_cold_data)
+
+[mapping:korvo_cold_font_names]
+archive: libfreetype.a
+entries:
+    psnames (korvo_cold_data)
+
+[mapping:korvo_ui_integration]
+archive: libpxa_integration.a
+entries:
+    * (korvo_ui_psram)

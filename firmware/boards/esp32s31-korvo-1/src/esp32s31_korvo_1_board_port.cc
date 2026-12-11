@@ -5,7 +5,7 @@
 
 #include "esp32s31_korvo_1_config.h"
 #include "esp32s31_korvo_1_hardware.h"
-#include "esp32s31_korvo_1_pxa_surface.h"
+#include <esp_lvgl_port.h>
 #include "pxa_board_api.h"
 
 namespace {
@@ -49,10 +49,7 @@ bool ConfigureDiagnostics(void*) {
     return g_hardware.ConfigurePxadbControls();
 }
 bool CaptureDisplayedRgb565(void*, uint16_t* pixels, size_t pixel_count) {
-    if (!korvo_pxa_surface::DirectScanoutActive()) return false;
-    korvo_pxa_surface::CompletedFrameInfo info;
-    return korvo_pxa_surface::SnapshotDisplayedFrame(
-        pixels, pixel_count, false, 30, &info);
+    return g_hardware.CaptureDisplayedRgb565(pixels, pixel_count);
 }
 const pxa_board_port_t kPort = {
     .struct_size = sizeof(pxa_board_port_t),
@@ -68,6 +65,8 @@ const pxa_board_port_t kPort = {
     .show_initial_frame = [](void*) { g_hardware.ShowInitialFrame(); },
     .configure_diagnostics = ConfigureDiagnostics,
     .capture_displayed_rgb565 = CaptureDisplayedRgb565,
+    .lock_display = [](void*, uint32_t timeout_ms) { return lvgl_port_lock(timeout_ms); },
+    .unlock_display = [](void*) { lvgl_port_unlock(); },
     .initialize_before_storage = true,
 };
 }

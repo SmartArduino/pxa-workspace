@@ -108,7 +108,7 @@ bool Esp32S31Korvo1Audio::Initialize(i2c_master_bus_handle_t i2c_bus) {
     SetVolume(volume());
     if (!output_.Initialize([](void* context, const int16_t* pcm, size_t samples) {
             return static_cast<Esp32S31Korvo1Audio*>(context)->Write(pcm, samples);
-        }, this, true)) return false;
+        }, this, true, KORVO_AUDIO_SAMPLE_RATE, true)) return false;
     ESP_LOGI(kTag, "ES8389 speaker ready at %d Hz stereo", KORVO_AUDIO_SAMPLE_RATE);
     if (!microphone_ || !capture_.Initialize(
         [](void* context, bool enabled) {

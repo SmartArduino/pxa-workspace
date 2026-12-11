@@ -1,4 +1,8 @@
+if(CONFIG_PXA_KORVO_PSRAM_UI)
+    set(korvo_ui_fragment LDFRAGMENTS ui_psram.lf)
+endif()
 idf_component_register(
+    ${korvo_ui_fragment}
     SRCS
         "src/esp32s31_korvo_1_board_port.cc"
         "src/esp32s31_korvo_1_adc_calibration.cc"
@@ -49,6 +53,12 @@ idf_component_get_property(_korvo_led_lib espressif__led_strip COMPONENT_LIB)
 target_link_libraries(${_korvo_led_lib} PRIVATE idf::heap)
 target_compile_options(${_korvo_led_lib} PRIVATE -include esp_heap_caps.h)
 
+option(PXA_KORVO_INLINE_DRAW "Render single-worker LVGL scenes on its existing UI task" ON)
+if(PXA_KORVO_INLINE_DRAW AND CONFIG_LV_OS_FREERTOS AND CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT EQUAL 1
+   AND NOT CONFIG_LV_USE_PARALLEL_DRAW_DEBUG)
+    include("${CMAKE_CURRENT_LIST_DIR}/inline_draw.cmake")
+endif()
+
 option(PXA_KORVO_TOUCH_TRACE "Log physical touch reports and edges for device verification" OFF)
 option(PXA_KORVO_LVGL_PIE "Use exact Core1 PIE ARGB8888 to RGB565 block blending" ON)
 option(PXA_KORVO_LVGL_DIAGNOSTICS "Log LVGL accelerator hits and CPU runtime counters" OFF)
@@ -63,6 +73,8 @@ if(PXA_KORVO_LVGL_PIE OR PXA_KORVO_LVGL_DIAGNOSTICS)
 endif()
 if(PXA_KORVO_LVGL_PIE)
     target_sources(${COMPONENT_LIB} PRIVATE "src/korvo_lvgl_pie.S")
+endif()
+if(PXA_KORVO_LVGL_PIE OR CONFIG_PXA_RENDER_ACCEL)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore")
 endif()
 if(PXA_KORVO_LVGL_SELF_TEST)
@@ -93,4 +105,8 @@ if(CONFIG_LV_USE_FREETYPE)
     if(TARGET lvgl_docoder_lib)
         target_link_libraries(lvgl_docoder_lib PRIVATE idf::espressif__freetype)
     endif()
+endif()
+
+if(CONFIG_PXA_KORVO_PSRAM_UI)
+    include("${CMAKE_CURRENT_LIST_DIR}/ui_psram.cmake")
 endif()
