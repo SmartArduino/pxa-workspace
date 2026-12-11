@@ -71,7 +71,8 @@ int main(void) {
     pxa_debug_install_bind();
     const unsigned baseline=timer_count();
     uint32_t transfer=pxa_debug_install_begin("Puzzle Quest","1.2.3",100*1024);
-    assert(transfer && pxa_debug_install_active());
+    assert(transfer && pxa_debug_install_active() && pxa_install_input_blocked());
+    assert(!pxa_card_restore_input_begin());
     assert(!pxa_debug_install_begin(NULL,NULL,0));
     pxa_debug_install_progress(transfer,PXA_DEBUG_INSTALL_RECEIVE,30,100);
     pump(200);
@@ -100,6 +101,10 @@ int main(void) {
     assert(!strcmp(lv_label_get_text(g_debug_ui.stage),"Installation complete"));
     pump(1400);
     assert(!g_debug_ui.mask && !debug_install_visible && !pxa_debug_install_active());
+    assert(pxa_card_restore_input_begin() && pxa_install_input_blocked());
+    assert(!pxa_card_restore_input_begin() && !pxa_debug_install_begin("Busy",NULL,0));
+    pxa_card_restore_input_end();
+    assert(!pxa_install_input_blocked());
     transfer=pxa_debug_install_begin("Invalid package",NULL,0);
     pxa_debug_install_end(transfer,PXA_STATUS_DENIED);
     pump(200);

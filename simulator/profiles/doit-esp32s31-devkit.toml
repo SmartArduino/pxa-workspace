@@ -1,7 +1,7 @@
 [desktop]
 width = 480
 height = 854
-density_dpi = 198
+density_dpi = 240
 safe_insets = [0, 0, 0, 0]
 locale = "zh-CN"
 theme = "dark"

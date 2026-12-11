@@ -155,8 +155,8 @@ static void update_launch(void *context) {
         lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
     } else {
         icon = pxa_lvgl_default_app_icon_create(g_launch_overlay, icon_size,
-            system_color(PXA_UI_THEME_TERTIARY_CONTAINER),
-            system_color(PXA_UI_THEME_ON_TERTIARY_CONTAINER));
+            system_color(PXA_UI_THEME_PRIMARY_CONTAINER),
+            system_color(PXA_UI_THEME_PRIMARY));
     }
     lv_obj_center(icon);
 #if CONFIG_PXSYS_REFERENCE_UI_ANIMATIONS

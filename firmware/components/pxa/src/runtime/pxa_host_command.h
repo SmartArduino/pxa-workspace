@@ -69,8 +69,11 @@ typedef struct {
     uint64_t instance_id;
     uint64_t timestamp_us;
     uint32_t buttons;
+    uint32_t stick_buttons;
+    int16_t axes[4];
     uint8_t controller;
     uint8_t connected;
+    uint8_t sticks;
 } pxa_host_controller_event_t;
 
 typedef struct {

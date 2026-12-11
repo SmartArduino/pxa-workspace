@@ -5,6 +5,7 @@
 #include "doit_gamekit_2_input.h"
 #include "doit_gamekit_2_interaction.h"
 #include "doit_gamekit_2_navigation.h"
+#include "pxa_board_common/key_cursor.h"
 #include "doit_gamekit_2_rotation.h"
 #include "doit_gamekit_2_refresh.h"
 #include "doit_gamekit_2_surface.h"
@@ -50,6 +51,7 @@
 #include <pxadb/pxadb_service.h>
 #include <pxadb_pointer_samples.h>
 #include <sdmmc_cmd.h>
+#include <sd_protocol_defs.h>
 #include <wifi_manager.h>
 
 // Kconfig omits disabled boolean symbols from sdkconfig.h.
@@ -110,6 +112,14 @@ public:
     bool Capture(uint16_t* pixels, size_t count, pxadb::TestControlCaptureInfo* info = nullptr);
     bool ConfigureDiagnostics();
     lv_display_t* display() const { return display_; }
+    bool WakeForGamepad() {
+        if (screen_on_) return false;
+        screen_on_ = true;
+        ApplyBacklight();
+        touch_blocked_ = touch_pressed_;
+        CancelTouch();
+        return true;
+    }
 
 private:
     bool InitializeDisplay();
@@ -210,6 +220,7 @@ private:
     bool gamepad_consumed_ = false;
     uint32_t previous_delivered_ = 0;
     int cursor_x_ = kWidth / 2, cursor_y_ = kHeight / 2;
+    pxa_board_common::KeyCursorMotion cursor_motion_;
     uint32_t input_tick_ = 0, report_tick_ = 0, reported_buttons_ = 0;
 };
 
@@ -715,7 +726,7 @@ bool Gamekit::InitializeSd() {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
     host.flags = SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_DEINIT_ARG;
-    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.clk = gpio_num_t(kSdClock);
     slot.cmd = gpio_num_t(kSdCmd);
@@ -728,13 +739,29 @@ bool Gamekit::InitializeSd() {
         .format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 16 * 1024,
     };
     sdmmc_card_t* card = nullptr;
-    const auto error = esp_vfs_fat_sdmmc_mount(mount, &host, &slot, &config, &card);
+    /* CMD6 negotiates high speed before the host changes its clock. Retry
+     * even if that command times out, but probe an empty socket only once. */
+    static bool attempted_switch;
+    attempted_switch = false;
+    host.do_transaction = [](int index, sdmmc_command_t* cmd) {
+        if (cmd->opcode == MMC_SWITCH) attempted_switch = true;
+        return sdmmc_host_do_transaction(index, cmd);
+    };
+    auto error = esp_vfs_fat_sdmmc_mount(mount, &host, &slot, &config, &card);
+    host.do_transaction = sdmmc_host_do_transaction;
+    if (error != ESP_OK && attempted_switch) {
+        ESP_LOGW(kTag, "SD high-speed mount: %s; retrying at 20 MHz", esp_err_to_name(error));
+        host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+        error = esp_vfs_fat_sdmmc_mount(mount, &host, &slot, &config, &card);
+    }
     if (error != ESP_OK) {
         ESP_LOGW(kTag, "SD mount: %s (card is never auto-formatted)", esp_err_to_name(error));
         return false;
     }
-    ESP_LOGI(kTag, "SD mounted at %s: %llu MiB, SDMMC slot 0, 4-bit 20 MHz", mount,
-             static_cast<unsigned long long>(card->csd.capacity) * card->csd.sector_size / (1024 * 1024));
+    card->host.do_transaction = sdmmc_host_do_transaction;
+    ESP_LOGI(kTag, "SD mounted at %s: %llu MiB, SDMMC slot 0, 4-bit %d kHz", mount,
+             static_cast<unsigned long long>(card->csd.capacity) * card->csd.sector_size / (1024 * 1024),
+             card->real_freq_khz);
     char drive[8];
     std::snprintf(drive, sizeof(drive), "%u:", unsigned(ff_diskio_get_pdrv_card(card)));
     DWORD free_clusters = 0;
@@ -955,7 +982,7 @@ void Gamekit::PollTouch(uint32_t now) {
 void Gamekit::PollInput() {
     const bool screen_was_off = !screen_on_;
     const uint32_t now = lv_tick_get();
-    const uint32_t elapsed = std::min(now - input_tick_, uint32_t(40));
+    const uint32_t elapsed = now - input_tick_;
     input_tick_ = now;
     WakeRemotePointers();
     PollTouch(now);
@@ -1002,7 +1029,9 @@ void Gamekit::PollInput() {
     }
     const uint32_t buttons = debounce_.Update(raw, now);
     const uint32_t remote = remote_controller_.load();
-    const uint32_t gamepad_buttons = buttons |
+    const bool external_gamepad = pxa_host_external_controller_connected();
+    const uint32_t gamepad_buttons = external_gamepad ? (buttons & (Menu | Return)) :
+        buttons |
         ((remote & (1u << 17)) ? remote & 4095u : 0);
     if (gamepad_buttons && !touch_pressed_) touch_mode_ = false;
     if (screen_was_off && (gamepad_buttons || touch_pressed_)) {
@@ -1013,7 +1042,7 @@ void Gamekit::PollInput() {
         CancelTouch();
         lv_display_trigger_activity(display_);
     }
-    gamepad_consumed_ = !swallow_until_release_ &&
+    gamepad_consumed_ = !external_gamepad && !swallow_until_release_ &&
         pxsys_reference_lvgl_handle_gamepad(ui_, gamepad_buttons);
     if (swallow_until_release_ || gamepad_consumed_) {
         // A finger joining the wake-up key sequence must also be consumed.
@@ -1055,6 +1084,7 @@ void Gamekit::PollInput() {
         (void)pxsys_reference_lvgl_home(ui_);
     }
     if (action.toggle_pointer) force_pointer_ = !force_pointer_;
+    if (action.screenshot && ui_) (void)pxsys_reference_lvgl_take_screenshot(ui_);
     if (action.volume_delta)
         SetVolume(uint8_t(std::clamp(int(audio_.volume()) + action.volume_delta, 0, 100)));
     if (action.provision_wifi) ProvisionWifi();
@@ -1070,8 +1100,8 @@ void Gamekit::PollInput() {
         CancelTouch();
     }
     auto* scope = NavigationScope();
-    const bool cursor_mode = force_pointer_;
-    const bool focus_mode = doit_gamekit_2::NativeNavigation(cursor_mode,
+    const bool cursor_mode = !external_gamepad && force_pointer_;
+    const bool focus_mode = !external_gamepad && doit_gamekit_2::NativeNavigation(cursor_mode,
         scope != nullptr, pxa_host_accepts_controller_input(),
         pxa_esp_surface_has_visible_surface());
     uint32_t delivered = swallow_until_release_ ? 0 : action.buttons;
@@ -1102,11 +1132,12 @@ void Gamekit::PollInput() {
     }
     previous_delivered_ = delivered;
     if (cursor_mode && !swallow_until_release_) {
-        const int step = std::max(1, int(elapsed) / 4);
-        cursor_x_ = std::clamp(cursor_x_ + step * (bool(delivered & Right) - bool(delivered & Left)), 0, kWidth - 1);
-        cursor_y_ = std::clamp(cursor_y_ + step * (bool(delivered & Down) - bool(delivered & Up)), 0, kHeight - 1);
+        const int dx = bool(delivered & Right) - bool(delivered & Left);
+        const int dy = bool(delivered & Down) - bool(delivered & Up);
+        cursor_motion_.Move(cursor_x_, cursor_y_, kWidth, kHeight, dx, dy, elapsed);
         pointer_down_ = (delivered & A) != 0;
     } else {
+        cursor_motion_.Reset();
         pointer_down_ = false;
     }
     navigation_.Update(scope, focus_mode && !touch_mode_, swallow_until_release_ ? 0 : delivered, now);
@@ -1118,7 +1149,7 @@ void Gamekit::PollInput() {
 }
 
 lv_obj_t* Gamekit::NavigationScope() const {
-    navigation_.SetInputActive(!touch_mode_ && !force_pointer_);
+    navigation_.SetInputActive(!pxa_host_external_controller_connected() && !touch_mode_ && !force_pointer_);
     // Native modal chrome takes priority over the runtime-managed PXA IME.
     auto* scope = ui_ ? pxsys_reference_lvgl_key_navigation_scope(ui_) : nullptr;
     return navigation_.ResolveScope(scope ? scope :
@@ -1391,6 +1422,7 @@ const pxa_board_port_t kPort = {
     .idle_screen_off = [](void*) { g_board.ScreenOff(); },
     .lock_display = [](void*, uint32_t timeout_ms) { return g_board.LockDisplay(timeout_ms); },
     .unlock_display = [](void*) { g_board.UnlockDisplay(); },
+    .wake_for_gamepad = [](void*) { return g_board.WakeForGamepad(); },
 };
 }
 

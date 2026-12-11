@@ -4,6 +4,7 @@
 #include <lvgl_private.h>
 #include <src/image/lv_image_decoder_private.h>
 #include <esp_jpeg_dec.h>
+#include <pxa/image/codecs.h>
 #include <algorithm>
 
 namespace {
@@ -18,12 +19,21 @@ lv_result_t JpegInfo(lv_image_decoder_t* decoder, lv_image_decoder_dsc_t* sessio
         image->data[1] != 0xd8 || image->data[2] != 0xff) return LV_RESULT_INVALID;
     auto* native = static_cast<lv_image_decoder_t*>(decoder->user_data);
     const auto result = native->info_cb(native, session, header);
-    if (result == LV_RESULT_OK && (header->w > 640 || header->h > 640)) {
-        // Decode large photos directly into a bounded display-sized buffer.
-        // The source JPEG retains its full resolution on disk/transfer.
-        const unsigned longest = std::max(header->w, header->h);
-        header->w = std::max(8u, (unsigned(header->w) * 512 / longest) & ~7u);
-        header->h = std::max(8u, (unsigned(header->h) * 512 / longest) & ~7u);
+    if (result != LV_RESULT_OK) return result;
+    unsigned w = header->w, h = header->h;
+    if (image->header.flags & LV_IMAGE_FLAGS_USER8) {
+        // PXA already bounded these dimensions by the caller's pixel budget.
+        w = std::min(w, unsigned(image->header.w));
+        h = std::min(h, unsigned(image->header.h));
+    } else if (w > 640 || h > 640) {
+        const unsigned longest = std::max(w, h);
+        w = w * 512 / longest;
+        h = h * 512 / longest;
+    }
+    if ((w != header->w || h != header->h) && header->w >= 8 && header->h >= 8) {
+        // The scaled JPEG output must have multiples of eight on both axes.
+        header->w = std::max(8u, w & ~7u);
+        header->h = std::max(8u, h & ~7u);
         header->cf = LV_COLOR_FORMAT_RGB565;
         header->stride = header->w * 2;
     }
@@ -76,6 +86,7 @@ bool Espp4AInitializeJpegImages(esp_lv_decoder_handle_t native_decoder) {
     lv_image_decoder_set_info_cb(jpeg, JpegInfo);
     lv_image_decoder_set_open_cb(jpeg, JpegOpen);
     lv_image_decoder_set_close_cb(jpeg, native->close_cb);
+    pxa_lvgl_image_enable_jpeg_target_size();
     // esp_lv_decoder decodes ordinary JPEGs into one complete draw buffer.
     // Its area callback only handles split formats. Expose the full-buffer
     // contract to Core while retaining the supplier's decoder and allocation

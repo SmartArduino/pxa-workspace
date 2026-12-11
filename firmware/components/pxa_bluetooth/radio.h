@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "pxsys/bluetooth.h"
 
 enum {
     PXA_BT_RADIO_BLE = 1,
@@ -21,7 +22,7 @@ esp_err_t pxa_bt_radio_set_name(const char *name);
 esp_err_t pxa_bt_radio_set_visible(uint8_t transports);
 /* An accepted direct open may still fail. The controller supplies the final
  * link event. disconnect() cancels either a pending open or an established link. */
-esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type);
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type, bool background);
 esp_err_t pxa_bt_radio_disconnect(void);
 bool pxa_bt_radio_is_on(void);
 esp_err_t pxa_bt_radio_power(bool enabled);
@@ -39,6 +40,8 @@ void pxa_bt_radio_scan_done(uint32_t token, esp_err_t status);
  * A failed outgoing attempt reports connected=false and its error. */
 void pxa_bt_radio_link_changed(const uint8_t address[6], uint8_t addr_type,
                                bool connected, esp_err_t status);
+void pxa_bt_radio_input_changed(pxsys_bt_input_state_t state);
+void pxa_bt_radio_remember_gamepad(const uint8_t address[6], uint8_t type);
 
 /* BLE advertising and classic EIR both use length/type/value elements. */
 static inline const uint8_t *pxa_bt_radio_name(const uint8_t *data, size_t len, size_t *name_len)

@@ -85,8 +85,8 @@ static pxa_status_t ready(pxa_esp_app_storage_t *storage) {
     return (info.capabilities&(PXA_VOLUME_READ|PXA_VOLUME_WRITE))==(PXA_VOLUME_READ|PXA_VOLUME_WRITE)?
         PXA_STATUS_OK:PXA_STATUS_DENIED;
 }
-pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *home,uint64_t epoch,
-    uint64_t capacity,const pxa_install_plan_t *plan,pxa_esp_app_storage_t **output) {
+static pxa_status_t create_storage(const pxa_posix_app_home_t *home,uint64_t epoch,
+    uint64_t capacity,const pxa_install_plan_t *plan,const char *resolved_home,pxa_esp_app_storage_t **output) {
     pxa_esp_app_storage_t *storage;pxa_volume_info_t info;pxa_status_t status;
     char expected_home[PXA_POSIX_APP_PATH_BYTES];
     if(!output)return PXA_STATUS_INVALID_ARGUMENT;
@@ -110,14 +110,16 @@ pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *home,uint64_
         return PXA_STATUS_UNAVAILABLE;
     if(!(info.capabilities&PXA_VOLUME_PRIVATE_NATIVE) &&
         (capacity<65536 || capacity>INT32_MAX || capacity%4096))return PXA_STATUS_INVALID_ARGUMENT;
-    status=pxa_esp_publisher_path(epoch,"apps",home->locator,expected_home,sizeof(expected_home));if(status!=PXA_STATUS_OK)return status;
+    if(!resolved_home) {
+        status=pxa_esp_publisher_path(epoch,"apps",home->locator,expected_home,sizeof(expected_home));
+        if(status!=PXA_STATUS_OK)return status;
+        resolved_home=expected_home;
+    }
+    if(strcmp(resolved_home,home->home) || strlen(resolved_home)>=sizeof(storage->home))return PXA_STATUS_DENIED;
     storage=heap_caps_calloc(1,sizeof(*storage),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!storage)storage=heap_caps_calloc(1,sizeof(*storage),MALLOC_CAP_8BIT);
     if(!storage)return PXA_STATUS_RESOURCE_LIMIT;
-    if(strlen(expected_home)>=sizeof(storage->home) || strcmp(expected_home,home->home)) {
-        heap_caps_free(storage);return PXA_STATUS_DENIED;
-    }
-    strcpy(storage->home,expected_home);
+    strcpy(storage->home,resolved_home);
     status=pxa_posix_app_home_path(home,PXA_POSIX_APP_HOME_PRIVATE,storage->root,sizeof(storage->root));
     if(status!=PXA_STATUS_OK) {heap_caps_free(storage);return status;}
     storage->epoch=epoch;storage->capacity=capacity;storage->plan=plan;
@@ -130,6 +132,16 @@ pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *home,uint64_
     if(status==PXA_STATUS_OK)status=pxa_esp_volumes_bind_app_home(storage->home,epoch);
     if(status!=PXA_STATUS_OK) {heap_caps_free(storage);return status;}
     storage->home_bound=1;*output=storage;return PXA_STATUS_OK;
+}
+
+pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *home,uint64_t epoch,
+    uint64_t capacity,const pxa_install_plan_t *plan,pxa_esp_app_storage_t **output) {
+    return create_storage(home,epoch,capacity,plan,NULL,output);
+}
+
+pxa_status_t pxa_esp_app_storage_create_for_activation(const pxa_posix_app_home_t *home,uint64_t epoch,
+    uint64_t capacity,const char *resolved_home,pxa_esp_app_storage_t **output) {
+    return create_storage(home,epoch,capacity,NULL,resolved_home,output);
 }
 
 static pxa_status_t reserve_image(pxa_esp_app_storage_t *storage) {

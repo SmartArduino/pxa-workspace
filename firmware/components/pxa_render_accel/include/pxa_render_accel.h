@@ -21,6 +21,7 @@ bool pxa_render_simd_available(void);
 void pxa_render_swap_rgb565(void *dst, const void *src, uint32_t count);
 void pxa_render_expand_rgb565(void *dst, const void *src, uint32_t count,
                              unsigned scale, bool swap);
+bool pxa_render_equal_rgb565(const void *a, const void *b, uint32_t count);
 /* Inclusive bounds of changed pixels; outputs are untouched for equal rows. */
 bool pxa_render_diff_rgb565(const void *a, const void *b, uint32_t count,
                            uint32_t *first, uint32_t *last);

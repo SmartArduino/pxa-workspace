@@ -1,6 +1,7 @@
 #include "pxa_esp_ime.h"
 #include "pxa_esp_host.h"
 #include "pxa_esp_package_store.h"
+#include "pxa_esp_resource_memory.h"
 #include "pxa_esp_system_overlay.h"
 #include "pxa/pxa_esp_surface.h"
 #include "pxa/pxa_esp_system_font.h"
@@ -20,9 +21,7 @@ static struct {
     pxa_lvgl_ime_t *keyboard;
     pxa_lvgl_ime_config_t ui;
     uint64_t generation;
-    /* Keep flags together: a lone bool between uint64_t fields costs an
-     * entire alignment slot on the ESP32. No extra storage for pending. */
-    bool wanted, required, dirty, pending;
+    bool wanted, required, dirty, pending, discard_provider;
     pxa_runtime_t *runtime;
     pxa_wamr_engine_t *engine;
     pxa_component_engine_t operations;
@@ -40,9 +39,12 @@ static struct {
     void (*wake)(void);
 } ime;
 static pxa_component_t watchdog_component = PXA_COMPONENT_INVALID;
+enum { IME_START_TIMEOUT_US = 15000000 };
 
 static void focus_changed(void *context, uint64_t generation, bool active, bool required) {
     (void)context;
+    if (!required && (!active || !pxa_lvgl_ime_may_retain_provider(ime.keyboard)))
+        ime.discard_provider=true;
     ime.generation = generation; ime.wanted = active;
     ime.required = required; __atomic_store_n(&ime.dirty,true,__ATOMIC_RELEASE);
     if (ime.wake) ime.wake();
@@ -189,12 +191,17 @@ void pxa_esp_ime_failed(void) {
 void pxa_esp_ime_suspend(void) {
     lv_lock(); if (ime.keyboard) pxa_lvgl_ime_close(ime.keyboard); lv_unlock();
 }
+static void end_input_session(void) {
+    if (ime.session) pxa_ime_end(ime.service,ime.session);
+    ime.session=0;
+    ime.pending=false;
+    ime.submitted_at_us=0;
+}
 void pxa_esp_ime_stop(void) {
     __atomic_store_n(&watchdog_component,PXA_COMPONENT_INVALID,__ATOMIC_RELEASE);
-    if (ime.session && ime.service) pxa_ime_end(ime.service,ime.session);
-    ime.session=0; ime.pending=false; ime.component=PXA_COMPONENT_INVALID;
+    end_input_session();
+    ime.component=PXA_COMPONENT_INVALID;
     if (ime.provider) { pxa_esp_package_store_close_ime(ime.provider); ime.provider=NULL; }
-    ime.submitted_at_us=0;
 }
 void pxa_esp_ime_release(void) {
     pxa_esp_ime_stop();
@@ -209,9 +216,16 @@ void pxa_esp_ime_release(void) {
 pxa_status_t pxa_esp_ime_prepare(pxa_component_t component, uint64_t instance) {
     uint8_t config[20]; size_t size=0;
     pxa_status_t status=pxa_posix_ime_provider_prepare(ime.provider,instance,component,config,sizeof(config),&size);
+    if (status!=PXA_STATUS_OK) return status;
+    status=pxa_wamr_engine_set_config(ime.engine,instance,(pxa_bytes_t){config,size});
+    if (status!=PXA_STATUS_OK) return status;
+    /* pxa_app_start can read and initialize the dictionary directly from SD. */
+    status=pxa_wamr_engine_set_start_timeout(ime.engine,component,IME_START_TIMEOUT_US);
     if (status==PXA_STATUS_OK) {
+        lv_lock();
+        pxa_lvgl_ime_provider_progress(ime.keyboard,ime.bound_generation,true);
+        lv_unlock();
         __atomic_store_n(&watchdog_component,component,__ATOMIC_RELEASE);
-        return pxa_wamr_engine_set_config(ime.engine,instance,(pxa_bytes_t){config,size});
     }
     return status;
 }
@@ -222,6 +236,10 @@ void pxa_esp_ime_input(const pxa_host_ime_input_command_t *command) {
 bool pxa_esp_ime_loading(void) {
     return pxa_posix_ime_provider_loading(ime.provider) ||
         (ime.submitted_at_us && ime.component==PXA_COMPONENT_INVALID);
+}
+static bool has_psram_headroom(void) {
+    size_t available=0,largest=0;
+    return pxa_esp_resource_image_memory(NULL,&available,&largest)==PXA_STATUS_OK && available && largest;
 }
 void pxa_esp_ime_pump(void) {
     /* Focus publishes dirty under LVGL's lock. No editor activity: no lock,
@@ -240,7 +258,9 @@ void pxa_esp_ime_pump(void) {
     lv_lock(); bool dirty=ime.dirty, wanted=ime.wanted && ime.required;
     if (dirty && wanted && !pxa_lvgl_ime_loading_allowed(ime.keyboard)) { lv_unlock(); return; }
     uint64_t generation=ime.generation;
+    bool discard=ime.discard_provider;
     if (dirty) {
+        ime.discard_provider=false;
         __atomic_store_n(&ime.dirty,false,__ATOMIC_RELEASE);
         if (ime.selected) memcpy(selected,ime.selected,strlen(ime.selected)+1);
     }
@@ -249,18 +269,22 @@ void pxa_esp_ime_pump(void) {
     if (dirty) {
         ime.pending=false;
         if (!wanted || !*selected) {
-            pxa_esp_ime_stop();
+            if (!discard && *selected && ime.component!=PXA_COMPONENT_INVALID && has_psram_headroom())
+                end_input_session();
+            else pxa_esp_ime_stop();
             lv_lock();
             pxa_lvgl_ime_provider_released(ime.keyboard,generation);
             if (ime.keyboard && !pxa_lvgl_ime_active(ime.keyboard)) {
                 pxa_esp_system_overlay_remove(pxa_lvgl_ime_root(ime.keyboard));
                 pxa_lvgl_ime_destroy(ime.keyboard); ime.keyboard=NULL;
             }
-            /* Destroy's close callback ran under this lock, so only its dirty
-             * notification is consumed. A later focus must never be erased. */
-            if (ime.generation==generation) __atomic_store_n(&ime.dirty,false,__ATOMIC_RELEASE);
+            /* The acknowledgement may have completed a queued close. Leave
+             * that notification for the owner to release a retained Guest. */
             lv_unlock(); return;
         }
+        /* A close or password transition remains binding even if a new
+         * editor requests Chinese before the owner gets its next turn. */
+        if (discard) pxa_esp_ime_stop();
         if (!ime.service) {
             ime.workspace=malloc(pxa_ime_service_workspace_size());
             pxa_ime_config_t config={sizeof(config),NULL,present};
@@ -291,6 +315,7 @@ void pxa_esp_ime_pump(void) {
             uint64_t elapsed=esp_timer_get_time()-begin;
             lv_lock(); ++ime.timing.provider_steps;
             if (elapsed>ime.timing.provider_step_max_us) ime.timing.provider_step_max_us=(uint32_t)elapsed;
+            if (status==PXA_STATUS_OK) pxa_lvgl_ime_provider_progress(ime.keyboard,generation,false);
             if (status==PXA_STATUS_WOULD_BLOCK && ime.generation==generation && ime.wanted && ime.required)
                 __atomic_store_n(&ime.dirty,true,__ATOMIC_RELEASE);
             lv_unlock();
@@ -299,12 +324,11 @@ void pxa_esp_ime_pump(void) {
     }
     if (status==PXA_STATUS_OK && pxa_posix_ime_provider_loading(ime.provider)) {
         int64_t step=esp_timer_get_time();
-        status=pxa_esp_package_store_step_ime(ime.provider,16384,ime.next_instance,&ime.component);
+        status=pxa_esp_package_store_step_ime(ime.provider,ime.next_instance,&ime.component);
         uint64_t elapsed=esp_timer_get_time()-step;
         lv_lock(); ++ime.timing.provider_steps;
         if (elapsed>ime.timing.provider_step_max_us) ime.timing.provider_step_max_us=(uint32_t)elapsed;
         lv_unlock();
-        if (status==PXA_STATUS_WOULD_BLOCK) return;
         lv_lock(); ime.timing.provider_load_us=esp_timer_get_time()-ime.submitted_at_us; lv_unlock();
         ime.submitted_at_us=0;
         ESP_LOGI("PxaIme","load status=%d us=%llu step_max=%u metadata=%u",status,
@@ -330,7 +354,7 @@ void pxa_esp_ime_pump(void) {
     }
 }
 void pxa_esp_ime_drain(void) {
-    if (!ime.provider || !ime.runtime) return;
+    if (!ime.session || !ime.runtime) return;
     pxa_wamr_event_result_t result;
     pxa_status_t status=pxa_wamr_engine_deliver_event_result(ime.engine,ime.runtime,ime.component,&result);
     if (status!=PXA_STATUS_OK && status!=PXA_STATUS_WOULD_BLOCK && status!=PXA_STATUS_NOT_FOUND &&

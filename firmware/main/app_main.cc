@@ -1,5 +1,10 @@
 #include <cstdlib>
 #include <ctime>
+#if defined(PXA_KORVO_CHECK_FLASH_READ)
+#include <cstring>
+#include <esp_app_desc.h>
+#include <esp_ota_ops.h>
+#endif
 
 #include <esp_err.h>
 #include <esp_log.h>
@@ -24,6 +29,19 @@ extern "C" void app_main(void) {
     setenv("TZ", "CST-8", 1);
     tzset();
 
+#if defined(PXA_KORVO_CHECK_FLASH_READ)
+    // Boot can succeed via mapped instructions even when SPI data reads fail.
+    // Check the same read path used by storage before NVS can initialize a page.
+    esp_app_desc_t from_flash{};
+    const auto *factory = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                                   ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr);
+    if (!factory || esp_ota_get_partition_description(factory, &from_flash) != ESP_OK ||
+        std::memcmp(from_flash.app_elf_sha256, esp_app_get_description()->app_elf_sha256,
+                    sizeof(from_flash.app_elf_sha256)) != 0) {
+        ESP_LOGE(kTag, "Flash readback differs from the running image; storage was not started");
+        return;
+    }
+#endif
     const esp_err_t result = nvs_flash_init();
     if(result!=ESP_OK) {
         // NVS also owns the fixed device authentication key. Erasing it here

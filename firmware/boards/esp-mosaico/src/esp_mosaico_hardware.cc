@@ -56,6 +56,7 @@
 namespace {
 
 constexpr char kTag[] = "mosaico_hw";
+constexpr BaseType_t kUiCore = 1;
 constexpr size_t kFramePixels = mosaico_board::kWidth * mosaico_board::kHeight;
 constexpr bool kDirectPsramDma = CONFIG_PXA_MOSAICO_LCD_PSRAM_DMA_DIRECT;
 constexpr bool kCompactRotation =
@@ -130,6 +131,25 @@ uint8_t SignalLevel(int rssi) {
 }
 
 }
+
+#if CONFIG_PXA_RENDER_ACCEL
+extern "C" BaseType_t __real_xTaskCreatePinnedToCore(
+    TaskFunction_t code, const char* name, configSTACK_DEPTH_TYPE depth, void* argument,
+    UBaseType_t priority, TaskHandle_t* task, BaseType_t core);
+
+extern "C" BaseType_t __wrap_xTaskCreatePinnedToCore(
+    TaskFunction_t code, const char* name, configSTACK_DEPTH_TYPE depth, void* argument,
+    UBaseType_t priority, TaskHandle_t* task, BaseType_t core) {
+    // LVGL creates swdraw without affinity. The S31 PIE kernels require the
+    // task to stay on core 1, even when it starts there.
+    const bool software_draw = core == tskNO_AFFINITY && name && std::strcmp(name, "swdraw") == 0;
+    const BaseType_t result = __real_xTaskCreatePinnedToCore(
+        code, name, depth, argument, priority, task, software_draw ? kUiCore : core);
+    if (software_draw && result == pdPASS)
+        ESP_LOGI(kTag, "LVGL software draw worker pinned to CPU%d", static_cast<int>(kUiCore));
+    return result;
+}
+#endif
 
 bool EspMosaicoHardware::Initialize() {
     usb_console_ready_ = InitializeUsb();
@@ -313,8 +333,10 @@ bool EspMosaicoHardware::InitializeDisplay() {
     bus_config.data5_io_num = -1;
     bus_config.data6_io_num = -1;
     bus_config.data7_io_num = -1;
-    bus_config.max_transfer_sz = mosaico_board::kWidth *
-        mosaico_board::kTransferRows * sizeof(uint16_t);
+    // A contiguous refresh is submitted as one LCD transaction. Size the
+    // bus DMA descriptor pool for the largest buffer handed to tx_color.
+    bus_config.max_transfer_sz = kDirectPsramDma ? kFramePixels * sizeof(uint16_t) :
+        mosaico_board::kWidth * mosaico_board::kTransferRows * sizeof(uint16_t);
     if (spi_bus_initialize(SPI2_HOST, &bus_config, SPI_DMA_CH_AUTO) != ESP_OK)
         return false;
     const int pins[] = {hardware_->display_clock, mosaico_board::kDisplayChipSelect,
@@ -374,7 +396,7 @@ bool EspMosaicoHardware::InitializeDisplay() {
     // recursive adapter mutex before the sleeping LVGL worker runs.
     adapter_config.task_priority = 6;
     adapter_config.task_stack_size = 12288;
-    adapter_config.task_core_id = 1;
+    adapter_config.task_core_id = kUiCore;
     adapter_config.task_max_delay_ms = 16;
     adapter_config.tick_period_ms = 2;
     if (esp_lv_adapter_init(&adapter_config) != ESP_OK ||
@@ -420,9 +442,11 @@ bool EspMosaicoHardware::InitializeDisplay() {
             // UI priority can win the lock before the asynchronous presenter.
             // Compose the complete eligible frame here, before restoring and
             // software-rendering a retained framebuffer that would be discarded.
-            (void)mosaico_board::PresentPendingRefresh(self->display_, [self]() {
-                return self->PresentDirectFrame();
-            });
+            if (pxa_esp_surface_has_visible_surface()) {
+                (void)mosaico_board::PresentPendingRefresh(self->display_, [self]() {
+                    return self->PresentDirectFrame();
+                });
+            }
         } else if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
             self->refresh_started_us_ = esp_timer_get_time();
             self->WaitForUiSnapshot();
@@ -526,7 +550,7 @@ void EspMosaicoHardware::OnTe(void* context) {
     if (awakened) portYIELD_FROM_ISR();
 }
 
-void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_rows) {
+bool EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_rows) {
     const lv_area_t dirty = *area;
     // The retained scanout is a complete image, so it is safe to widen a
     // copied dirty rectangle when the TE signal cannot admit a narrow window.
@@ -536,10 +560,14 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_
     // Panel-off initialization has no TE pulses. Retry a missing signal once
     // a second, rather than delaying every frame by the timeout indefinitely.
     const int64_t now = esp_timer_get_time();
-    if (!te_ready_ || !panel_on_.load() || now < te_retry_us_) return;
+    if (!te_ready_ || !panel_on_.load()) return true;
+    const bool have_edge = xSemaphoreTake(te_ready_, 0) == pdTRUE;
+    if (now < te_retry_us_ && !have_edge) return true;
+    te_retry_us_ = 0;
     // Keep a pending edge if its scan window is still available. A refresh
     // prepared just after TE would otherwise wait a whole extra scan.
-    bool queued = xSemaphoreTake(te_ready_, 0) == pdTRUE && direct_ui_rows;
+    bool queued = have_edge && direct_ui_rows;
+    bool allow_compact = compact_te_enabled_.load();
     const int64_t deadline = now + 50000;
     for (;;) {
         const bool pending = queued;
@@ -559,11 +587,18 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_
         const uint32_t measured = te_period_us_.load();
         if (pending && age >= measured) continue;
         const uint32_t blank = te_blank_us_.load();
-        const auto plan =
-            mosaico_board::PlanTransfer(dirty, measured, blank, compact_te_enabled_.load(), packed);
-        const uint32_t latest = pending ? mosaico_board::LatestQueuedRowStart(
-            plan, measured, blank, queued_row_recovery_ == 0) : 0;
-        if (pending && (!latest || age > latest)) continue;
+        auto plan = mosaico_board::PlanTransfer(dirty, measured, blank, allow_compact, packed);
+        const bool allow_late = queued_row_recovery_ == 0;
+        uint32_t latest = pending ? mosaico_board::LatestQueuedRowStart(
+            plan, measured, blank, allow_late) : 0;
+        if (pending && (!latest || age > latest)) {
+            if (!plan.compact) continue;
+            // The narrow window may already have passed while a full-row
+            // transfer can still follow the same scan behind the panel.
+            plan = mosaico_board::PlanTransfer(dirty, measured, blank, false);
+            latest = mosaico_board::LatestQueuedRowStart(plan, measured, blank, allow_late);
+            if (!latest || age > latest) continue;
+        }
         te_consumed_us_ = tick;
         const int64_t edge = checked - age;
         const int64_t start = edge + plan.start_us;
@@ -574,22 +609,29 @@ void EspMosaicoHardware::WaitForTe(lv_area_t* area, bool packed, bool direct_ui_
                 pdMS_TO_TICKS((remaining_us + 999) / 1000)));
         }
         // A task preempted after admission must still fit the scan window.
-        if (pending && esp_timer_get_time() > edge + (latest == plan.start_us ? latest + 1000 : latest))
+        if (!mosaico_board::TransferStartInWindow(plan, esp_timer_get_time() - edge, latest)) {
+            ++te_late_starts_;
+            allow_compact = false;
             continue;
-        if (plan.compact && esp_timer_get_time() + plan.budget_us > edge + plan.deadline_us)
-            continue;
+        }
         if (pending) ++te_queued_edges_;
         *area = plan.area;
         scan_deadline_us_ = edge + plan.deadline_us;
-        return;
+        return true;
     }
-    const uint32_t timeouts = ++te_timeouts_;
     if (direct_ui_rows) queued_row_recovery_ = mosaico_board::kQueuedRowRecoveryFrames;
+    // Pulses can arrive normally while scheduling delays keep missing their
+    // windows. Leave the panel intact and request another frame in that case.
+    const uint32_t last_edge = te_timestamp_us_.load();
+    if (last_edge && static_cast<uint32_t>(esp_timer_get_time()) - last_edge < 50000)
+        return false;
+    const uint32_t timeouts = ++te_timeouts_;
     scan_deadline_us_ = 0;
     te_retry_us_ = esp_timer_get_time() + 1000000;
     if (timeouts == 1 || timeouts % 30 == 0)
         ESP_LOGW(kTag, "TE wait timed out; refresh continues (timeouts=%lu)",
                  static_cast<unsigned long>(timeouts));
+    return true;
 }
 
 void EspMosaicoHardware::RoundDisplayArea(lv_area_t* area) {
@@ -597,44 +639,71 @@ void EspMosaicoHardware::RoundDisplayArea(lv_area_t* area) {
 }
 
 bool EspMosaicoHardware::UiUsesTiles() const {
-    return mosaico_board::kDrawBufferRows < mosaico_board::kHeight && !system_draw_pixels_;
+    return mosaico_board::kDrawBufferRows < mosaico_board::kHeight && !retained_ui_pixels_;
 }
 
 void EspMosaicoHardware::UpdateUiDrawBuffer() {
     if constexpr (mosaico_board::kDrawBufferRows == mosaico_board::kHeight) return;
-    const bool wanted = panel_on_.load() && display_rotation_ == 0 &&
-        pxsys_reference_lvgl_is_system_page_visible(reference_ui_);
+    const bool active = panel_on_.load() && display_rotation_ == 0 && reference_ui_ &&
+                        !pxsys_reference_lvgl_is_locked(reference_ui_);
+    const bool system_page = active && pxsys_reference_lvgl_is_system_page_visible(reference_ui_);
+    const int64_t now = esp_timer_get_time();
+    if (!active || system_page || pxa_esp_surface_has_visible_surface()) {
+        scroll_buffer_until_us_ = 0;
+    } else {
+        for (auto* input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
+            if (lv_indev_get_display(input) != display_ ||
+                lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) continue;
+            // Canvas-based lists can handle dragging themselves, without
+            // assigning an LVGL scroll object. Require actual pointer motion
+            // so a tap or a stationary press keeps the compact buffer.
+            lv_point_t delta;
+            lv_indev_get_vect(input, &delta);
+            const bool dragging = lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED &&
+                (lv_indev_get_gesture_dir(input) != LV_DIR_NONE ||
+                 std::abs(delta.x) >= LV_INDEV_DEF_SCROLL_LIMIT ||
+                 std::abs(delta.y) >= LV_INDEV_DEF_SCROLL_LIMIT);
+            if (lv_indev_get_scroll_obj(input) || dragging) {
+                // Keep a full-height draw buffer through inertia and successive drags.
+                scroll_buffer_until_us_ = now + 1'000'000;
+                break;
+            }
+        }
+    }
+    const bool wanted = system_page || now < scroll_buffer_until_us_;
     if (wanted) {
-        if (system_buffer_attempted_) return;
-        system_buffer_attempted_ = true;
+        if (retained_ui_attempted_) return;
+        retained_ui_attempted_ = true;
         constexpr size_t bytes = kFramePixels * sizeof(uint16_t);
         auto* pixels = static_cast<uint8_t*>(heap_caps_aligned_alloc(
             64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!pixels) return;
-        if (lv_draw_buf_init(&system_draw_buffer_, mosaico_board::kWidth,
+        if (lv_draw_buf_init(&retained_ui_buffer_, mosaico_board::kWidth,
                 mosaico_board::kHeight, LV_COLOR_FORMAT_RGB565,
                 mosaico_board::kWidth * sizeof(uint16_t), pixels, bytes) != LV_RESULT_OK) {
             heap_caps_free(pixels);
             return;
         }
-        system_draw_pixels_ = pixels;
-        lv_display_set_draw_buffers(display_, &system_draw_buffer_, nullptr);
+        retained_ui_pixels_ = pixels;
+        lv_display_set_draw_buffers(display_, &retained_ui_buffer_, nullptr);
         lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_DIRECT);
         // The retained canvas is new. Redraw the complete screen before
         // copying any of its pixels into the panel-owned snapshot.
         ui_frame_state_.store(UiFrameState::Current, std::memory_order_release);
+        lv_obj_invalidate(lv_display_get_screen_active(display_));
     } else {
-        system_buffer_attempted_ = false;
-        if (!system_draw_pixels_) return;
+        retained_ui_attempted_ = false;
+        if (!retained_ui_pixels_) return;
         // The transfer worker can still be converting this LVGL buffer.
         WaitForUiSnapshot();
         lv_display_set_draw_buffers(display_, compact_ui_buffers_[0], compact_ui_buffers_[1]);
         display_->stride_is_auto = compact_ui_auto_stride_;
         lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_PARTIAL);
-        heap_caps_free(system_draw_pixels_);
-        system_draw_pixels_ = nullptr;
+        heap_caps_free(retained_ui_pixels_);
+        retained_ui_pixels_ = nullptr;
+        // PARTIAL renders each dirty tile from the object tree. The persistent
+        // scanout still contains the rest of the frame after this mode switch.
     }
-    lv_obj_invalidate(lv_display_get_screen_active(display_));
 }
 
 bool EspMosaicoHardware::OnColorTransferDone(
@@ -880,7 +949,7 @@ void EspMosaicoHardware::RecordCompletedFrame(const char* source_name,
 
 bool EspMosaicoHardware::TransferArea(
     const lv_area_t& dirty, const uint8_t* frame, uint32_t source_stride,
-    bool last, const char* source_name, uint64_t frame_id, bool ui_snapshot) {
+    bool last, const char* source_name, uint64_t frame_id, bool ui_refresh) {
     if (frame == nullptr || !mosaico_board::ValidDisplayArea(dirty) ||
         source_stride < mosaico_board::kWidth * sizeof(uint16_t) ||
         source_stride % 2 != 0 || !WaitForTransfer(pdMS_TO_TICKS(10))) {
@@ -957,12 +1026,20 @@ bool EspMosaicoHardware::TransferArea(
                         kRotationWorkspaceBytes);
     }
     const int64_t te_wait_started = esp_timer_get_time();
-    const bool direct_ui_rows = ui_snapshot && kDirectPsramDma && rotation == 0 &&
+    const bool direct_ui_rows = ui_refresh && kDirectPsramDma && rotation == 0 &&
         source_stride == mosaico_board::kWidth * sizeof(uint16_t) &&
         reinterpret_cast<uintptr_t>(frame) % 64 == 0;
-    WaitForTe(&area, packed, direct_ui_rows);
-    packed = packed && area.x1 == packed_area.x1 && area.x2 == packed_area.x2;
+    const bool can_transfer = WaitForTe(&area, packed, direct_ui_rows);
     te_wait_us_ = esp_timer_get_time() - te_wait_started;
+    if (!can_transfer) {
+        // scanout may already contain this frame. Force a complete repaint
+        // before using it as the baseline for damage comparison again.
+        displayed_frame_valid_ = false;
+        displayed_frame_initialized_ = false;
+        redraw_pending_ = true;
+        return false;
+    }
+    packed = packed && area.x1 == packed_area.x1 && area.x2 == packed_area.x2;
     const uint8_t* pixels = frame + area.y1 * source_stride + area.x1 * sizeof(uint16_t);
     const int64_t transfer_started_us = esp_timer_get_time();
     last_transfer_pixels_ = lv_area_get_width(&area) * lv_area_get_height(&area);
@@ -1064,13 +1141,16 @@ bool EspMosaicoHardware::TransferArea(
     if (direct_ui_rows && full_rows && scan_deadline_us_) {
         queued_row_recovery_ = mosaico_board::QueuedRowRecovery(queued_row_recovery_,
             completed && !missed_deadline, lv_area_get_height(&area), transfer_us);
+        if (!queued_row_recovery_) compact_te_enabled_ = true;
     }
     if (completed && missed_deadline) {
         ++scan_overruns_;
-        // If device scheduling exceeds the conservative quiet-window budget,
-        // retain dirty snapshot copies but use full-row transfers until reboot.
-        if (!full_rows)
+        // Requalify with sustained, on-budget full-width UI transfers after
+        // transient contention. Small status updates cannot clear recovery.
+        if (!full_rows) {
             compact_te_enabled_ = false;
+            queued_row_recovery_ = mosaico_board::kQueuedRowRecoveryFrames;
+        }
     }
     if (!completed) {
         displayed_frame_valid_ = false;
@@ -1294,8 +1374,14 @@ bool EspMosaicoHardware::PrepareDirectFrame(FlushRequest* request) {
     const uint64_t timestamp = frame.input_timestamp_us;
     const uint64_t frame_id = frame.frame_id;
     const uint32_t raster_ready_tick_us = frame.raster_ready_tick_us;
+    lv_area_t hint = area;
+    if (frame.width == w && frame.height == h && !frame.x && !frame.y &&
+        frame.damage_row_begin < frame.damage_row_end && frame.damage_row_end <= h) {
+        hint.y1 = frame.damage_row_begin;
+        hint.y2 = frame.damage_row_end - 1;
+    }
     pxa_esp_surface_release_frame(frame.lease);
-    *request = {area, timestamp, {frame_id}, raster_ready_tick_us, FlushKind::Frame};
+    *request = {hint, timestamp, {frame_id}, raster_ready_tick_us, FlushKind::Frame};
     return true;
 }
 
@@ -1331,7 +1417,10 @@ bool EspMosaicoHardware::QueuePresent(const lv_area_t& area, uint64_t timestamp,
     RestoreLogicalScanout();
     present_wait_us_ = esp_timer_get_time() - wait_started;
     refresh_wait_us_ += present_wait_us_.load();
-    FlushRequest request = {area, timestamp, {frame_id}, raster_ready_tick_us, FlushKind::Frame};
+    // The UI supplies an actual dirty area. A Surface supplies a complete
+    // snapshot and advisory rows; the first presentation is always full.
+    const lv_area_t full = {0, 0, mosaico_board::kWidth - 1, mosaico_board::kHeight - 1};
+    FlushRequest request = {frame_id ? full : area, timestamp, {frame_id}, raster_ready_tick_us, FlushKind::Frame};
     const auto previous = ui_frame_state_.load(std::memory_order_acquire);
     if (frame_id != 0) {
         // The composed producer remains a complete frame. Only the panel
@@ -1348,7 +1437,7 @@ bool EspMosaicoHardware::QueuePresent(const lv_area_t& area, uint64_t timestamp,
             const bool overlay_visible =
                 pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY);
             const auto damage = mosaico_board::FindFrameDamage(scanout_pixels_, present_pixels_,
-                &request.area, overlay_visible ? &overlay : nullptr, &timing);
+                &request.area, overlay_visible ? &overlay : nullptr, &timing, &area);
             damage_scan_us_ = esp_timer_get_time() - started;
             if (damage == mosaico_board::FrameDamage::Unchanged) {
                 ++identical_frames_;
@@ -1361,7 +1450,7 @@ bool EspMosaicoHardware::QueuePresent(const lv_area_t& area, uint64_t timestamp,
                  request.area.y2 != mosaico_board::kHeight - 1)) ++partial_frames_;
         }
         const int64_t snapshot_started = esp_timer_get_time();
-        if (!mosaico_board::ExchangeRefreshFrame(area, present_pixels_, scanout_pixels_)) {
+        if (!mosaico_board::ExchangeRefreshFrame(full, present_pixels_, scanout_pixels_)) {
             xSemaphoreGive(present_available_);
             redraw_pending_ = true;
             return false;
@@ -1492,8 +1581,9 @@ void EspMosaicoHardware::FlushTask(void* context) {
             // A redraw requested after the comparison needs a full refresh.
             if (needs_full_refresh)
                 dirty = {0, 0, mosaico_board::kWidth - 1, mosaico_board::kHeight - 1};
+            const bool ui_refresh = ui || (content && request.kind == FlushKind::Composited && !frame_id);
             completed = self->TransferArea(dirty, pixels, mosaico_board::kWidth * sizeof(uint16_t),
-                                            content, source, frame_id, ui);
+                                            content, source, frame_id, ui_refresh);
         }
         if (!content) {
             // A failed diagnostic stripe must request a clean recovery frame
@@ -1623,6 +1713,9 @@ void EspMosaicoHardware::PollTouch(void* context) {
 void EspMosaicoHardware::ReadTouch(lv_indev_t* input, lv_indev_data_t* data) {
     auto* context = static_cast<TouchInputContext*>(lv_indev_get_user_data(input));
     auto* self = context->owner;
+#if CONFIG_LV_USE_GESTURE_RECOGNITION
+    bool gestures_updated = false;
+#endif
     // Each indev's ordinal becomes a
     // distinct Guest pointer ID through the existing LVGL UI adapter, which
     // also preserves hit testing, trusted overlays and logical coordinates.
@@ -1644,6 +1737,7 @@ void EspMosaicoHardware::ReadTouch(lv_indev_t* input, lv_indev_data_t* data) {
             gestures[index].timestamp = lv_tick_get();
         }
         lv_indev_gesture_recognizers_update(input, gestures, event_count);
+        gestures_updated = true;
 #else
         (void)event_count;
 #endif
@@ -1660,7 +1754,9 @@ void EspMosaicoHardware::ReadTouch(lv_indev_t* input, lv_indev_data_t* data) {
     data->timestamp = MosaicoTouchLvglTimestamp(sample.timestamp_us,
         esp_timer_get_time(), lv_tick_get(), queued);
 #if CONFIG_LV_USE_GESTURE_RECOGNITION
-    if (context->slot == 0) MosaicoSetGestureMetadata(input, data);
+    // LVGL allocates recognizer state on update. The panel can still be off
+    // during the first input reads and while consuming a wake touch.
+    if (gestures_updated) MosaicoSetGestureMetadata(input, data);
 #endif
     const bool pressed = data->state == LV_INDEV_STATE_PRESSED;
     const bool asleep = !self->panel_on_.load();
@@ -2145,11 +2241,12 @@ void EspMosaicoHardware::PublishDiagnostics() {
              static_cast<unsigned long>(scan_overruns_.load()),
              std::time(nullptr) >= 1577836800,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
-    ESP_LOGI(kTag, "ui_transfer compact_total=%lu compact_enabled=%d draw_rows=%u queued_te=%lu",
+    ESP_LOGI(kTag, "ui_transfer compact_total=%lu compact_enabled=%d draw_rows=%u queued_te=%lu late_starts_retried=%lu",
              static_cast<unsigned long>(compact_transfers_.load()),
              compact_te_enabled_.load(),
-             static_cast<unsigned>(mosaico_board::kDrawBufferRows),
-             static_cast<unsigned long>(te_queued_edges_.load()));
+             static_cast<unsigned>(UiUsesTiles() ? mosaico_board::kDrawBufferRows : mosaico_board::kHeight),
+             static_cast<unsigned long>(te_queued_edges_.load()),
+             static_cast<unsigned long>(te_late_starts_.load()));
     ESP_LOGI(kTag, "transfer_path psram_direct=%lu staged=%lu enabled=%d",
              static_cast<unsigned long>(direct_dma_transfers_.load()),
              static_cast<unsigned long>(staged_dma_transfers_.load()), kDirectPsramDma);

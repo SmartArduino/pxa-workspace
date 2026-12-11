@@ -148,7 +148,7 @@ dependencies:
     - esp32h4
     version: 0.4.3
   espressif/esp_lvgl_port:
-    component_hash: d3c020b45c3dfc0d1706a83b63a1c34a6eb444a6e935f9afff79f92b7b94dcef
+    component_hash: d6e8ea2e84d1042dcec295222b9d3c33ee939f5093e4881c0ab5d7873471d1b5
     dependencies:
     - name: idf
       require: private
@@ -160,7 +160,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.9.0
+    version: 2.9.2
   espressif/esp_new_jpeg:
     component_hash: e1e7e6991193c41ed6c9fc386702aa7821433319e7aa9c3147cd3236310cd69c
     dependencies: []
@@ -263,9 +263,9 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.2.0
+    version: 6.3.0
   joltwallet/littlefs:
-    component_hash: e1a0f4a6adf821759cb34703a91107bbdce5d7ff6f4728f40ab012bb87842974
+    component_hash: 3af20a3d75c49db9dc2286fd50862c34055c9f578419ad1f2bf7ed3ed01391fe
     dependencies:
     - name: idf
       require: private
@@ -273,7 +273,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.23.1
+    version: 1.22.3
   lvgl/lvgl:
     component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
     dependencies:
@@ -322,6 +322,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: 7e23e45b93bcda097855e9f895988a423bafe7a487f46e15aecf9732ea28954d
+manifest_hash: b7200bd7909d157ee950463a18d2a10d617a6b14a38a8b23f58c6cb33736ab1b
 target: esp32p4
 version: 3.0.0

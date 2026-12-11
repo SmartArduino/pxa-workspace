@@ -21,8 +21,9 @@ bodies='\n'.join(function(source[source.index("static size_t manifest_size_at_ro
     'static size_t manifest_stream_size(',
     'static int read_manifest_file(',
     'static int manifest_workspace_for_encoded(', 'static int load_manifest_file(',
-    'static int manifest_matches_app_id(', 'static int manifest_publisher_root(',
-    'static bool load_installed(', 'bool pxa_esp_package_store_prepare_launch('))
+    'static int manifest_matches_app_id(', 'static int manifest_publisher_root(', 'static bool card_variant_allowed(',
+    'static bool load_installed(', 'static bool prepare_manifest(',
+    'bool pxa_esp_package_store_prepare_metadata(', 'bool pxa_esp_package_store_prepare_launch('))
 host_source=(component/'src/runtime/pxa_esp_host.c').read_text()
 bodies+='\n'+'\n'.join(function(host_source,sig) for sig in (
     'static bool copy_package_metadata_text(', 'bool pxa_esp_host_resolve_package_metadata('))

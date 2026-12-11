@@ -4,6 +4,7 @@
 #include "doit_gamekit_input.h"
 #include "doit_gamekit_controller.h"
 #include "doit_gamekit_navigation.h"
+#include "pxa_board_common/key_cursor.h"
 #include "doit_gamekit_rotation.h"
 #include "doit_gamekit_refresh.h"
 #include "doit_gamekit_surface.h"
@@ -186,6 +187,7 @@ private:
     bool gamepad_consumed_ = false;
     uint32_t previous_delivered_ = 0;
     int cursor_x_ = kWidth / 2, cursor_y_ = kHeight / 2;
+    pxa_board_common::KeyCursorMotion cursor_motion_;
     uint32_t input_tick_ = 0, report_tick_ = 0, reported_buttons_ = 0;
 };
 
@@ -713,7 +715,7 @@ bool Gamekit::InitializeButtons() {
 void Gamekit::PollInput() {
     const bool screen_was_off = !screen_on_;
     const uint32_t now = lv_tick_get();
-    const uint32_t elapsed = std::min(now - input_tick_, uint32_t(40));
+    const uint32_t elapsed = now - input_tick_;
     input_tick_ = now;
     uint32_t raw = 0;
     for (size_t i = 0; i < kButtonPins.size(); ++i)
@@ -825,11 +827,12 @@ void Gamekit::PollInput() {
     }
     previous_delivered_ = delivered;
     if (cursor_mode && !swallow_until_release_) {
-        const int step = std::max(1, int(elapsed) / 4);
-        cursor_x_ = std::clamp(cursor_x_ + step * (bool(delivered & Right) - bool(delivered & Left)), 0, kWidth - 1);
-        cursor_y_ = std::clamp(cursor_y_ + step * (bool(delivered & Down) - bool(delivered & Up)), 0, kHeight - 1);
+        const int dx = bool(delivered & Right) - bool(delivered & Left);
+        const int dy = bool(delivered & Down) - bool(delivered & Up);
+        cursor_motion_.Move(cursor_x_, cursor_y_, kWidth, kHeight, dx, dy, elapsed);
         pointer_down_ = (delivered & A) != 0;
     } else {
+        cursor_motion_.Reset();
         pointer_down_ = false;
     }
     navigation_.Update(scope, focus_mode, swallow_until_release_ ? 0 : delivered, now);

@@ -1,31 +1,40 @@
 #ifdef PXA_TEST_GAMEKIT_1
 #include "doit_gamekit_1_navigation.h"
+#elif defined(PXA_TEST_GAMEKIT_2)
+#include "doit_gamekit_2_navigation.h"
 #else
 #include "doit_gamekit_navigation.h"
 #endif
+#include "pxa_board_common/key_cursor.h"
+#include "pxa/lvgl/pxa_lvgl_button.h"
 #include <cassert>
 #include <cstdio>
 
 #ifdef PXA_TEST_GAMEKIT_1
 using namespace doit_gamekit_1;
+#elif defined(PXA_TEST_GAMEKIT_2)
+using namespace doit_gamekit_2;
 #else
 using namespace doit_gamekit;
 #endif
 static uint32_t tick;
 static unsigned clicks, releases, typed;
 alignas(64) static uint32_t frame[320 * 240];
-static void AssertVisibleFocus(lv_display_t* display, lv_obj_t* object) {
+static void AssertVisibleFocus(lv_display_t* display, lv_obj_t* object, bool tinted = false) {
     lv_refr_now(display);
     lv_area_t area;
     lv_obj_get_coords(object, &area);
     assert(area.x1 >= 0 && area.y1 >= 0 && area.x2 < 320 && area.y2 < 240);
     const int x = (area.x1 + area.x2) / 2;
     const int y = (area.y1 + area.y2) / 2;
+    const uint32_t outline = frame[area.y1 * 320 + x] & 0xffffff;
+    if (tinted) assert(outline != (frame[y * 320 + x] & 0xffffff));
+    else assert(outline == 0xffb74d);
     // Sample rendered pixels, including the edges that the parent clips.
     // This catches both theme precedence and an outline outside the widget.
     for (const auto index : {area.y1 * 320 + x, area.y2 * 320 + x,
                              y * 320 + area.x1, y * 320 + area.x2})
-        assert((frame[index] & 0xffffff) == 0xffb74d);
+        assert((frame[index] & 0xffffff) == outline);
 }
 static void Update(KeyNavigation& navigation, uint32_t buttons = 0,
                    lv_obj_t* scope = nullptr, bool enabled = true, unsigned elapsed = 20) {
@@ -55,7 +64,24 @@ static void SelectControl(KeyNavigation& navigation, lv_obj_t* object, lv_obj_t*
     assert(navigation.focused() == object);
 }
 
+static void CheckCursorMotion() {
+    pxa_board_common::KeyCursorMotion motion;
+    int x = 100, y = 100;
+    for (int i = 0; i < 4; ++i) motion.Move(x, y, 320, 240, 1, 0, 1);
+    assert(x == 101 && y == 100);
+    x = y = 100;
+    for (int i = 0; i < 10; ++i) motion.Move(x, y, 320, 240, 1, 1, 40);
+    assert(x == 170 && y == 170);
+    motion.Reset();
+    x = 317; y = 0;
+    motion.Move(x, y, 320, 240, 1, -1, 1000);
+    assert(x == 319 && y == 0);
+    motion.Move(x, y, 320, 240, -1, 0, 4);
+    assert(x == 318 && y == 0);
+}
+
 int main() {
+    CheckCursorMotion();
     lv_init();
     auto* display = lv_display_create(320, 240);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
@@ -81,7 +107,7 @@ int main() {
     lv_obj_add_state(disabled, LV_STATE_DISABLED);
     Update(navigation);
     assert(navigation.focused() == first);
-#ifdef PXA_TEST_GAMEKIT_1
+#if defined(PXA_TEST_GAMEKIT_1) || defined(PXA_TEST_GAMEKIT_2)
     // Home restores bookmarks through the discovered keypad group before
     // Update runs. Touch mode must not repeatedly create a default blue focus
     // and immediately discard it. Re-enabling the pad restores its selection.
@@ -178,6 +204,27 @@ int main() {
     Tap(navigation, Down);
     assert(navigation.focused() == row3);
     assert(lv_obj_get_scroll_y(list) > 0);
+
+    // Crossing columns on the same row takes precedence over a diagonal
+    // target in the column's own scroll area.
+    lv_obj_clean(screen);
+    auto* left_column = lv_obj_create(screen);
+    auto* right_column = lv_obj_create(screen);
+    for (auto* column : {left_column, right_column}) {
+        Plain(column);
+        lv_obj_set_size(column, 145, 150);
+        lv_obj_set_scrollable(column, true);
+    }
+    lv_obj_set_pos(right_column, 160, 0);
+    auto* left_item = MakeButton(left_column, 10, 10);
+    (void)MakeButton(left_column, 72, 100);
+    auto* right_item = MakeButton(right_column, 10, 10);
+    Update(navigation, 0, nullptr, true, 60);
+    assert(navigation.focused() == left_item);
+    Tap(navigation, Right);
+    assert(navigation.focused() == right_item);
+    Tap(navigation, Left);
+    assert(navigation.focused() == left_item);
 
     // Recollecting controls must preserve a manually restored viewport when
     // the focused target survives, including native widgets that scroll on focus.
@@ -371,12 +418,20 @@ int main() {
     Plain(viewport);
     lv_obj_set_pos(viewport, 80, 40);
     lv_obj_set_size(viewport, 100, 40);
-    auto* edge_button = lv_button_create(viewport);
+    auto* edge_button = pxa_lvgl_button_create(viewport);
     lv_obj_set_pos(edge_button, 0, 0);
     lv_obj_set_size(edge_button, 100, 40);
     Update(navigation, 0, nullptr, true, 60);
     assert(navigation.focused() == edge_button);
     AssertVisibleFocus(display, edge_button);
+    Update(navigation, A);
+    lv_tick_inc(140);
+    lv_anim_refr_now();
+    assert(lv_obj_has_state(edge_button, LV_STATE_PRESSED));
+    assert(lv_obj_get_style_transform_width(edge_button, LV_PART_MAIN) == 0);
+    assert(lv_obj_get_style_transform_height(edge_button, LV_PART_MAIN) == 0);
+    AssertVisibleFocus(display, edge_button, true);
+    Update(navigation, 0);
     lv_obj_delete(edge_button);
     auto* edge_row = MakeButton(viewport, 0, 0, true);
     lv_obj_set_size(edge_row, 100, 40);

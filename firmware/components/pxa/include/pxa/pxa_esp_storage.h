@@ -36,6 +36,10 @@ typedef struct {
  * and physically unmount. Mounting late does not require recreating Guests. */
 pxa_status_t pxa_esp_storage_register_volume(
     const pxa_esp_storage_volume_config_t *,uint64_t *mount_epoch);
+/* Register with the mount-time capacity snapshot. Install planning and
+ * reservation still refresh through query_space. Unknown free space is valid. */
+pxa_status_t pxa_esp_storage_register_volume_cached(
+    const pxa_esp_storage_volume_config_t *,uint64_t *mount_epoch);
 pxa_status_t pxa_esp_storage_refresh_volume(uint64_t mount_epoch);
 pxa_status_t pxa_esp_storage_drain_volume(uint64_t mount_epoch);
 pxa_status_t pxa_esp_storage_unregister_volume(uint64_t mount_epoch);

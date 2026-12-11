@@ -51,6 +51,8 @@ struct WifiManagerConfig {
     // Station mode scan interval with exponential backoff
     int station_scan_min_interval_seconds = 10;   // Initial scan interval (fast retry)
     int station_scan_max_interval_seconds = 300;  // Maximum scan interval (5 minutes)
+    // On touch-screen boards, opening the network picker exits the provisioning AP.
+    bool station_for_picker = false;
 };
 
 /**
@@ -77,7 +79,7 @@ public:
     int GetRssi() const;
     int GetChannel() const;
     std::string GetMacAddress() const;
-    bool ReadJoinTarget(char* ssid, size_t capacity);
+    bool ReadJoinTarget(char* ssid, size_t capacity, WifiJoinFailure* failure = nullptr);
     bool GetConnectedAccessPoint(WifiConnectedAp* out);
     bool ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh = false);
     bool Connect(const std::string& ssid, const std::string& password);
@@ -109,6 +111,7 @@ private:
     WifiManager();
     ~WifiManager();
 
+    void StartStationLocked();
     void NotifyEvent(WifiEvent event, const std::string& data = "");
     bool QueueConnection(const std::string& ssid, const std::string* password);
 

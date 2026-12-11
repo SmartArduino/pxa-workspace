@@ -90,8 +90,7 @@ void WifiConfigurationAp::Start()
     StartAccessPoint();
     StartWebServer();
     
-    // Start scan immediately
-    esp_wifi_scan_start(nullptr, false);
+
     // Setup periodic WiFi scan timer.
     // skip_unhandled_events = false so the timer can wake the CPU from light
     // sleep on its own; otherwise the AP-mode scan list would stop refreshing
@@ -110,6 +109,7 @@ void WifiConfigurationAp::Start()
         .skip_unhandled_events = false
     };
     ESP_ERROR_CHECK(esp_timer_create(&timer_args, &scan_timer_));
+    esp_wifi_scan_start(nullptr, false);
 }
 
 std::string WifiConfigurationAp::GetSsid()
@@ -917,6 +917,12 @@ void WifiConfigurationAp::Stop() {
     esp_smartconfig_stop();
 #endif
 
+    // A scan completion can rearm the timer. Detach its handler first.
+    if (instance_any_id_) {
+        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id_);
+        instance_any_id_ = nullptr;
+    }
+
     // 停止定时器
     if (scan_timer_) {
         esp_timer_stop(scan_timer_);
@@ -937,10 +943,6 @@ void WifiConfigurationAp::Stop() {
     }
 
     // 注销事件处理器
-    if (instance_any_id_) {
-        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id_);
-        instance_any_id_ = nullptr;
-    }
     if (instance_got_ip_) {
         esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_got_ip_);
         instance_got_ip_ = nullptr;

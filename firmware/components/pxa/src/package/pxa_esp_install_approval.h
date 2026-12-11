@@ -29,6 +29,7 @@ typedef struct {
     uint8_t legacy_update, legacy_builtin;
     char legacy_root[PXA_ESP_PACKAGE_ROOT_BYTES];
     uint8_t legacy_manifest_sha256[32];
+    uint8_t card_update;
     uint8_t requires_resources;
     uint64_t resource_container_bytes;
     pxa_esp_install_choice_t media_choices[PXA_ESP_INSTALL_CHOICES];

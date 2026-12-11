@@ -740,7 +740,14 @@ static void check_native_producer(pxa_surface_backend_t *backend) {
     ++color;
     assert(!backend->stage(NULL, surface, fill_native_color, &color));
     assert(!backend->queue(NULL, surface, 2, NULL, 0));
-    assert(pxa_esp_surface_acquire_latest_native_for_direct(&reading));
+    pxa_esp_surface_set_system_overlay_visible(true);
+    assert(!pxa_esp_surface_acquire_latest_native_for_direct(&reading));
+    assert(pxa_esp_surface_acquire_latest_for_composition(&reading));
+    assert(reading.opaque_ui_region_count == 1 && reading.suppress_guest_alpha);
+    assert(reading.native_draw && !reading.pixels);
+    pxa_esp_surface_release_frame(reading.lease);
+    pxa_esp_surface_set_system_overlay_visible(false);
+    assert(pxa_esp_surface_acquire_latest_for_composition(&reading));
     assert(!native_draws && reading.native_draw == draw_native_color && !reading.pixels &&
            *(const uint8_t *)reading.native_payload == 22);
     void *payload;
@@ -770,6 +777,70 @@ static void check_native_producer(pxa_surface_backend_t *backend) {
     backend->close(NULL, surface);
     assert(pxa_esp_surface_materialize_frame(&reading) && reading.pixels[0] == 32);
     pxa_esp_surface_release_frame(reading.lease);
+}
+
+typedef struct {
+    unsigned refs;
+    uint8_t color;
+    bool cancel;
+} retained_picture_t;
+
+static void release_retained_picture(const void *reference) {
+    retained_picture_t *picture = (retained_picture_t *)reference;
+    assert(!lock_depth && picture->refs);
+    --picture->refs;
+}
+
+static bool draw_retained_picture(const void *payload, const pxa_esp_surface_native_target_t *dst) {
+    const retained_picture_t *picture = *(const retained_picture_t *const *)payload;
+    assert(!lock_depth && picture->refs);
+    memset(dst->pixels, picture->color, dst->size);
+    return true;
+}
+
+static void fill_retained_picture(void *context, uint8_t *pixels, uint32_t stride, uint8_t index) {
+    retained_picture_t *picture = context;
+    void *payload = NULL;
+    ++picture->refs;
+    assert(pxa_esp_surface_stage_native_reference(pixels, sizeof(picture), draw_retained_picture,
+        picture, release_retained_picture, &payload));
+    assert(payload != pixels);
+    *(const retained_picture_t **)payload = picture;
+    if (picture->cancel) {
+        pxa_esp_surface_cancel_native(pixels);
+        fill_test_pixels(&picture->color, pixels, stride, index);
+    }
+}
+
+static void check_retained_native_producer(pxa_surface_backend_t *backend) {
+    const pxa_surface_desc_t desc = {4, 4, PXA_SURFACE_FORMAT_RGB565, 2,
+        PXA_SURFACE_FLAG_HOST_PRODUCED};
+    const pxa_surface_layer_t layer = {.width = 4, .height = 4, .visible = 1};
+    uint64_t handle;
+    uint32_t stride;
+    retained_picture_t first = {1, 50, false}, latest = {1, 70, false}, cancelled = {1, 0, true};
+    pxa_surface_region_fill_t fill = {fill_retained_picture, &first, {0, 0, 4, 4}, NULL};
+    assert(!backend->create(NULL, &desc, &handle, &stride));
+    assert(!backend->configure(NULL, handle, &layer));
+    assert(!backend->stage(NULL, handle, pxa_surface_fill_region, &fill));
+    assert(!backend->queue(NULL, handle, 1, NULL, 0));
+    fill.source = &latest;
+    assert(!backend->stage(NULL, handle, pxa_surface_fill_region, &fill));
+    assert(!backend->queue(NULL, handle, 2, NULL, 0));
+    assert(first.refs == 2 && latest.refs == 2);
+    fill.source = &cancelled;
+    assert(!backend->stage(NULL, handle, pxa_surface_fill_region, &fill));
+    assert(first.refs == 1 && cancelled.refs == 1);
+
+    pxa_esp_surface_frame_t reading;
+    assert(pxa_esp_surface_acquire_prepared_native(&reading) && reading.frame_id == 2);
+    assert(reading.native_draw == draw_retained_picture && !reading.pixels);
+    release_retained_picture(&latest); /* Decoder drops its ownership. */
+    backend->close(NULL, handle);
+    assert(latest.refs == 1);
+    assert(pxa_esp_surface_materialize_frame(&reading) && reading.pixels[0] == 70);
+    pxa_esp_surface_release_frame(reading.lease);
+    assert(!latest.refs);
 }
 
 static void check_producer_front_buffer(pxa_surface_backend_t *backend) {
@@ -877,17 +948,20 @@ int main(void) {
     assert(pxa_esp_surface_get_present_info(&present_info) &&
            present_info.width == 4 && present_info.height == 4 &&
            present_info.x == 2 && present_info.y == 3 &&
-           present_info.visible == 1);
+           present_info.visible == 1 && present_info.unobstructed);
     assert(backend.configure_opaque_ui_regions(backend.context, surface, &overlay, 1) ==
            PXA_STATUS_OK && notifications == 2);
+    assert(pxa_esp_surface_get_present_info(&present_info) && !present_info.unobstructed);
 
     assert(backend.write(backend.context, surface, first, sizeof(first)) ==
            PXA_STATUS_OK);
-    assert(backend.queue(backend.context, surface, 1, NULL, 0) ==
+    const pxa_surface_damage_rect_t old_damage = {0, 1, 2, 1};
+    assert(backend.queue(backend.context, surface, 1, &old_damage, 1) ==
            PXA_STATUS_OK);
     assert(backend.write(backend.context, surface, second, sizeof(second)) ==
            PXA_STATUS_OK);
-    assert(backend.queue(backend.context, surface, 2, NULL, 0) ==
+    const pxa_surface_damage_rect_t changed[] = {{2, 3, 1, 1}, {0, 2, 2, 1}};
+    assert(backend.queue(backend.context, surface, 2, changed, 2) ==
            PXA_STATUS_OK);
     assert(backend.query(backend.context, surface, &state) == PXA_STATUS_OK &&
            state.submitted_frames == 2 && state.dropped_frames == 1 &&
@@ -910,6 +984,7 @@ int main(void) {
     assert(!pxa_esp_surface_acquire_latest_native_for_direct(&probe));
     assert(!pxa_esp_surface_acquire_latest_for_direct(&probe));
     assert(pxa_esp_surface_acquire_latest(&probe));
+    assert(probe.damage_row_begin == 1 && probe.damage_row_end == 4);
     assert(probe.opaque_ui_region_count == 1 &&
            probe.opaque_ui_regions[0].x == 0 &&
            probe.opaque_ui_regions[0].y == 0 &&
@@ -941,6 +1016,7 @@ int main(void) {
 
     assert(pxa_esp_surface_acquire_latest(&frame));
     assert(frame.frame_id == 2 && frame.x == 2 && frame.y == 3 &&
+           frame.damage_row_end == 0 &&
            frame.width == 4 && frame.height == 4 && frame.visible &&
            frame.opaque_ui_region_count == 1 &&
            frame.opaque_ui_regions[0].x == 1 &&
@@ -966,6 +1042,7 @@ int main(void) {
            state.presented_frames == 1 && state.free_buffers == 1);
 
     assert(pxa_esp_surface_acquire_latest(&frame) && frame.frame_id == 3 &&
+           frame.damage_row_end == 0 &&
            memcmp(frame.pixels, third, sizeof(third)) == 0);
     assert(pxa_esp_surface_try_resume_direct_scanout(frame.frame_id));
     assert(pxa_esp_surface_try_resume_direct_scanout(frame.frame_id));
@@ -1704,6 +1781,7 @@ int main(void) {
     pxa_esp_surface_set_system_alpha_provider(NULL, NULL);
     check_producer_front_buffer(&backend);
     check_native_producer(&backend);
+    check_retained_native_producer(&backend);
     check_inline_slots(&backend);
     check_single_readback(&backend);
     check_ordered_producer(&backend);

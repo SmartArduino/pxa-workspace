@@ -1,13 +1,16 @@
 idf_build_get_property(use_esp_openh264 PXA_USE_ESP_OPENH264)
+if(IDF_TARGET MATCHES "^(esp32p4|esp32s31)$")
+    set(video_jpeg_driver esp_driver_jpeg)
+endif()
 # Espressif's P4 archives use Zb instructions. Early P4 silicon needs
 # the source-built decoder even when an esp_openh264 path was supplied.
 if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
     idf_build_get_property(video_board PXA_BOARD_ID)
     set(video_decode_default FAST)
-    if(video_board STREQUAL "espp4-a")
+    if(video_board MATCHES "^(espp4-a|doit-rt-pxa)$")
         set(video_decode_default MAX_SPEED)
         set(video_board_linker LDFRAGMENTS espp4_decode.lf)
-    elseif(video_board STREQUAL "esp-mosaico")
+    elseif(video_board MATCHES "^(esp-mosaico|esp32s31-korvo-1)$")
         set(video_decode_default MAX_SPEED)
         set(video_board_linker LDFRAGMENTS mosaico_decode.lf)
     elseif(video_board STREQUAL "doit-gamekit-2")
@@ -21,16 +24,20 @@ if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
     endif()
     idf_component_register(SRCS src/pxa_video_codecs.cc src/video_pixels.cpp src/video_pie.S
         INCLUDE_DIRS include PRIV_INCLUDE_DIRS src "../pxa/src/services" ${video_board_linker}
-        PRIV_REQUIRES pxa esp_openh264 espressif__esp_audio_codec espressif__esp_new_jpeg esp_timer esp_driver_ppa)
-    if(video_board STREQUAL "esp-mosaico" AND CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP)
+        PRIV_REQUIRES pxa esp_openh264 espressif__esp_audio_codec espressif__esp_new_jpeg
+            esp_timer esp_driver_ppa ${video_jpeg_driver})
+    if(video_board MATCHES "^(esp-mosaico|esp32s31-korvo-1)$" AND CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP)
         target_sources(${COMPONENT_LIB} PRIVATE src/video_thread_stack.c)
         target_link_options(${COMPONENT_LIB} INTERFACE
             "-Wl,--wrap=esp_pthread_set_cfg" "-Wl,--undefined=__wrap_esp_pthread_set_cfg")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_USE_ESP_OPENH264=1
         PXA_ESP_OPENH264_DECODE_MODE=ESP_OPENH264_DEC_MODE_${PXA_ESP_OPENH264_DECODE_MODE})
-    if(video_board STREQUAL "espp4-a" OR video_board STREQUAL "doit-gamekit-2")
+    if(video_board MATCHES "^(espp4-a|doit-rt-pxa|doit-gamekit-2|esp32s31-korvo-1)$")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_VIDEO_NATIVE_SURFACE=1)
+    endif()
+    if(video_board STREQUAL "esp32s31-korvo-1")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_KORVO_VIDEO_PPA_UPSCALE=1)
     endif()
     if(video_board STREQUAL "doit-gamekit-2")
         option(PXA_GAMEKIT_BOX420_360 "Box-filter 640x360 native video at exact half scale" ON)
@@ -43,12 +50,14 @@ if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
             target_compile_definitions(${COMPONENT_LIB} PUBLIC PXA_GAMEKIT_VERIFY_NATIVE_OUTPUT=1)
         endif()
     endif()
-    if((video_board STREQUAL "doit-gamekit-2" OR video_board STREQUAL "esp-mosaico")
+    if((video_board STREQUAL "doit-gamekit-2" OR video_board MATCHES "^(esp-mosaico|esp32s31-korvo-1)$")
        AND CONFIG_ESP_OPENH264_PROFILE_BALANCED
        AND PXA_ESP_OPENH264_DECODE_MODE STREQUAL "MAX_SPEED")
         if(video_board STREQUAL "doit-gamekit-2")
             option(PXA_GAMEKIT_COLD_VIDEO_IN_FLASH "Release decoder SRAM for macroblock metadata" ON)
             set(video_cold_in_flash ${PXA_GAMEKIT_COLD_VIDEO_IN_FLASH})
+        elseif(video_board STREQUAL "esp32s31-korvo-1")
+            set(video_cold_in_flash ON)
         else()
             option(PXA_MOSAICO_COLD_VIDEO_IN_FLASH "Release decoder SRAM for macroblock metadata" ON)
             set(video_cold_in_flash ${PXA_MOSAICO_COLD_VIDEO_IN_FLASH})
@@ -255,6 +264,7 @@ idf_component_register(SRCS src/pxa_video_codecs.cc src/video_pixels.cpp src/vid
         "${video_vendor}/codec/common/inc" "${video_vendor}/codec/decoder/core/inc"
         "${video_vendor}/codec/decoder/plus/inc"
         "../pxa/src/services"
-    PRIV_REQUIRES pxa espressif__esp_audio_codec espressif__esp_new_jpeg esp_timer pthread esp_driver_ppa)
+    PRIV_REQUIRES pxa espressif__esp_audio_codec espressif__esp_new_jpeg
+        esp_timer pthread esp_driver_ppa ${video_jpeg_driver})
 target_compile_options(${COMPONENT_LIB} PRIVATE -O3 -fno-strict-aliasing -Wno-error -Wno-unused-function)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE WELS_DECODER_ONLY=1 PXA_VIDEO_H264_WORKERS=${PXA_VIDEO_H264_WORKERS})

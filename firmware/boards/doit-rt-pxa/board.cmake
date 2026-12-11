@@ -1,0 +1,8 @@
+set(PXA_BOARD_TARGET "esp32p4")
+set(PXA_BOARD_COMPONENT "espp4-a")
+set(PXA_BOARD_ENABLE_PERIPHERALS ON)
+list(APPEND EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/../espp4-a"
+    "${CMAKE_CURRENT_LIST_DIR}/../espp4-a/vendor/p4_wireless")
+set(PXA_BOARD_SDKCONFIG_BASE "${CMAKE_CURRENT_LIST_DIR}/../espp4-a/sdkconfig.defaults")
+set(PXA_BOARD_BOOTLOADER_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/bootloader_components")

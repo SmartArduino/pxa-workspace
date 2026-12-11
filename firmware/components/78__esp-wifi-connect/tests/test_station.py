@@ -18,7 +18,7 @@ STUB = r'''
 #include <string>
 #include <vector>
 using esp_err_t=int;
-constexpr int ESP_OK=0, ESP_FAIL=-1, ESP_ERR_WIFI_STATE=2;
+constexpr int ESP_OK=0, ESP_FAIL=-1, ESP_ERR_WIFI_STATE=2, ESP_ERR_WIFI_NOT_CONNECT=3, ESP_ERR_TIMEOUT=4;
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define ESP_ERROR_CHECK(value) assert((value)==ESP_OK)
@@ -48,7 +48,7 @@ inline const char* WIFI_EVENT="wifi";
 inline const char* IP_EVENT="ip";
 constexpr int ESP_EVENT_ANY_ID=-1, WIFI_EVENT_STA_START=1, WIFI_EVENT_SCAN_DONE=2;
 constexpr int WIFI_EVENT_STA_DISCONNECTED=3, WIFI_EVENT_STA_CONNECTED=4, IP_EVENT_STA_GOT_IP=5;
-constexpr int WIFI_REASON_ASSOC_LEAVE=8, WIFI_REASON_NO_AP_FOUND=201, WIFI_REASON_AUTH_FAIL=202;
+constexpr int WIFI_REASON_ASSOC_LEAVE=8, WIFI_REASON_NO_AP_FOUND=201, WIFI_REASON_AUTH_FAIL=202, WIFI_REASON_CONNECTION_FAIL=205;
 #define ESP_EVENT_DEFINE_BASE(name) const char* name=#name
 struct Registration{esp_event_base_t base;int id;Handler fn;void* owner;};
 inline std::vector<Registration*> registrations;
@@ -112,19 +112,22 @@ constexpr int WIFI_IF_STA=0, WIFI_MODE_STA=0, WIFI_AUTH_OPEN=0, WIFI_AUTH_MAX=18
 struct wifi_ap_record_t {uint8_t ssid[33]{};int8_t rssi=-40;int authmode=1;uint8_t bssid[6]{};uint8_t primary=1;};
 struct wifi_config_t {struct {uint8_t ssid[32],password[64];int listen_interval,channel;uint8_t bssid[6];bool bssid_set;}sta;};
 struct wifi_event_sta_scan_done_t {unsigned status;};
-struct wifi_event_sta_disconnected_t {int reason;};
+struct wifi_event_sta_disconnected_t {int reason; uint8_t ssid[32]{}, ssid_len=0;};
 struct wifi_event_sta_connected_t {uint8_t ssid[32];uint8_t ssid_len;uint8_t bssid[6],channel;int authmode;};
 using wifi_ps_type_t=int;
 constexpr int WIFI_PS_MAX_MODEM=0,WIFI_PS_MIN_MODEM=1,WIFI_PS_NONE=2;
 inline int radio_connects=0,radio_disconnects=0,radio_scans=0,radio_configs=0;
 inline int configure_result=ESP_OK, scan_start_result=ESP_OK;
-inline bool linked=false, drop_leave_event=false;
+inline bool linked=false, drop_leave_event=false, defer_disconnect=false;
+inline int disconnect_result=ESP_OK, ap_query_result=ESP_OK;
 inline wifi_config_t last_config{};
 inline int esp_wifi_set_config(int,const wifi_config_t* c){
  ++radio_configs;if(linked)return ESP_ERR_WIFI_STATE;last_config=*c;return configure_result;
 }
 inline int esp_wifi_disconnect(){
- ++radio_disconnects;linked=false;if(drop_leave_event)return ESP_OK;
+ ++radio_disconnects;
+ if(disconnect_result!=ESP_OK||defer_disconnect)return disconnect_result;
+ linked=false;if(drop_leave_event)return ESP_OK;
  wifi_event_sta_disconnected_t e{8};return esp_event_post(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&e,sizeof(e),0);
 }
 inline int connect_result=ESP_OK;
@@ -146,7 +149,10 @@ inline int esp_wifi_scan_get_ap_records(uint16_t* n,wifi_ap_record_t* a){
  return ESP_OK;
 }
 inline wifi_ap_record_t active_ap{};
-inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* a){*a=active_ap;return linked?ESP_OK:ESP_FAIL;}
+inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* a){
+ if(ap_query_result!=ESP_OK)return ap_query_result;
+ *a=active_ap;return linked?ESP_OK:ESP_ERR_WIFI_NOT_CONNECT;
+}
 using esp_netif_t=int;
 inline auto esp_netif_create_default_wifi_sta(){return new int(0);}
 inline void esp_netif_destroy_default_wifi(esp_netif_t* n){delete n;}
@@ -155,6 +161,8 @@ inline void join_current() {
  wifi_event_sta_connected_t association{};
  while(association.ssid_len<sizeof(association.ssid)&&last_config.sta.ssid[association.ssid_len]) ++association.ssid_len;
  std::memcpy(association.ssid,last_config.sta.ssid,association.ssid_len);
+ std::memset(active_ap.ssid,0,sizeof(active_ap.ssid));
+ std::memcpy(active_ap.ssid,association.ssid,association.ssid_len);
  deliver(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,&association);
  linked=true;
  ip_event_got_ip_t ip{};deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&ip);
@@ -297,6 +305,10 @@ int main(){
  pump(); assert(radio_connects==joins+1);
  assert(std::string(reinterpret_cast<char*>(last_config.sta.password))=="new-password");
  assert(!station.IsConnected());
+ wifi_event_sta_disconnected_t delayed{8};
+ std::memcpy(delayed.ssid,"old-network",11); delayed.ssid_len=11;
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&delayed);
+ assert(radio_connects==joins+1);
  deliver(IP_EVENT,IP_EVENT_STA_GOT_IP,&old_ip);
  assert(!station.IsConnected());
  join_current(); assert(station.IsConnected());
@@ -322,6 +334,63 @@ int main(){
  assert(std::string(reinterpret_cast<char*>(last_config.sta.ssid))=="old-network");
  }
  wait_hook={};
+ {
+ WifiStation station;station.Start();assert(station.Connect("radio-test","test"));pump();join_current();
+ const auto joins=radio_connects;
+ ap_query_result=ESP_FAIL;assert(station.GetRssi()==0);pump();
+ assert(station.IsConnected() && radio_connects==joins);
+ ap_query_result=ESP_ERR_WIFI_NOT_CONNECT;assert(station.GetRssi()==0);
+ ap_query_result=ESP_OK;pump();
+ assert(station.IsConnected() && radio_connects==joins);
+ linked=false;assert(station.GetRssi()==0);assert(station.GetRssi()==0);pump();
+ assert(!station.IsConnected() && radio_connects==joins+1);
+ join_current();assert(station.IsConnected());
+ }
+ {
+ WifiStation station; station.Start();
+ assert(station.Connect("lch","old-key")); pump(); join_current();
+ char target[33]{};
+ WifiJoinFailure failure;
+ const int joins=radio_connects, leaves=radio_disconnects;
+ assert(station.Connect("doit-1","new-key"));
+ defer_disconnect=true; pump();
+ // The driver's queue accepted the leave, but the old AP is still live after 2 s.
+ expire_timer();
+ station.ReadJoinTarget(target,sizeof(target),&failure);
+ assert(std::string(target)=="doit-1" && failure.cause==WifiJoinFailure::Cause::None);
+ assert(radio_disconnects==leaves+1 && radio_connects==joins && station.IsConnected());
+ wifi_event_sta_disconnected_t left{WIFI_REASON_ASSOC_LEAVE};
+ defer_disconnect=false; lose_link(left);
+ assert(radio_connects==joins+1 && radio_disconnects==leaves+1 && !station.IsConnected());
+ join_current();
+ // A busy command queue can reject a leave. Retry it, even when the first
+ // status query is also unavailable, without starting a second join.
+ disconnect_result=ESP_FAIL;
+ assert(station.ConnectSaved("lch")); pump();
+ assert(radio_disconnects==leaves+2 && radio_connects==joins+1);
+ disconnect_result=ESP_OK; ap_query_result=ESP_FAIL;
+ expire_timer(); ap_query_result=ESP_OK;
+ assert(radio_disconnects==leaves+3 && radio_connects==joins+2);
+ join_current();
+ // Only a confirmed detach can substitute for a missing leave event.
+ drop_leave_event=true;
+ assert(station.ConnectSaved("doit-1")); pump();
+ ap_query_result=ESP_FAIL; expire_timer();
+ assert(radio_connects==joins+2 && radio_disconnects==leaves+4);
+ ap_query_result=ESP_OK; expire_timer(); join_current();
+ assert(radio_connects==joins+3 && radio_disconnects==leaves+4 && station.GetSsid()=="doit-1");
+ drop_leave_event=false;
+ // A truly stuck radio reports a bounded failure and keeps its previous link.
+ defer_disconnect=true;
+ assert(station.ConnectSaved("lch")); pump();
+ for(int i=0;i<6;++i)expire_timer();
+ station.ReadJoinTarget(target,sizeof(target),&failure);
+ assert(!*target && failure.cause==WifiJoinFailure::Cause::SwitchFailed && failure.code==ESP_ERR_TIMEOUT);
+ assert(!timer_delay && station.IsConnected() && radio_disconnects==leaves+5 && radio_connects==joins+3);
+ defer_disconnect=false;
+ assert(station.ConnectSaved("lch")); pump(); join_current();
+ assert(station.IsConnected() && station.GetSsid()=="lch");
+ }
  {
  auto& store=SsidManager::GetInstance();
  store.Clear();
@@ -442,8 +511,74 @@ int main(){
  assert(station.ScanNetworks(&networks,true) && networks.size()==1 && radio_scans==scans+3);
  assert(networks[0].channel==1 && last_config.sta.channel==1 && !last_config.sta.bssid_set);
  }
+ {
+ auto& saved = SsidManager::GetInstance(); saved.Clear();
+ saved.AddSsid("fallback", "stored");
+ WifiStation station; station.Start();
+ char target[33]{};
+ WifiJoinFailure failure;
+ using Cause = WifiJoinFailure::Cause;
+ auto check = [&](const char* ssid, Cause reason, int code = 0) {
+   station.ReadJoinTarget(target, sizeof(target), &failure);
+   assert(std::string(failure.ssid) == ssid && failure.cause == reason && failure.code == code);
+ };
+ assert(station.Connect("manual", "incorrect")); pump();
+ wifi_event_sta_disconnected_t auth{WIFI_REASON_AUTH_FAIL};
+ lose_link(auth);
+ check("", Cause::None);
+ assert(std::string(target)=="manual");
+ lose_link(auth);
+ check("manual", Cause::Disconnected, WIFI_REASON_AUTH_FAIL);
+ visible_ssid = "fallback"; weaker_ssid.clear();
+ deliver(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, nullptr);
+ join_current();
+ check("manual", Cause::Disconnected, WIFI_REASON_AUTH_FAIL); // Fallback must not hide the user's result.
+ assert(station.Connect("manual", "replacement")); pump();
+ check("", Cause::None);
+ wifi_event_sta_connected_t ap{};
+ std::memcpy(ap.ssid, "manual", 6); ap.ssid_len = 6;
+ deliver(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &ap);
+ expire_timer();
+ check("manual", Cause::DhcpTimeout);
+ assert(station.Connect("manual", "replacement")); pump();
+ expire_timer();
+ check("manual", Cause::AssociationTimeout);
+ assert(station.ConnectSaved("removed")); pump();
+ check("removed", Cause::CredentialsMissing);
+ fail_post=true; assert(!station.Connect("rejected", "test")); fail_post=false;
+ check("removed", Cause::CredentialsMissing);
+ assert(station.Connect("manual", "replacement")); pump();
+ wifi_event_sta_disconnected_t other{199};
+ lose_link(other);
+ check("", Cause::None);
+ join_current(); check("", Cause::None);
+ station.Stop(); check("", Cause::None);
+ }
+ {
+ // A picker opened as the radio switches from provisioning to STA must
+ // survive both the deferred START event and the first saved-network join.
+ auto& saved = SsidManager::GetInstance(); saved.Clear();
+ saved.AddSsid("preferred", "fixture");
+ WifiStation station; station.Start(); visible_ssid="neighbour"; weaker_ssid.clear();
+ const int scans=radio_scans; int phase=0;
+ wait_hook=[&]{
+   if (phase==0) {assert(radio_scans==scans); deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);}
+   else if (phase==1) {assert(radio_scans==scans); join_current();}
+   else {assert(phase==2 && radio_scans==scans+1); deliver(WIFI_EVENT,WIFI_EVENT_SCAN_DONE,nullptr);}
+   ++phase;
+ };
+ std::vector<WifiNetwork> list;
+ assert(station.ScanNetworks(&list,false,true) && phase==3);
+ assert(list.size()==1 && list[0].ssid=="neighbour");
+ wait_hook={};station.Stop();
+ assert(!station.ScanNetworks(&list,true,true) && radio_scans==scans+1);
+ station.Start(); // Previous START must not unlock this new session.
+ assert(!station.ScanNetworks(&list,true,true) && radio_scans==scans+1);
+ deliver(WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+ assert(!station.ScanNetworks(&list,true,true) && radio_scans==scans+1); // bounded wait, no scan during join
+ }
  assert(registrations.empty());
- puts("Station: saved credential switching, single-consumer scan, late DHCP, retry backoff, DHCP timeouts and fallback passed");
+ puts("Station: picker startup and stop, credential switching, scan ownership, retries and DHCP fallback passed");
 }
 '''
 

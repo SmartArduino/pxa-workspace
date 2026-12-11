@@ -1,0 +1,6 @@
+# Keep the application image in flash so the large RGB display and apps can
+# share the full PSRAM heap. Keep the decoder's minimal IRAM placement.
+# CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
+# Leave native heap headroom while allowing audio mixer allocations after the
+# decoder's native picture pool and rotated RGB frames are in PSRAM.
+CONFIG_PXA_RESOURCE_PSRAM_HEADROOM_BYTES=524288

@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #endif
 #include "pxa_esp_volumes.h"
+/* Native catalog is optional in standalone volume-adapter builds. */
+void pxa_esp_card_apps_mounted(uint64_t) __attribute__((weak));
+void pxa_esp_card_apps_unmounted(uint64_t) __attribute__((weak));
 #include "pxa/esp/pxa_esp_posix_shim.h"
 #include "pxa/posix/pxa_posix_volume.h"
 #include "esp_heap_caps.h"
@@ -241,11 +244,18 @@ static pxa_status_t register_volume(const pxa_esp_storage_volume_config_t *confi
         g_drivers[slot]=(volume_driver_t){config->context,config->query_space,config->sync_directory};
     }
 done:
-    heap_caps_free(owned);pxa_esp_volumes_unlock();return status;
+    heap_caps_free(owned);pxa_esp_volumes_unlock();
+    if(status==PXA_STATUS_OK && (config->capabilities&PXA_VOLUME_REMOVABLE) && pxa_esp_card_apps_mounted)
+        pxa_esp_card_apps_mounted(*epoch);
+    return status;
 }
 pxa_status_t pxa_esp_storage_register_volume(const pxa_esp_storage_volume_config_t *config,
     uint64_t *epoch) {
     return register_volume(config,epoch,true);
+}
+pxa_status_t pxa_esp_storage_register_volume_cached(const pxa_esp_storage_volume_config_t *config,
+    uint64_t *epoch) {
+    return register_volume(config,epoch,false);
 }
 pxa_status_t pxa_esp_storage_volume(uint64_t epoch,pxa_volume_info_t *info) {
     pxa_status_t status;pxa_esp_volumes_lock();
@@ -317,7 +327,10 @@ pxa_status_t pxa_esp_storage_unregister_volume(uint64_t epoch) {
         heap_caps_free((void *)g_mounts[slot].host_path);
         memset(&g_mounts[slot],0,sizeof(g_mounts[slot]));memset(&g_drivers[slot],0,sizeof(g_drivers[slot]));
     }
-    pxa_esp_volumes_unlock();return status;
+    pxa_esp_volumes_unlock();
+    if(status==PXA_STATUS_OK && (info.capabilities&PXA_VOLUME_REMOVABLE) && pxa_esp_card_apps_unmounted)
+        pxa_esp_card_apps_unmounted(epoch);
+    return status;
 }
 pxa_status_t pxa_esp_volumes_retain(uint64_t epoch) {
     pxa_volume_info_t info;pxa_status_t status;int slot;

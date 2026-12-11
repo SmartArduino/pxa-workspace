@@ -173,7 +173,7 @@ int main(int argc,char **argv) {
         memcpy(approval.record.publisher_root,publisher,32);approval.record.app_volume=volume.id;
         char manifest_path[560];snprintf(manifest_path,sizeof(manifest_path),"%s/manifest.pxm",source2);
         pxa_bytes_t incoming=file_bytes(manifest_path);SHA256(incoming.data,incoming.size,approval.manifest_sha256);
-        assert(!snapshot_legacy_update(&approval,incoming));
+        assert(!snapshot_signed_update(approval.legacy_root,incoming,approval.legacy_manifest_sha256));
         pxa_install_requirements_t required={.app_bytes=1000000,.volume_headroom_bytes=131072};
         assert(!pxa_install_plan_evaluate(registry,&required,epoch,0,&approval.plan));
         assert(!pxa_install_plan_reserve(registry,&approval.plan));
@@ -198,10 +198,10 @@ int main(int argc,char **argv) {
         assert(commit_legacy_update(source2,&approval,&result)==PXA_STATUS_BAD_STATE); /* stale approval */
         assert(!pxa_install_plan_release(registry,&approval.plan));
         strcpy(approval.legacy_root,entry.root);approval.legacy_builtin=0;
-        assert(!snapshot_legacy_update(&approval,incoming));
+        assert(!snapshot_signed_update(approval.legacy_root,incoming,approval.legacy_manifest_sha256));
         assert(commit_legacy_update(source2,&approval,&result)!=PXA_STATUS_OK); /* released lease */
         snprintf(manifest_path,sizeof(manifest_path),"%s/manifest.pxm",source1);pxa_bytes_t older=file_bytes(manifest_path);
-        assert(snapshot_legacy_update(&approval,older)==PXA_STATUS_DENIED);saved(save);
+        assert(snapshot_signed_update(approval.legacy_root,older,approval.legacy_manifest_sha256)==PXA_STATUS_DENIED);saved(save);
         free((void *)older.data);free((void *)incoming.data);
         pxa_posix_installer_deinit(store.installer);free(memory);
     }

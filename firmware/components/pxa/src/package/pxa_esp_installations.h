@@ -77,6 +77,8 @@ pxa_status_t pxa_esp_installations_load_activation(pxa_esp_installations_t *,con
 pxa_status_t pxa_esp_installations_lookup(pxa_esp_installations_t *,const char *locator,pxa_posix_app_home_t *);
 /* Maintenance provider borrows this operation's private session. Only use a
  * home returned by lookup/load on this owner. Close the owner after use. */
+/* Receipt-authenticated per-board private home on a shared program card. */
+pxa_status_t pxa_esp_installations_card_permissions(pxa_esp_installations_t *,const pxa_posix_app_home_t *,pxa_permission_store_t *);
 pxa_status_t pxa_esp_installations_permissions(pxa_esp_installations_t *,const pxa_posix_app_home_t *,pxa_permission_store_t *);
 pxa_status_t pxa_esp_installations_set_enabled(pxa_esp_installations_t *,const char *locator,
     uint64_t expected_generation,uint8_t enabled,pxa_posix_app_home_t *);

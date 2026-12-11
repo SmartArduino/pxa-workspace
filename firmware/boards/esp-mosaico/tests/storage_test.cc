@@ -3,16 +3,17 @@
 #include <cstdlib>
 
 static unsigned registrations=0,media_selected=0;
-extern "C" pxa_status_t pxa_esp_storage_register_volume(const pxa_esp_storage_volume_config_t* config,uint64_t* epoch) {
+extern "C" pxa_status_t pxa_esp_storage_register_volume_cached(const pxa_esp_storage_volume_config_t* config,uint64_t* epoch) {
     ++registrations;
     assert(!std::strcmp(config->mount_path,"/pxa/nand"));
     assert(!(config->capabilities&PXA_VOLUME_REMOVABLE));
-    assert(config->capabilities&PXA_VOLUME_INSTALLABLE);
-    assert(config->allocation_unit==65536 && config->link_free);
+    assert(bool(config->capabilities&PXA_VOLUME_INSTALLABLE) == (test_fail_stage!=22));
+    assert(config->allocation_unit==(test_fail_stage==22?0:65536) && config->link_free);
     assert(config->device_identity_bytes==32);
     auto* identity=static_cast<const uint8_t*>(config->device_identity);
     assert(identity[0]==1 && identity[5]==6 && !std::memcmp(identity+6,"mosaico-spi3-nand",17));
-    if(test_fail_stage==5)assert(!config->space_known);
+    if(test_fail_stage==22)assert(!config->space_known);
+    else if(test_fail_stage==5)assert(config->space_known==PXA_VOLUME_TOTAL_KNOWN && !config->free_bytes);
     else assert(config->total_bytes==100*1024*1024 && config->free_bytes==80*1024*1024);
     uint64_t total=0,free=0;uint8_t known=0;
     auto space=config->query_space(nullptr,config->mount_path,&total,&free,&known);
@@ -79,7 +80,7 @@ int main(int argc,char** argv) {
         puts("NAND: failed SPI rollback retains ownership and a retry safely remounts storage");
         return 0;
     }
-    const bool expected=stage==0 || stage==5 || stage==15;
+    const bool expected=stage==0 || stage==5 || stage==15 || stage==22;
     assert(EspMosaicoInitializeStorage()==expected);
     if(expected) {
         assert(registrations==1 && media_selected==1 && test_bus_free==1);

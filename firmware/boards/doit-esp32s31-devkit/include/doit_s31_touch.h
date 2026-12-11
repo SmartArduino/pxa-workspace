@@ -1,11 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "doit_s31_config.h"
 #include <array>
 #include <cstdint>
 #include <span>
 
 namespace doit_s31 {
 constexpr unsigned kTouchPointers = 10;
+constexpr uint32_t kTouchBusHz = 400000;
+constexpr size_t kTouchReportBytes = 5 + kTouchPointers * 7;
+constexpr uint16_t kTouchReportRegister = 0x10;
+
+struct TouchWindow {
+    uint32_t start_us, end_us, transfer_us;
+
+    constexpr bool Allows(uint32_t age) const {
+        return start_us && age >= start_us && age - start_us < 150 &&
+               age <= end_us && transfer_us <= end_us - age;
+    }
+};
+
+constexpr uint32_t TouchReadTimeUs(size_t bytes) {
+    // Include both address phases, ACK bits, register bytes and API overhead.
+    return ((bytes + 4) * 9 * 1000000 + kTouchBusHz - 1) / kTouchBusHz + 250;
+}
+
+constexpr TouchWindow TouchBlankWindow(uint32_t period_us, uint32_t transfer_us) {
+    constexpr uint32_t start_guard_us = 200;
+    constexpr uint32_t end_guard_us = 150;
+    const uint32_t blank_us = period_us * DOIT_S31_LCD_VFP / DOIT_S31_LCD_TOTAL_LINES;
+    // Start 900 us into VFP as in the reference for typical packets. Larger
+    // reports can start earlier, reserving at least 200 us at the beginning.
+    if (blank_us < start_guard_us + end_guard_us) return {};
+    const uint32_t remaining_us = blank_us - start_guard_us - end_guard_us;
+    if (transfer_us > remaining_us) return {};
+    const uint32_t extra_us = remaining_us - transfer_us;
+    // Leave up to 150 us of scheduling slack without shortening the guards.
+    const uint32_t lead = extra_us < 150 ? start_guard_us : start_guard_us + extra_us - 150;
+    return {period_us - blank_us + (lead < 900 ? lead : 900), period_us - end_guard_us, transfer_us};
+}
+
 struct TouchContact {
     uint16_t x = 0, y = 0;
     bool pressed = false;
@@ -31,21 +65,33 @@ inline bool DecodeTouch(std::span<const uint8_t> bytes, uint16_t width,
     return true;
 }
 
-// Read one coherent report per UI input pass, shared by all LVGL indevs.
+constexpr uint8_t TouchChecksum(std::span<const uint8_t> bytes) {
+    uint8_t checksum = 0x5a;
+    for (const uint8_t byte : bytes) {
+        checksum = uint8_t(checksum + byte);
+        checksum = uint8_t((checksum << 1) | (checksum >> 7));
+    }
+    return checksum;
+}
+
+// Read the complete latched report and publish only valid coordinate events.
 template<class Read>
 bool ReadTouch(Read read, unsigned slots, uint16_t width, uint16_t height,
                TouchReport& report) {
     if (!slots || slots > kTouchPointers) return false;
     // The reporting table is latched until the last supported slot is read.
     // Fetch its four-byte header, fixed slots and trailing checksum together.
-    std::array<uint8_t, 5 + kTouchPointers * 7> bytes;
+    std::array<uint8_t, kTouchReportBytes> bytes;
     bytes.fill(0xff);
-    if (!read(0x10, bytes.data(), 5 + slots * 7)) return false;
+    const size_t payload = 4 + slots * 7;
+    if (!read(kTouchReportRegister, bytes.data(), payload + 1)) return false;
     const uint8_t status = bytes[0];
-    if (status & 0x80) return false; // Controller requests reset; do not publish stale data.
+    if (status & (0x80 | 0x04)) return false; // Shared reset request or unsupported proximity payload.
+    const bool coordinates = (status & 8) != 0;
+    if (TouchChecksum({bytes.data(), coordinates ? payload : 4}) != bytes[payload]) return false;
     // A proximity/gesture event (or no new IRQ) is not a finger release.
     // Only a coordinate report with all slots invalid releases the contacts.
-    if (!(status & 8)) return true;
+    if (!coordinates) return true;
     return DecodeTouch(std::span<const uint8_t>(bytes.data() + 4, slots * 7), width, height, report);
 }
 } // namespace doit_s31

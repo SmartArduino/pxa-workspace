@@ -1,0 +1,169 @@
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pxsys/esp_pxa_bridge.h"
+
+#define PXSYS_ESP_PXA_RUNTIME_ID "pxa-esp"
+#define CAPACITY 30
+// TRACKED
+struct pxsys_esp_pxa_bridge {
+    size_t capacity, tracked_count;
+    uint64_t registry_generation;
+    tracked_app_t tracked[CAPACITY];
+    pxa_host_package_info_t packages[CAPACITY];
+    pxsys_standard_system_t* system;
+    char metadata_locale[PXSYS_LOCALE_TAG_MAX_BYTES + 1];
+};
+static bool bridge_valid(const pxsys_esp_pxa_bridge_t* bridge) { return bridge != NULL; }
+
+static pxsys_app_registry_t* registry;
+static pxsys_locale_snapshot_t locale;
+static pxa_host_package_info_t packages[CAPACITY];
+static size_t reads;
+static bool fail_read;
+static void* allocate(void* context, size_t size) { (void)context; return malloc(size); }
+static void release(void* context, void* ptr) { (void)context; free(ptr); }
+
+pxsys_app_registry_t* pxsys_standard_system_apps(pxsys_standard_system_t* s) { (void)s; return registry; }
+pxsys_locale_service_t* pxsys_standard_system_locale(pxsys_standard_system_t* s) { (void)s; return NULL; }
+pxsys_status_t pxsys_locale_service_get(const pxsys_locale_service_t* service, pxsys_locale_snapshot_t* out) {
+    (void)service;
+    *out = locale;
+    return PXSYS_STATUS_OK;
+}
+bool pxa_host_set_locale(const char* tag, uint8_t direction) {
+    return !strcmp(tag, locale.tag) && direction == locale.direction;
+}
+size_t pxa_host_list_packages(pxa_host_package_info_t* out, size_t cap) {
+    size_t count = 0;
+    for (size_t i = 0; i < CAPACITY && count < cap; ++i) {
+        if (!packages[i].installed) continue;
+        if (out) out[count] = packages[i];
+        ++count;
+    }
+    return count;
+}
+size_t pxa_host_package_count(void) { return pxa_host_list_packages(NULL, CAPACITY); }
+bool pxa_host_resolve_package_metadata(const uint8_t root[32], const char* app, const char* tag,
+                                       pxa_host_package_metadata_t* metadata) {
+    ++reads;
+    const pxa_host_package_info_t* pkg = &packages[root[0]];
+    if (fail_read || !pkg->installed || pkg->ambiguous) return false;
+    assert(!strcmp(app, pkg->app_id));
+    snprintf(metadata->name, sizeof(metadata->name), "%u/%s/%llu", root[0], tag,
+             (unsigned long long)pkg->metadata_revision);
+    snprintf(metadata->description, sizeof(metadata->description), "description/%s", metadata->name);
+    snprintf(metadata->icon_path, sizeof(metadata->icon_path), "icon/%s", metadata->name);
+    return true;
+}
+static char icon_path[PXA_HOST_PACKAGE_ICON_PATH_MAX + 1];
+bool pxa_host_load_package_icon_path(const uint8_t root[32], const char* app, const char* path,
+                                     pxa_host_icon_t* icon) {
+    (void)icon;
+    assert(!strcmp(packages[root[0]].app_id, app));
+    snprintf(icon_path, sizeof(icon_path), "%s", path);
+    return true;
+}
+// CATALOG
+
+static pxsys_app_descriptor_t descriptor(unsigned i) {
+    pxsys_app_descriptor_t app = {0};
+    app.identity.publisher_root[0] = i;
+    app.identity.app_id = pxsys_string_from_cstr(packages[i].app_id);
+    return app;
+}
+static void check_metadata(pxsys_esp_pxa_bridge_t* bridge, unsigned i) {
+    pxsys_app_descriptor_t app = descriptor(i);
+    pxsys_app_metadata_t metadata = {0};
+    pxa_host_icon_t icon = {0};
+    char name[80], expected[100];
+    snprintf(name, sizeof(name), "%u/%s/%llu", i, locale.tag, (unsigned long long)packages[i].metadata_revision);
+    assert(pxsys_esp_pxa_bridge_resolve_app_metadata(bridge, &app, &locale, &metadata));
+    assert(!strcmp(metadata.display_name.data, name));
+    snprintf(expected, sizeof(expected), "description/%s", name);
+    assert(!strcmp(metadata.description.data, expected));
+    snprintf(expected, sizeof(expected), "icon/%s", name);
+    assert(!strcmp(metadata.icon_reference.data, expected));
+    assert(pxsys_esp_pxa_bridge_resolve_app_icon(bridge, &app, &icon) && !strcmp(icon_path, expected));
+}
+static void sync_reads(pxsys_esp_pxa_bridge_t* bridge, size_t expected) {
+    reads = 0;
+    assert(pxsys_esp_pxa_bridge_sync(bridge) == PXSYS_STATUS_OK);
+    assert(reads == expected);
+}
+int main(void) {
+    static pxsys_esp_pxa_bridge_t bridge = {.capacity = CAPACITY};
+    pxsys_app_registry_config_t config;
+    pxsys_app_registry_config_init(&config);
+    config.max_apps = CAPACITY;
+    config.allocator.allocate = allocate;
+    config.allocator.release = release;
+    assert(pxsys_app_registry_create(&config, &registry) == PXSYS_STATUS_OK);
+    strcpy(locale.tag, "zh-CN");
+    for (unsigned i = 0; i < CAPACITY; ++i) {
+        pxa_host_package_info_t* p = &packages[i];
+        p->publisher_root[0] = i;
+        p->has_publisher_root = p->installed = p->enabled = true;
+        p->metadata_revision = 1 + i;
+        /* Same app ID under different publishers. */
+        strcpy(p->app_id, "test-app");
+        snprintf(p->id, sizeof(p->id), "identity-%u", i);
+        strcpy(p->version, "1.0");
+        strcpy(p->name, "Test");
+    }
+    sync_reads(&bridge, CAPACITY);
+    uint64_t generation = pxsys_app_registry_generation(registry);
+    packages[4].installed = false;
+    sync_reads(&bridge, 0);
+    assert(pxsys_app_registry_generation(registry) == generation + 1);
+    assert(bridge.tracked_count == CAPACITY - 1);
+    pxsys_app_descriptor_t removed = descriptor(4);
+    assert(!pxsys_app_registry_find(registry, &removed.identity));
+    for (unsigned i = 0; i < CAPACITY; ++i)
+        if (packages[i].installed) check_metadata(&bridge, i);
+    puts("30 installed, remove one: 0 remaining manifests resolved, 0 surviving registry entries rewritten");
+    packages[4].installed = true;
+    packages[4].metadata_revision = 100;
+    sync_reads(&bridge, 1);
+    check_metadata(&bridge, 4);
+    packages[2].metadata_revision = 101;
+    fail_read = true;
+    sync_reads(&bridge, 1);
+    pxsys_app_descriptor_t changed = descriptor(2);
+    pxsys_app_metadata_t metadata = {0};
+    assert(!pxsys_esp_pxa_bridge_resolve_app_metadata(&bridge, &changed, &locale, &metadata));
+    fail_read = false;
+    sync_reads(&bridge, 1);
+    check_metadata(&bridge, 2);
+    strcpy(locale.tag, "en-US");
+    sync_reads(&bridge, CAPACITY);
+    for (unsigned i = 0; i < CAPACITY; ++i) check_metadata(&bridge, i);
+    sync_reads(&bridge, 0);
+
+    pxsys_app_ref_t held;
+    const pxsys_app_descriptor_t* busy;
+    assert(pxsys_app_registry_acquire(registry, &changed.identity, &held, &busy) == PXSYS_STATUS_OK);
+    packages[2].enabled = false;
+    sync_reads(&bridge, 0);
+    assert(busy->flags & PXSYS_APP_FLAG_ENABLED);
+    assert(pxsys_app_registry_release(registry, held) == PXSYS_STATUS_OK);
+    sync_reads(&bridge, 0);
+    assert(pxsys_app_registry_acquire(registry, &changed.identity, &held, &busy) == PXSYS_STATUS_OK);
+    assert(!(busy->flags & PXSYS_APP_FLAG_ENABLED));
+    packages[2].installed = false;
+    sync_reads(&bridge, 1);
+    assert(!pxsys_esp_pxa_bridge_resolve_app_metadata(&bridge, busy, &locale, &metadata));
+    assert(pxsys_app_registry_release(registry, held) == PXSYS_STATUS_OK);
+    sync_reads(&bridge, 0);
+    assert(!pxsys_app_registry_find(registry, &changed.identity));
+
+    assert(pxsys_app_registry_unregister(registry, &removed.identity) == PXSYS_STATUS_OK);
+    sync_reads(&bridge, 0);
+    assert(pxsys_app_registry_find(registry, &removed.identity));
+    packages[4].metadata_revision = 0;
+    sync_reads(&bridge, 1);
+    sync_reads(&bridge, 1);
+    assert(pxsys_app_registry_destroy(registry) == PXSYS_STATUS_OK);
+    puts("Reinstall, same-version replacement, read retry, locale change, busy removal and unversioned entries passed");
+}

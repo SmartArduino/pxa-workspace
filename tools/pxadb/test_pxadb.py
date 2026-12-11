@@ -1317,7 +1317,7 @@ class PxaDbLogStreamingTest(unittest.TestCase):
             "PACKAGE deploy pxa-pixel-dungeon", timeout=180.0)
 
     def test_container_deploy_uses_manifest_id_instead_of_filename(self) -> None:
-        payload = b"pxa-wimg"
+        payload = b"pt-manager"
         records = struct.pack("<HH", 2, len(payload)) + payload
         manifest = struct.pack("<4sHHI", b"PXAM", 0, 7, len(records)) + records
         header = bytearray(64)
@@ -1328,7 +1328,7 @@ class PxaDbLogStreamingTest(unittest.TestCase):
             container = pathlib.Path(directory) / "pxa-pxa-wimg.pxa"
             container.write_bytes(header + manifest)
             self.assertEqual(pxadb.package_source(str(container), None),
-                             (container, "pxa-wimg"))
+                             (container, "pt-manager"))
             with self.assertRaisesRegex(pxadb.PxaDbError, "must match"):
                 pxadb.package_source(str(container), "pxa-pxa-wimg")
 

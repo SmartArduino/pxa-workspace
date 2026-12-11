@@ -38,7 +38,9 @@ static esp_err_t set_store_host_profile(esp_http_client_handle_t client,
 #define PXA_ESP_NET_CONTENT_TYPE_CAPACITY 97
 #define PXA_ESP_NET_MAX_HEADERS 8
 #define PXA_ESP_NET_WANTED_HEADER_BYTES 520
+#ifndef PXA_ESP_NET_TASK_PRIORITY
 #define PXA_ESP_NET_TASK_PRIORITY 3
+#endif
 
 #ifndef CONFIG_PXA_NET_WORKER_STACK_SIZE
 #define CONFIG_PXA_NET_WORKER_STACK_SIZE (8 * 1024)

@@ -23,8 +23,8 @@ def main():
         "static pxa_status_t add_file(", "static pxa_status_t plan_contents(",
         "pxa_status_t pxa_esp_installations_plan(", "pxa_status_t pxa_esp_installations_plan_prepared(",
     )) + "\n" + "\n".join(function(source, signature) for signature in (
-        "static __attribute__((noinline)) pxa_status_t snapshot_legacy_update(",
-        "static pxa_status_t legacy_update_space(",
+        "static __attribute__((noinline)) pxa_status_t snapshot_signed_update(",
+        "static pxa_status_t approved_update_space(",
         "static pxa_status_t legacy_update_incoming(",
         "static __attribute__((noinline)) pxa_status_t commit_legacy_update(",
         "static pxa_status_t install_legacy_on_volume_locked(const char *source,",

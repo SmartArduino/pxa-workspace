@@ -17,6 +17,7 @@
 #include <esp_heap_caps.h>
 #include <esp_attr.h>
 #include <esp_lcd_panel_rgb.h>
+#include <freertos/idf_additions.h>
 #include "doit_s31_config.h"
 
 #include <esp_log.h>
@@ -26,6 +27,7 @@
 #include <esp_rom_sys.h>
 #include <esp_vfs_fat.h>
 #include <esp_wifi.h>
+#include <pxa/display_rotation.h>
 #include <pxa/pxa_host.h>
 #include <pxa_board_api.h>
 #include <pxa_board_common/boot_screen.h>
@@ -40,9 +42,12 @@
 #endif
 
 namespace {
-constexpr int kWidth = 480, kHeight = 854;
+constexpr int kWidth = DOIT_S31_LCD_WIDTH, kHeight = DOIT_S31_LCD_HEIGHT;
 constexpr size_t kPixels = size_t(kWidth) * kHeight, kBytes = kPixels * 2;
 constexpr char kTag[] = "doit_s31";
+constexpr uint8_t kTouchAddress = 0x55;
+constexpr gpio_num_t kTouchIrq = GPIO_NUM_38;
+constexpr unsigned kTouchTimeoutMs = 25;
 class Board {
 public:
     bool Initialize();
@@ -61,8 +66,15 @@ public:
         pxa_esp_surface_set_display_unlocked(false);
         (void)pxa_host_set_display_interactive(false);
     }
+    bool Wake();
     bool Capture(uint16_t*, size_t, bool, pxadb::TestControlCaptureInfo* = nullptr);
     bool Diagnostics();
+    bool SetRotation(uint8_t);
+    void DisplaySize(uint16_t* width, uint16_t* height) const {
+        const uint8_t rotation = rotation_;
+        *width = pxa_display_logical_width(kWidth, kHeight, rotation);
+        *height = pxa_display_logical_height(kWidth, kHeight, rotation);
+    }
 private:
 #if PXA_DOIT_S31_PANEL_DIAGNOSTICS
     void PanelDiagnosticKey(pxadb::TestControlKey);
@@ -71,13 +83,18 @@ private:
     bool diagnostic_phase_ = false;
 #endif
     bool Touch();
+    bool WaitTouchBlank(uint32_t transfer_us, uint32_t* ends_at_us = nullptr);
     bool TouchRead(uint16_t, uint8_t*, size_t);
+    bool TouchReadInWindow(uint16_t, uint8_t*, size_t);
+    bool TouchWaitNormal(uint8_t&);
+    bool TouchWake(uint8_t);
+    void TouchLoop();
     bool Pointers();
     void CancelPointers();
     void Sd();
     void Loop();
     void Input();
-    bool Wake();
+    void ApplyTouch(const doit_s31::TouchReport&);
     void Key(pxadb::TestControlKey);
     void Status();
     void CollectCompletions();
@@ -85,21 +102,26 @@ private:
     void ApplyBacklight();
     static bool IRAM_ATTR Vsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*);
     static bool IRAM_ATTR FrameComplete(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*);
+    static void IRAM_ATTR TouchIrq(void*);
     static void Flush(lv_display_t*, const lv_area_t*, uint8_t*);
-    SemaphoreHandle_t mutex_ = nullptr, frame_done_ = nullptr, scan_ready_ = nullptr;
-    StaticSemaphore_t frame_done_storage_{}, scan_ready_storage_{};
+    SemaphoreHandle_t mutex_ = nullptr, frame_done_ = nullptr, scan_ready_ = nullptr, input_ready_ = nullptr;
+    StaticSemaphore_t frame_done_storage_{}, scan_ready_storage_{}, input_ready_storage_{};
     esp_lcd_panel_handle_t panel_ = nullptr;
     i2c_master_bus_handle_t bus_ = nullptr;
-    bool touch_ = false;
     i2c_master_dev_handle_t touch_io_ = nullptr;
     uint8_t touch_slots_ = 0;
+    uint16_t touch_width_ = 0, touch_height_ = 0;
+    uint32_t touch_used_frame_ = 0;
+    portMUX_TYPE touch_lock_ = portMUX_INITIALIZER_UNLOCKED;
+    std::array<doit_s31::TouchReport, 8> touch_pending_{};
+    size_t touch_pending_count_ = 0;
     uint32_t touch_success_ms_ = 0;
-    uint32_t touch_poll_ms_ = 0;
-    uint32_t touch_reads_ = 0, touch_errors_ = 0, touch_reports_ = 0;
-    uint8_t touch_header_ = 0;
+    bool touch_failed_ = false, touch_overflow_ = false;
     doit_s31::TouchReport physical_{};
     esp_lv_decoder_handle_t decoder_ = nullptr;
     uint16_t* frames_[2]{};
+    uint16_t* rotation_pixels_ = nullptr;
+    std::atomic<uint8_t> rotation_{0};
     portMUX_TYPE scan_lock_ = portMUX_INITIALIZER_UNLOCKED;
     doit_s31::ScanoutClock scan_clock_;
     struct Presentation {
@@ -110,7 +132,7 @@ private:
     };
     std::array<Presentation, 4> pending_{};
     unsigned pending_head_ = 0, pending_count_ = 0;
-    unsigned front_ = 0;
+    unsigned front_ = 0, submitted_ = 0;
     uint64_t completed_ = 0, completed_us_ = 0;
     bool frame_valid_ = false, capture_refresh_ = false;
     std::atomic<bool> backlight_ready_{false};
@@ -147,7 +169,8 @@ bool Board::Initialize() {
     // The DMA ISR must access this queue while Flash/PSRAM caches are disabled.
     frame_done_ = xSemaphoreCreateBinaryStatic(&frame_done_storage_);
     scan_ready_ = xSemaphoreCreateBinaryStatic(&scan_ready_storage_);
-    if (!mutex_ || !frame_done_ || !scan_ready_) return false;
+    input_ready_ = xSemaphoreCreateBinaryStatic(&input_ready_storage_);
+    if (!mutex_ || !frame_done_ || !scan_ready_ || !input_ready_) return false;
     const ledc_timer_config_t timer = {.speed_mode = LEDC_LOW_SPEED_MODE,
         .duty_resolution = LEDC_TIMER_10_BIT, .timer_num = LEDC_TIMER_0,
         .freq_hz = 20000, .clk_cfg = LEDC_AUTO_CLK};
@@ -177,10 +200,26 @@ bool Board::Initialize() {
     if (esp_lv_decoder_init(&decoder_) != ESP_OK) return false;
     boot_.Show(display_);
     InitialFrame();
-    if (!Touch()) ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
+    const bool touch_ready = Touch();
+    if (!touch_ready) ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
     if (!Pointers()) return false;
     audio_ready_ = audio_.Initialize(bus_);
     if (!audio_ready_) ESP_LOGW(kTag, "Audio unavailable");
+    if (touch_ready) {
+        TaskHandle_t task = nullptr;
+        // Keep the I2C sampler stack out of the internal DMA/runtime pool.
+        if (xTaskCreateWithCaps([](void* c) { static_cast<Board*>(c)->TouchLoop(); },
+                               "doit_s31_touch", 4096, this, 6, &task,
+                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+            const auto service = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+            if ((service != ESP_OK && service != ESP_ERR_INVALID_STATE) ||
+                gpio_set_intr_type(kTouchIrq, GPIO_INTR_NEGEDGE) != ESP_OK ||
+                gpio_isr_handler_add(kTouchIrq, TouchIrq, task) != ESP_OK)
+                ESP_LOGW(kTag, "Touch IRQ unavailable; sampling GPIO38 level");
+        } else {
+            ESP_LOGW(kTag, "Touch sampling task could not start");
+        }
+    }
     Sd();
     pxa_esp_surface_set_frame_ready_callback([](void* c) {
         static_cast<Board*>(c)->surface_dirty_.store(true);
@@ -207,16 +246,22 @@ bool Board::Initialize() {
 void Board::Flush(lv_display_t* display, const lv_area_t*, uint8_t* data) {
     auto* b = static_cast<Board*>(lv_display_get_user_data(display));
     b->CollectCompletions();
-    auto* output = reinterpret_cast<uint16_t*>(data);
-    const unsigned next = output == b->frames_[0] ? 0 : 1;
-    if (output != b->frames_[next] || b->pending_count_ == b->pending_.size()) abort();
+    auto* logical = reinterpret_cast<uint16_t*>(data);
+    const uint8_t rotation = b->rotation_;
+    const unsigned next = b->submitted_ ^ 1u;
+    auto* output = b->frames_[next];
+    if (logical != (rotation ? b->rotation_pixels_ : output) ||
+        b->pending_count_ == b->pending_.size()) abort();
+    uint16_t width, height;
+    b->DisplaySize(&width, &height);
     pxa_esp_surface_frame_t frame{};
     const bool acquired = pxa_esp_surface_acquire_latest(&frame);
     if (!acquired && pxa_esp_surface_has_visible_surface()) ++b->missed_surfaces_;
-    if (acquired) doit_s31::Compose(frame, output, 0, 0, kWidth, kHeight, kWidth);
+    if (acquired) doit_s31::Compose(frame, logical, 0, 0, width, height, width, width, height);
     if (pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY))
-        pxa_board_performance_draw_rgb565(output, kWidth, kHeight, kWidth,
-            0, 0, kWidth, kHeight, false);
+        pxa_board_performance_draw_rgb565(logical, width, height, width,
+            0, 0, width, height, false);
+    if (rotation) doit_s31::RotateFrame(logical, output, width, height, rotation);
 #if PXA_DOIT_S31_PANEL_DIAGNOSTICS
     b->PanelDiagnosticDraw(output);
 #endif
@@ -230,11 +275,11 @@ void Board::Flush(lv_display_t* display, const lv_area_t*, uint8_t* data) {
         ESP_LOGE(kTag, "RGB presentation failed: %s", esp_err_to_name(result));
         abort(); // Buffer ownership is unknown after a failed presentation.
     }
-    // S31 RGB emits a link-switch completion only after a submission. It is
-    // distinct from the periodic VSYNC used for scan timestamps and fences.
+    // The GDMA link switch releases the old native buffer for the next flush.
     if (xSemaphoreTake(b->frame_done_, pdMS_TO_TICKS(200)) != pdTRUE) {
-        ESP_LOGE(kTag, "RGB buffer handoff stalled"); abort();
+        ESP_LOGE(kTag, "RGB DMA link switch stalled"); abort();
     }
+    b->submitted_ = next;
     portENTER_CRITICAL(&b->scan_lock_);
     const uint32_t fence = b->scan_clock_.Fence();
     portEXIT_CRITICAL(&b->scan_lock_);
@@ -259,6 +304,12 @@ bool IRAM_ATTR Board::FrameComplete(esp_lcd_panel_handle_t, const esp_lcd_rgb_pa
     BaseType_t woken = pdFALSE;
     xSemaphoreGiveFromISR(b->frame_done_, &woken);
     return woken == pdTRUE;
+}
+
+void IRAM_ATTR Board::TouchIrq(void* task) {
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(task), &woken);
+    if (woken) portYIELD_FROM_ISR();
 }
 
 void Board::ApplyBacklight() {
@@ -318,13 +369,82 @@ void Board::InitialFrame() {
     lv_unlock(); Unlock();
 }
 
+bool Board::WaitTouchBlank(uint32_t transfer_us, uint32_t* ends_at_us) {
+    const int64_t deadline = esp_timer_get_time() + 100000;
+    do {
+        portENTER_CRITICAL(&scan_lock_);
+        const auto timing = scan_clock_.Latest();
+        portEXIT_CRITICAL(&scan_lock_);
+        // Two regular VSYNCs are needed before using the measured frame period.
+        // The bounds also cover the board's 20–36 MHz diagnostic PCLK settings.
+        if (timing.period_us < 12000 || timing.period_us > 31500 ||
+            timing.frame == touch_used_frame_) {
+            vTaskDelay(1);
+            continue;
+        }
+        const auto window = doit_s31::TouchBlankWindow(timing.period_us, transfer_us);
+        if (!window.start_us) return false;
+        const uint32_t age = uint32_t(esp_timer_get_time()) - timing.timestamp_us;
+        if (window.Allows(age)) {
+            touch_used_frame_ = timing.frame;
+            if (ends_at_us) *ends_at_us = timing.timestamp_us + window.end_us;
+            return true;
+        }
+        if (age >= window.start_us) {
+            vTaskDelay(1);
+        } else if (window.start_us - age > 1500) {
+            vTaskDelay(pdMS_TO_TICKS((window.start_us - age - 500) / 1000));
+        } else {
+            esp_rom_delay_us(10);
+        }
+    } while (esp_timer_get_time() < deadline);
+    return false;
+}
+
 bool Board::TouchRead(uint16_t reg, uint8_t* output, size_t size) {
-    // Use Protocol A's STOP between setting the 16-bit register and read.
-    // esp_lcd's generic I2C adapter uses a repeated START instead.
+    return WaitTouchBlank(doit_s31::TouchReadTimeUs(size)) && TouchReadInWindow(reg, output, size);
+}
+
+bool Board::TouchReadInWindow(uint16_t reg, uint8_t* output, size_t size) {
+    // Protocol A selects the 16-bit register with a STOP before a separate read.
     const uint8_t address[] = {uint8_t(reg >> 8), uint8_t(reg)};
-    if (i2c_master_transmit(touch_io_, address, sizeof(address), 20) != ESP_OK) return false;
-    esp_rom_delay_us(5); // Standard-mode tBUF, also required after STOP.
-    return i2c_master_receive(touch_io_, output, size, 20) == ESP_OK;
+    const auto selected = i2c_master_transmit(touch_io_, address, sizeof(address), kTouchTimeoutMs);
+    esp_rom_delay_us(5);
+    if (selected != ESP_OK) return false;
+    const auto received = i2c_master_receive(touch_io_, output, size, kTouchTimeoutMs);
+    esp_rom_delay_us(5);
+    return received == ESP_OK;
+}
+
+bool Board::TouchWaitNormal(uint8_t& status) {
+    const int64_t deadline = esp_timer_get_time() + 1000000;
+    do {
+        status = 0xff;
+        if (TouchRead(1, &status, 1)) {
+            if (status == 0) return true;
+            if (status != 1 && status != 3 && status != 5 && status != 6) return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    } while (esp_timer_get_time() < deadline);
+    return false;
+}
+
+bool Board::TouchWake(uint8_t expected_status) {
+    if (expected_status != 3 && expected_status != 5 && expected_status != 6) return false;
+    uint8_t previous = 0;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        uint8_t status, control;
+        if (!TouchRead(1, &status, 1) || status != expected_status ||
+            !TouchRead(2, &control, 1) || (control & ~0x20) != 0x02 ||
+            (attempt && control != previous)) return false;
+        previous = control;
+    }
+    // Clear PowerDown once, preserving ProximityEnable and leaving RESET clear.
+    const uint8_t command[] = {0, 2, uint8_t(previous & 0x20)};
+    if (!WaitTouchBlank(doit_s31::TouchReadTimeUs(sizeof(command)))) return false;
+    const auto result = i2c_master_transmit(touch_io_, command, sizeof(command), kTouchTimeoutMs);
+    esp_rom_delay_us(5);
+    return result == ESP_OK;
 }
 
 bool Board::Touch() {
@@ -334,66 +454,126 @@ bool Board::Touch() {
     bus_config.glitch_ignore_cnt = 7; bus_config.flags.enable_internal_pullup = true;
     // SPI initialization is finished and CS remains high before this bus owns GPIO0/1.
     if (i2c_new_master_bus(&bus_config, &bus_) != ESP_OK) return false;
-    const gpio_config_t irq = {.pin_bit_mask = 1ULL << 38, .mode = GPIO_MODE_INPUT,
+    const gpio_config_t irq = {.pin_bit_mask = 1ULL << kTouchIrq, .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE};
-    if (gpio_config(&irq) != ESP_OK) return false;
-    if (i2c_master_probe(bus_, 0x55, 20) != ESP_OK) {
-        ESP_LOGW(kTag, "ST7102 touch at 0x55 did not ACK; check the separate JP4 cable");
-        for (unsigned address : {0x14u, 0x18u, 0x38u, 0x5du})
-            if (i2c_master_probe(bus_, address, 20) == ESP_OK)
-                ESP_LOGI(kTag, "Shared I2C0 ACK: 0x%02x", address);
+    if (gpio_config(&irq) != ESP_OK || !gpio_get_level(GPIO_NUM_9) ||
+        !gpio_get_level(GPIO_NUM_61)) return false;
+    if (!WaitTouchBlank(doit_s31::TouchReadTimeUs(0))) {
+        ESP_LOGW(kTag, "No RGB blanking window for the ST7102 touch probe");
+        return false;
+    }
+    if (i2c_master_probe(bus_, kTouchAddress, 30) != ESP_OK) {
+        ESP_LOGW(kTag, "ST7102 touch at 0x55 did not ACK in RGB blanking");
         return false;
     }
     i2c_device_config_t device{};
     device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-    device.device_address = 0x55; device.scl_speed_hz = 100000;
+    device.device_address = kTouchAddress;
+    device.scl_speed_hz = doit_s31::kTouchBusHz;
     device.scl_wait_us = 10000;
     if (i2c_master_bus_add_device(bus_, &device, &touch_io_) != ESP_OK) return false;
-    // Do not pulse RESET: GPIO9 is shared with the running display.
-    uint8_t status = 0xff;
-    bool ready = false;
-    for (unsigned attempt = 0; attempt < 25; ++attempt) {
-        if (TouchRead(1, &status, 1) && status == 0) { ready = true; break; }
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    if (!ready) {
+
+    uint8_t status;
+    if (!TouchWaitNormal(status) && (!TouchWake(status) || !TouchWaitNormal(status))) {
         ESP_LOGW(kTag, "ST7102 touch not ready, status=0x%02x (device=%u error=%u)",
             status, status & 15, status >> 4);
         return false;
     }
-    uint8_t info[16]{};
-    if (!TouchRead(0, info, sizeof(info))) {
-        ESP_LOGW(kTag, "ST7102 touch identity read failed");
-        return false;
-    }
-    touch_slots_ = info[9];
-    const unsigned width = (info[5] & 0x3f) * 256u + info[6];
-    const unsigned height = (info[7] & 0x3f) * 256u + info[8];
-    ESP_LOGI(kTag, "ST7102 touch FW %02x, revision %02x%02x%02x%02x, range %ux%u",
-        info[0], info[12], info[13], info[14], info[15], width, height);
-    if (info[1] || !touch_slots_ || touch_slots_ > doit_s31::kTouchPointers ||
-        width != kWidth || height != kHeight) {
-        ESP_LOGW(kTag, "ST7102 touch identity invalid: status=0x%02x, slots=%u", info[1], touch_slots_);
-        return false;
-    }
-    touch_ = true;
-    touch_success_ms_ = lv_tick_get();
-    ESP_LOGI(kTag, "ST7102 touch ready at I2C0 0x55: %u independent fingers", touch_slots_);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    uint8_t current[12]{};
-    if (TouchRead(0, current, sizeof(current)) &&
-        current[0] == info[0] && current[1] == 0 &&
-        current[10] == info[10] && current[11] == info[11])
-        ESP_LOGW(kTag, "Touch interface responds but sensing counter is unchanged; check module FW/CFG and shared reset");
-    for(int i=0;i<5;i++){
-        vTaskDelay(pdMS_TO_TICKS(2000));
-        if (TouchRead(0, current, sizeof(current))){
-            ESP_LOGW(kTag, "0A: %02x, 0B: %02x", current[10], current[11]);
-        }else{
-            ESP_LOGW(kTag, "%d read failed", i);
+
+    uint8_t info[16]{}, chip = 0, capabilities = 0;
+    bool valid = false;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        uint8_t repeat[16], repeated_chip, repeated_capabilities;
+        if (TouchRead(0, info, sizeof(info)) && info[1] == 0 &&
+            TouchRead(0, repeat, sizeof(repeat)) &&
+            std::equal(info, info + 10, repeat) && std::equal(info + 12, info + 16, repeat + 12) &&
+            TouchRead(0xf4, &chip, 1) && chip && chip != 0xff &&
+            TouchRead(0xf0, &capabilities, 1) && (capabilities & 0x10) &&
+            TouchRead(0xf4, &repeated_chip, 1) && repeated_chip == chip &&
+            TouchRead(0xf0, &repeated_capabilities, 1) && repeated_capabilities == capabilities) {
+            valid = true;
+            break;
         }
     }
+    touch_slots_ = info[9];
+    touch_width_ = uint16_t((info[5] & 0x3f) << 8 | info[6]);
+    touch_height_ = uint16_t((info[7] & 0x3f) << 8 | info[8]);
+    if (!valid || !touch_slots_ || touch_slots_ > doit_s31::kTouchPointers ||
+        touch_width_ < 2 || touch_height_ < 2) {
+        ESP_LOGW(kTag, "ST7102 touch identity invalid: status=0x%02x chip=0x%02x capabilities=0x%02x slots=%u",
+            info[1], chip, capabilities, touch_slots_);
+        return false;
+    }
+    ESP_LOGI(kTag, "ST7102 touch ready: I2C0 0x55 400kHz in RGB blanking, chip=0x%02x FW=%02x revision=%02x%02x%02x%02x range=%ux%u slots=%u",
+        chip, info[0], info[12], info[13], info[14], info[15], touch_width_, touch_height_, touch_slots_);
     return true;
+}
+
+void Board::TouchLoop() {
+    uint32_t reads = 0, errors = 0, reports = 0, same_frame_reports = 0;
+    const uint32_t report_time_us = doit_s31::TouchReadTimeUs(5 + 7 * touch_slots_);
+    const uint32_t pair_time_us = doit_s31::TouchReadTimeUs(1) + report_time_us;
+    int64_t health_us = 0;
+    for (;;) {
+        if (gpio_get_level(kTouchIrq)) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+        if (gpio_get_level(kTouchIrq)) {
+            const int64_t now = esp_timer_get_time();
+            if (now - health_us >= 10000000) {
+                health_us = now;
+                uint8_t status = 0xff, scan[2]{};
+                const bool ok = TouchRead(1, &status, 1) && status == 0 &&
+                                TouchRead(0x0a, scan, sizeof(scan));
+                ESP_LOGI(kTag, "Touch: IRQ=%d status=0x%02x scan=%u read=%d polls=%lu errors=%lu reports=%lu same_frame=%lu",
+                    gpio_get_level(kTouchIrq), status, unsigned(scan[0]) * 256 + scan[1], ok,
+                    (unsigned long)reads, (unsigned long)errors, (unsigned long)reports,
+                    (unsigned long)same_frame_reports);
+            }
+            continue;
+        }
+
+        uint8_t status, header = 0;
+        uint32_t blank_ends_at = 0;
+        const bool paired = WaitTouchBlank(pair_time_us, &blank_ends_at);
+        bool ok = (paired ? TouchReadInWindow(1, &status, 1) : TouchRead(1, &status, 1)) && status == 0;
+        bool same_frame = false;
+        doit_s31::TouchReport report;
+        if (ok) {
+            if (gpio_get_level(kTouchIrq)) continue;
+            ++reads;
+            ok = doit_s31::ReadTouch([&](uint16_t reg, uint8_t* data, size_t size) {
+                // Recheck the remaining budget after I2C and IRQ handling.
+                const int32_t remaining_us = int32_t(blank_ends_at - uint32_t(esp_timer_get_time()));
+                same_frame = paired && remaining_us >= int32_t(report_time_us);
+                const bool read_ok = same_frame ? TouchReadInWindow(reg, data, size) : TouchRead(reg, data, size);
+                if (!read_ok) return false;
+                header = data[0];
+                return true;
+            }, touch_slots_, touch_width_, touch_height_, report);
+        }
+        const bool coordinates = ok && (header & 8);
+        if (coordinates) {
+            ++reports;
+            if (same_frame) ++same_frame_reports;
+            for (auto& contact : report) {
+                contact.x = uint32_t(contact.x) * (kWidth - 1) / (touch_width_ - 1);
+                contact.y = uint32_t(contact.y) * (kHeight - 1) / (touch_height_ - 1);
+            }
+        }
+        const uint32_t now_ms = esp_timer_get_time() / 1000;
+        portENTER_CRITICAL(&touch_lock_);
+        touch_failed_ = !ok;
+        if (ok) touch_success_ms_ = now_ms;
+        if (coordinates) {
+            if (touch_pending_count_ == touch_pending_.size()) {
+                touch_pending_count_ = 0;
+                touch_overflow_ = true;
+            }
+            touch_pending_[touch_pending_count_++] = report;
+        }
+        portEXIT_CRITICAL(&touch_lock_);
+        if (coordinates) xSemaphoreGive(input_ready_);
+        if (!ok) ++errors;
+    }
 }
 
 bool Board::Pointers() {
@@ -426,24 +606,71 @@ void Board::CancelPointers() {
 }
 
 void Board::Sd() {
+    constexpr char path[] = CONFIG_PXA_MOUNT_POINT "/sdcard";
     const gpio_config_t power = {.pin_bit_mask = 1ULL << doit_s31::kSdPower, .mode = GPIO_MODE_OUTPUT};
-    if (gpio_config(&power) != ESP_OK || gpio_set_level(gpio_num_t(doit_s31::kSdPower), 0) != ESP_OK) return;
-    vTaskDelay(pdMS_TO_TICKS(50));
+    if (gpio_config(&power) != ESP_OK || gpio_set_level(gpio_num_t(doit_s31::kSdPower), 0) != ESP_OK) {
+        ESP_LOGW(kTag, "SD card power GPIO could not be enabled");
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
     // Card detect is unconnected. Probe once, preserve contents on mount failure.
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    host.slot = SDMMC_HOST_SLOT_0; host.max_freq_khz = 20000;
+    host.slot = SDMMC_HOST_SLOT_0;
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    // ESP32-S31 slot 0 uses the fixed IOMUX pins wired to the card socket.
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.width = 4; slot.clk = GPIO_NUM_24; slot.cmd = GPIO_NUM_25;
-    slot.d0 = GPIO_NUM_20; slot.d1 = GPIO_NUM_21; slot.d2 = GPIO_NUM_22; slot.d3 = GPIO_NUM_23;
-    slot.cd = GPIO_NUM_NC;
+    slot.width = 4;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
     const esp_vfs_fat_sdmmc_mount_config_t mount = {.format_if_mount_failed = false,
         .max_files = 8, .allocation_unit_size = 16384};
     sdmmc_card_t* card = nullptr;
-    const auto result = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mount, &card);
+    const auto result = esp_vfs_fat_sdmmc_mount(path, &host, &slot, &mount, &card);
     if (result == ESP_OK) {
-        const auto registered = pxa_board::RegisterSdVolume("/sdcard", card);
-        ESP_LOGI(kTag, "SDMMC0 volume: %ld", long(registered));
+        const auto registered = pxa_board::RegisterSdVolume(path, card);
+        ESP_LOGI(kTag, "SDMMC0 volume at %s: %ld", path, long(registered));
+        if (registered != PXA_STATUS_OK && esp_vfs_fat_sdcard_unmount(path, card) != ESP_OK)
+            ESP_LOGW(kTag, "Failed to unmount unregistered SD card");
     } else ESP_LOGW(kTag, "SD card unavailable (%s); contents preserved", esp_err_to_name(result));
+}
+
+bool Board::SetRotation(uint8_t rotation) {
+    if (rotation > 3 || !display_) return false;
+    if (rotation == rotation_) return true;
+    if (rotation && !rotation_pixels_) {
+        rotation_pixels_ = static_cast<uint16_t*>(heap_caps_aligned_alloc(64, kBytes,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!rotation_pixels_) return false;
+    }
+
+    while (pending_count_) { WaitScan(); CollectCompletions(); }
+    CancelPointers();
+    touch_blocked_ = touch_blocked_ || pressed_;
+    portENTER_CRITICAL(&touch_lock_);
+    if (touch_pending_count_) {
+        // Keep the latest physical state and discard earlier gesture samples.
+        touch_pending_[0] = touch_pending_[touch_pending_count_ - 1];
+        touch_pending_count_ = 1;
+        touch_blocked_ = true;
+    }
+    portEXIT_CRITICAL(&touch_lock_);
+    for (auto* pointer : pointers_) lv_indev_reset(pointer, nullptr);
+    if (takeover_) takeover_(takeover_context_);
+
+    // LVGL and input use logical coordinates. The panel always scans native rows.
+    rotation_ = rotation;
+    uint16_t width, height;
+    DisplaySize(&width, &height);
+    lv_display_set_resolution(display_, width, height);
+    lv_display_set_buffers(display_, rotation ? rotation_pixels_ : frames_[submitted_ ^ 1u],
+        rotation ? nullptr : frames_[submitted_], kBytes, LV_DISPLAY_RENDER_MODE_FULL);
+    if (!rotation) {
+        heap_caps_free(rotation_pixels_);
+        rotation_pixels_ = nullptr;
+    }
+    frame_valid_ = false;
+    surface_dirty_ = true;
+    xSemaphoreGive(input_ready_);
+    return true;
 }
 
 bool Board::Wake() {
@@ -453,59 +680,57 @@ bool Board::Wake() {
     return woke;
 }
 void Board::Input() {
-    const uint32_t now = lv_tick_get();
-    if (touch_ && touch_slots_ && now - touch_poll_ms_ >=
-        (gpio_get_level(GPIO_NUM_38) == 0 ? 5u : 10u)) {
-        touch_poll_ms_ = now;
-        auto report = physical_;
-        ++touch_reads_;
-        const bool ok = doit_s31::ReadTouch([this](int reg, uint8_t* p, size_t n) {
-            if (!TouchRead(uint16_t(reg), p, n)) return false;
-            if (reg == 0x10) {
-                touch_header_ = *p;
-                if (*p & 8) ++touch_reports_;
-            }
-            return true;
-        }, touch_slots_, kWidth, kHeight, report);
-        if (ok) {
-            touch_success_ms_ = now;
-            const bool any = std::any_of(report.begin(), report.end(),
-                [](const auto& p) { return p.pressed; });
-            const auto count = std::count_if(report.begin(), report.end(),
-                [](const auto& p) { return p.pressed; });
-            const auto previous_count = std::count_if(physical_.begin(), physical_.end(),
-                [](const auto& p) { return p.pressed; });
-            if (count != previous_count) {
-                const auto first = std::find_if(report.begin(), report.end(), [](const auto& p) { return p.pressed; });
-                ESP_LOGI(kTag, "Physical touch contacts: %u, first=%u,%u", unsigned(count),
-                    first == report.end() ? 0 : first->x, first == report.end() ? 0 : first->y);
-            }
-            if (any && !pressed_) {
-                CancelPointers();
-                if (takeover_) takeover_(takeover_context_);
-                touch_blocked_ = Wake() || touch_blocked_;
-            }
-            if (any) Wake();
-            else touch_blocked_ = false;
-            if (!touch_blocked_) for (unsigned id = 0; id < report.size(); ++id) {
-                const auto& p = report[id];
-                const auto& previous = physical_[id];
-                if ((p.pressed || previous.pressed) &&
-                    !samples_.Push(id, p.pressed ? p.x : previous.x,
-                        p.pressed ? p.y : previous.y, p.pressed)) {
-                    CancelPointers(); touch_blocked_ = any; break;
-                }
-            }
-            physical_ = report; pressed_ = any;
-        } else {
-            ++touch_errors_;
-            if (pressed_ && now - touch_success_ms_ >= 150) {
-                CancelPointers(); physical_ = {}; pressed_ = false; touch_blocked_ = true;
-                ESP_LOGW(kTag, "Touch read timed out; all fingers cancelled until release");
-            }
-        }
+    decltype(touch_pending_) reports;
+    portENTER_CRITICAL(&touch_lock_);
+    const size_t count = touch_pending_count_;
+    std::copy_n(touch_pending_.begin(), count, reports.begin());
+    touch_pending_count_ = 0;
+    const bool overflow = touch_overflow_;
+    touch_overflow_ = false;
+    const bool failed = touch_failed_;
+    const uint32_t success_ms = touch_success_ms_;
+    portEXIT_CRITICAL(&touch_lock_);
+    if (overflow) {
+        CancelPointers(); physical_ = {}; pressed_ = false; touch_blocked_ = true;
     }
+    for (size_t index = 0; index < count; ++index) ApplyTouch(reports[index]);
+    if (failed && pressed_ && lv_tick_get() - success_ms >= 150) {
+        CancelPointers(); physical_ = {}; pressed_ = false; touch_blocked_ = true;
+        ESP_LOGW(kTag, "Touch read timed out; all fingers cancelled until release");
+    }
+}
 
+void Board::ApplyTouch(const doit_s31::TouchReport& report) {
+    const auto count = std::count_if(report.begin(), report.end(),
+        [](const auto& p) { return p.pressed; });
+    const auto previous_count = std::count_if(physical_.begin(), physical_.end(),
+        [](const auto& p) { return p.pressed; });
+    if (count != previous_count) {
+        const auto first = std::find_if(report.begin(), report.end(), [](const auto& p) { return p.pressed; });
+        ESP_LOGI(kTag, "Physical touch contacts: %u, first=%u,%u", unsigned(count),
+            first == report.end() ? 0 : first->x, first == report.end() ? 0 : first->y);
+    }
+    const bool any = count != 0;
+    if (any && !pressed_) {
+        CancelPointers();
+        if (takeover_) takeover_(takeover_context_);
+        touch_blocked_ = Wake() || touch_blocked_;
+    }
+    if (any) Wake();
+    else touch_blocked_ = false;
+    if (!touch_blocked_) for (unsigned id = 0; id < report.size(); ++id) {
+        const auto& p = report[id];
+        const auto& previous = physical_[id];
+        if (!p.pressed && !previous.pressed) continue;
+        const auto& position = p.pressed ? p : previous;
+        uint32_t x, y;
+        pxa_display_native_to_logical(kWidth, kHeight, rotation_, position.x, position.y, &x, &y);
+        if (!samples_.Push(id, x, y, p.pressed)) {
+            CancelPointers(); touch_blocked_ = any; break;
+        }
+        lv_timer_ready(lv_indev_get_read_timer(pointers_[id]));
+    }
+    physical_ = report; pressed_ = any;
 }
 #if PXA_DOIT_S31_PANEL_DIAGNOSTICS
 void Board::PanelDiagnosticDraw(uint16_t* output) {
@@ -588,17 +813,10 @@ void Board::Loop() {
                 static_cast<unsigned long>(stats.scans), static_cast<unsigned long>(stats.delayed),
                 static_cast<unsigned long>(stats.max_interval_us), missed_surfaces_);
             missed_surfaces_ = 0;
-            if (touch_) {
-                uint8_t info[16]{};
-                const bool valid = TouchRead(0, info, sizeof(info));
-                ESP_LOGI(kTag, "Touch: IRQ=%d status=0x%02x control=0x%02x scan=%u read=%d header=0x%02x polls=%lu errors=%lu reports=%lu",
-                    gpio_get_level(GPIO_NUM_38), info[1], info[2], unsigned(info[10])*256+info[11], valid, touch_header_,
-                    (unsigned long)touch_reads_, (unsigned long)touch_errors_, (unsigned long)touch_reports_);
-            }
         }
         const uint32_t delay = lv_timer_handler();
         lv_unlock(); Unlock();
-        vTaskDelay(pdMS_TO_TICKS(std::max<uint32_t>(1, std::min<uint32_t>(delay, 10))));
+        (void)xSemaphoreTake(input_ready_, pdMS_TO_TICKS(std::max<uint32_t>(1, std::min<uint32_t>(delay, 10))));
     }
 }
 void Board::Attach(pxsys_standard_system_t* system, pxsys_reference_lvgl_t* ui) {
@@ -661,9 +879,11 @@ bool Board::Capture(uint16_t* pixels, size_t count, bool after, pxadb::TestContr
     CollectCompletions();
     while (pending_count_) { WaitScan(); CollectCompletions(); }
     if (frame_valid_) {
-        std::memcpy(pixels, frames_[front_], kBytes);
+        uint16_t width, height;
+        DisplaySize(&width, &height);
+        doit_s31::RotateFrame(frames_[front_], pixels, kWidth, kHeight, (4 - rotation_.load()) & 3);
         if (info) {
-            info->width = kWidth; info->height = kHeight; info->stride_bytes = kWidth * 2;
+            info->width = width; info->height = height; info->stride_bytes = width * 2;
             info->frame_id = completed_; info->completed_timestamp_us = completed_us_;
             info->source = "st7102-rgb-completed";
         }
@@ -675,6 +895,9 @@ bool Board::Diagnostics() {
     pxadb::TestControlAdapter adapter;
     adapter.context = this; adapter.width = kWidth; adapter.height = kHeight;
     adapter.max_pointers = doit_s31::kTouchPointers;
+    adapter.display_size = [](void* c, uint16_t* width, uint16_t* height) {
+        static_cast<Board*>(c)->DisplaySize(width, height);
+    };
     adapter.route_pointer_down = [](void* c) {
         auto* b = static_cast<Board*>(c);
         if (!b->Lock(1000)) return false;
@@ -682,8 +905,10 @@ bool Board::Diagnostics() {
     };
     adapter.inject_pointer = [](void* c, uint8_t id, uint16_t x, uint16_t y, bool down) {
         auto* b = static_cast<Board*>(c);
-        if (id >= doit_s31::kTouchPointers || x >= kWidth || y >= kHeight || !b->Lock(1000)) return false;
-        const bool accepted = !b->pressed_ && b->samples_.Push(id, x, y, down);
+        if (id >= doit_s31::kTouchPointers || !b->Lock(1000)) return false;
+        uint16_t width, height;
+        b->DisplaySize(&width, &height);
+        const bool accepted = x < width && y < height && !b->pressed_ && b->samples_.Push(id, x, y, down);
         b->Unlock(); return accepted;
     };
     adapter.cancel_pointer = [](void* c, uint8_t id) {
@@ -715,7 +940,8 @@ const pxa_board_port_t port = {
     .initialize = [](void*) { return board.Initialize(); },
     .display = [](void*) { return board.display(); },
     .display_profile = [](void*, pxsys_display_profile_t* p) {
-        pxsys_display_profile_init(p, kWidth, kHeight); p->density_dpi = 198;
+        pxsys_display_profile_init(p, kWidth, kHeight);
+        p->density_dpi = 240;
         p->shape = PXSYS_DISPLAY_SHAPE_RECTANGLE;
     },
     .set_network_enabled = [](void*, pxsys_network_type_t type, uint8_t on) {
@@ -734,6 +960,9 @@ const pxa_board_port_t port = {
     .idle_screen_off = [](void*) { board.ScreenOff(); },
     .lock_display = [](void*, uint32_t ms) { return board.Lock(ms); },
     .unlock_display = [](void*) { board.Unlock(); },
+    .supported_rotations = 0x0f,
+    .set_display_rotation = [](void*, uint8_t rotation) { return board.SetRotation(rotation); },
+    .wake_for_gamepad = [](void*) { return board.Wake(); },
 };
 }
 extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&port); }

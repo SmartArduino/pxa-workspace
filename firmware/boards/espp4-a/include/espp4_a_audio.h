@@ -26,6 +26,11 @@ private:
     std::atomic<uint8_t> volume_{60};
     bool output_failed_ = false;
     bool signal_logged_ = false;
+#if PXA_ESPP4_RT_PXA
+    void LogPlaybackSignals();
+    bool pa_enabled_ = false;
+    unsigned playback_probe_frames_ = 4;
+#endif
     int16_t stereo_[640]{};
     int16_t input_[640]{};
     PxaAudioOutput output_;

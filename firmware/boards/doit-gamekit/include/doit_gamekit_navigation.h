@@ -1,9 +1,9 @@
 #pragma once
 #include "doit_gamekit_config.h"
+#include "pxa_board_common/lvgl_key_focus.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <lvgl.h>
 #include "src/misc/lv_event_private.h"
@@ -405,22 +405,19 @@ private:
         }
         lv_obj_t* best = nullptr;
         uint32_t best_button = LV_BUTTONMATRIX_BUTTON_NONE;
-        int64_t best_score = std::numeric_limits<int64_t>::max();
-        const bool horizontal = key == LV_KEY_LEFT || key == LV_KEY_RIGHT;
+        pxa_board_common::DirectionalFocusRank best_rank{true, true, std::numeric_limits<int64_t>::max()};
+        const bool vertical = key == LV_KEY_UP || key == LV_KEY_DOWN;
+        auto* current_scroll = vertical ? ScrollOwner(current) : nullptr;
         auto consider = [&](lv_obj_t* candidate, const lv_area_t& to, uint32_t button) {
             if (candidate == current && (!IsMatrix(current) ||
                 button == lv_buttonmatrix_get_selected_button(current))) return;
-            int64_t dx = int64_t(to.x1) + to.x2 - from.x1 - from.x2;
-            int64_t dy = int64_t(to.y1) + to.y2 - from.y1 - from.y2;
-            if ((key == LV_KEY_LEFT && dx >= 0) || (key == LV_KEY_RIGHT && dx <= 0) ||
-                (key == LV_KEY_UP && dy >= 0) || (key == LV_KEY_DOWN && dy <= 0)) return;
-            dx = std::abs(dx); dy = std::abs(dy);
-            const bool overlap = horizontal ? to.y1 <= from.y2 && to.y2 >= from.y1 :
-                                              to.x1 <= from.x2 && to.x2 >= from.x1;
-            const bool same_scroll = ScrollOwner(current) == ScrollOwner(candidate);
-            const int64_t score = (horizontal ? dx + dy * 4 : dy + dx * 4) +
-                (overlap ? 0 : 100000) + (same_scroll ? 0 : 1000000);
-            if (score < best_score) { best_score = score; best = candidate; best_button = button; }
+            pxa_board_common::DirectionalFocusRank rank;
+            const bool same_scroll = !vertical || current_scroll == ScrollOwner(candidate);
+            if (pxa_board_common::RankDirectionalFocus(from, to, key, same_scroll, rank) && rank < best_rank) {
+                best_rank = rank;
+                best = candidate;
+                best_button = button;
+            }
         };
         for (size_t i = 0; i < count_; ++i) {
             auto* candidate = candidates_[i];

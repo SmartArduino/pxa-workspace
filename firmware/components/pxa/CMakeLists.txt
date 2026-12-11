@@ -33,6 +33,8 @@ set(PXA_SRCS
     "src/package/pxa_package_disabled_policy.c"
     "src/package/pxa_esp_package_icon.c"
     "src/package/pxa_esp_package_policy.c"
+    "src/package/pxa_esp_card_apps.c"
+    "src/package/pxa_esp_card_home.c"
     "src/package/pxa_esp_package_store.c"
     "src/package/pxa_esp_transfer_receipt.c"
     "src/package/pxa_esp_app_transfer.c"
@@ -56,6 +58,7 @@ set(PXA_SRCS
     "src/ui/pxa_esp_system_overlay.c"
     "src/ui/pxa_esp_directory_picker.c"
     "src/ui/pxa_esp_install_dialog.c"
+    "src/ui/pxa_esp_card_dialog.c"
     "src/ui/pxa_esp_store_result.c")
 
 # Product extension: absent from libpxa and the standard service inventory.
@@ -80,7 +83,7 @@ if(PXA_BUILTIN_AUDIO_OUTPUT)
         "src/services/pxa_audio_output.cc"
         "src/services/pxa_codec_memory.cc")
     if(PXA_BOARD STREQUAL "esp-mosaico" OR PXA_BOARD STREQUAL "espp4-a" OR
-       PXA_BOARD STREQUAL "doit-gamekit-2")
+       PXA_BOARD STREQUAL "doit-gamekit-2" OR PXA_BOARD STREQUAL "esp32s31-korvo-1")
         list(APPEND PXA_SRCS "src/services/pxa_esp_encoded_audio.cc")
         set(PXA_HAS_ENCODED_AUDIO ON)
     endif()
@@ -243,7 +246,7 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC
     PXA_ENABLE_LEGACY_CONTAINER=$<BOOL:${CONFIG_PXA_ENABLE_LEGACY_CONTAINER}>
     PXA_ENABLE_PERMISSIONS=$<BOOL:${CONFIG_PXA_ENABLE_PERMISSIONS}>)
-if(PXA_BOARD STREQUAL "espp4-a" AND CONFIG_SPIRAM)
+if(PXA_BOARD MATCHES "^(espp4-a|esp32s31-korvo-1)$" AND CONFIG_SPIRAM)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESP_HTTP_REUSE=1)
 endif()
 if(PXA_BOARD MATCHES "^(espp4-a|doit-rt-pxa)$")
@@ -253,7 +256,7 @@ if(PXA_HAS_ENCODED_AUDIO OR PXA_BOARD MATCHES "^(espp4-a|esp-mosaico)$")
     # Encoded playback opens the buffered PCM provider, which requires 24 slots.
     target_compile_definitions(${COMPONENT_LIB} PUBLIC PXA_AUDIO_MIXER_PACKETS=24)
 endif()
-if(PXA_BOARD STREQUAL "espp4-a" OR PXA_BOARD STREQUAL "esp-mosaico")
+if(PXA_BOARD MATCHES "^(espp4-a|esp-mosaico|esp32s31-korvo-1)$")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_NATIVE_ALPHA_CANVAS_REFRESH=1)
 endif()
 if(PXA_HAS_ENCODED_AUDIO)
@@ -307,6 +310,18 @@ endif()
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32S31 OR CONFIG_IDF_TARGET_ESP32P4)
     include("${PXSYS_ROOT}/platforms/esp-idf/cmake/pxsys_wamr.cmake")
     pxsys_configure_wamr_esp_idf(__idf_wamr)
+endif()
+
+if(PXA_BOARD STREQUAL "sensecap-watcher" AND CONFIG_COMPILER_OPTIMIZATION_PERF)
+    # ESP-IDF appends its -O2 after WAMR's release flags. Set the effective
+    # level on the call path only, keeping the other runtime files at -O2.
+    idf_component_get_property(PXA_WAMR_DIR wamr COMPONENT_DIR)
+    set_property(SOURCE
+        "${PXA_WAMR_DIR}/core/iwasm/aot/aot_runtime.c"
+        "${PXA_WAMR_DIR}/core/iwasm/common/wasm_runtime_common.c"
+        TARGET_DIRECTORY __idf_wamr APPEND PROPERTY COMPILE_OPTIONS "-O3")
+    set_property(SOURCE "${PXA_C_CORE_ROOT}/adapters/wamr/pxa_wamr_engine.c"
+        APPEND PROPERTY COMPILE_OPTIONS "-O3")
 endif()
 
 # Optional product-owned namespace issuer policy. This is firmware input, never

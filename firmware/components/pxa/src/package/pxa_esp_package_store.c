@@ -57,6 +57,9 @@
 #include "pxa_esp_permission_store.h"
 #include "pxa_esp_package_trust.h"
 #include "pxa_esp_installations.h"
+#include "pxa_esp_card_apps.h"
+#include "pxa_esp_package_icon.h"
+#include "pxa_esp_host.h"
 #include "pxa_esp_publisher_directory.h"
 #include "pxa_esp_install_approval.h"
 #include "pxa_esp_resource_transfer.h"
@@ -120,9 +123,10 @@ typedef struct {
     uint64_t release_sequence;
     uint64_t staged_release_sequence;
     uint64_t mount_epoch,install_generation,data_generation;
+    uint64_t metadata_revision;
     uint8_t install_id[16];
     uint8_t manifest_sha256[32];
-    uint8_t volume_local,ambiguous,archived,managed_media;
+    uint8_t volume_local,ambiguous,archived,managed_media,card_app,card_verified;
     uint8_t permission_summary_known;
     uint64_t granted_permissions;
     uint32_t builtin_scan_generation;
@@ -141,10 +145,10 @@ typedef struct {
     uint8_t has_private_data;
     uint8_t input_method;
     uint32_t file_view_types;
+    uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
 } pxa_esp_package_entry_t;
 
 typedef struct {
-    uint8_t initialized;
     uint8_t legacy_ready;
     bool transfer_cleanup_pending;
     pxa_app_locators_t locators;
@@ -160,6 +164,7 @@ typedef struct {
     pxa_esp_package_entry_t *entries;
     size_t entry_count;
     size_t entry_capacity;
+    uint64_t catalogued_volumes[PXA_ESP_STORAGE_MAX_VOLUMES];
     char state_root[PXA_ESP_PACKAGE_MAX_PATH];
     char packages_root[PXA_ESP_PACKAGE_MAX_PATH];
     char data_root[PXA_ESP_PACKAGE_MAX_PATH];
@@ -169,16 +174,21 @@ typedef struct {
     SemaphoreHandle_t transaction_lock;
     SemaphoreHandle_t sync_lock;
     TaskHandle_t sync_task;
+    pxa_posix_ime_provider_t *card_ime;
+    uint64_t card_ime_epoch;
     TaskHandle_t reclaim_task;
     bool reclaim_requested;
     pxa_esp_package_store_sync_fn sync_callback;
     void *sync_callback_user_data;
     uint32_t builtin_scan_generation;
+    uint64_t last_metadata_revision;
     pxa_esp_installations_t *pending_volume_owner;
 } pxa_esp_package_store_t;
 
 static pxa_esp_package_store_t *g_store;
+static bool g_store_ready;
 static bool schedule_removed_home_reclamation(void);
+static pxa_status_t migrate_storage(const char *identity, char *root_out, size_t capacity);
 
 static int manifest_workspace_for_encoded(const uint8_t *encoded,
                                           size_t encoded_size,
@@ -186,7 +196,7 @@ static int manifest_workspace_for_encoded(const uint8_t *encoded,
                                           size_t *workspace_size_out);
 
 static bool store_is_initialized(void) {
-    return g_store != NULL && g_store->initialized;
+    return __atomic_load_n(&g_store_ready, __ATOMIC_ACQUIRE);
 }
 
 static bool allocate_store(void) {
@@ -579,6 +589,11 @@ static int parse_entry_manifest(const pxa_esp_package_entry_t *entry,
                          entry->root);
     if (path_size < 0 || (size_t)path_size >= sizeof(manifest_path)) return 0;
     if(!parse_manifest_file(manifest_path,manifest_out))return 0;
+    if(entry->card_app) {
+        uint8_t digest[32];pxa_bytes_t encoded=(*manifest_out)->encoded;
+        if(pxa_esp_mbedtls_sha256(encoded.data,encoded.size,digest)!=PXA_STATUS_OK ||
+           memcmp(digest,entry->manifest_sha256,32)) {*manifest_out=NULL;return 0;}
+    }
     return 1;
 }
 
@@ -726,7 +741,11 @@ static void update_installed_metadata(
     const pxa_package_manifest_t *manifest) {
     if (entry == NULL || manifest == NULL) return;
     entry->input_method = 0;
+    /* Discovery is single-owner. Subsequent installed-manifest reads here
+     * are serialized by the store transaction lock, including built-in scans. */
+    entry->metadata_revision = ++g_store->last_metadata_revision;
     entry->file_view_types = manifest->file_view_types;
+    entry->package_bytes = pxa_package_manifest_file_bytes(manifest);
     for (uint16_t i = 0; i < manifest->component_count; ++i)
         if (pxa_ime_is_provider(&manifest->components[i])) entry->input_method = 1;
     update_entry_metadata(entry, manifest);
@@ -983,6 +1002,250 @@ static void remove_entry_at(size_t index) {
     memmove(&g_store->entries[index], &g_store->entries[index + 1],
             (g_store->entry_count - index - 1u) * sizeof(g_store->entries[0]));
     --g_store->entry_count;
+}
+
+/* The original program stays in protected storage. Hash outside the catalog
+ * reader mutex, with private result buffers and the install transaction lease. */
+static pxa_status_t card_read_signed(const pxa_esp_card_candidate_t *item,bool full,
+    pxa_posix_installer_result_t *result,pxa_package_manifest_t **manifest) {
+    char path[PXA_ESP_PACKAGE_MAX_ASSET_PATH];
+    if(snprintf(path,sizeof(path),"%s/manifest.pxm",item->source)>=(int)sizeof(path))return PXA_STATUS_LIMIT_EXCEEDED;
+    struct stat st;
+    if(stat(path,&st)!=0)return errno==ENOENT || errno==ENOTDIR?PXA_STATUS_NOT_FOUND:PXA_STATUS_IO_ERROR;
+    if(!S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>PXA_ESP_SIGNED_MANIFEST_MAX_BYTES)return PXA_STATUS_DENIED;
+    size_t length=(size_t)st.st_size;
+    result->struct_size=sizeof(*result);result->manifest=manifest;
+    result->encoded=esp_alloc(length);result->encoded_capacity=length;
+    if(!result->encoded)return PXA_STATUS_RESOURCE_LIMIT;
+    if(!read_manifest_file(path,result->encoded,length,&length))return PXA_STATUS_IO_ERROR;
+    pxa_package_limits_t limits;
+    if(!manifest_workspace_for_encoded(result->encoded,length,&limits,&result->manifest_workspace_size))
+        return PXA_STATUS_DENIED;
+    result->manifest_workspace=esp_alloc(result->manifest_workspace_size);
+    if(!result->manifest_workspace)return PXA_STATUS_RESOURCE_LIMIT;
+    char verified[PXA_ESP_PACKAGE_ROOT_BYTES];
+    result->root=verified;result->root_capacity=sizeof(verified);
+    pxa_status_t status=full?pxa_posix_installer_verify_source(g_store->installer,item->source,result):
+        pxa_posix_installer_read_signed_manifest(g_store->installer,item->source,result);
+    result->root=NULL;
+    if(status!=PXA_STATUS_OK)return status;
+    if(!*manifest || !manifest_matches_app_id(*manifest,item->app) ||
+       (*manifest)->resource_manifest_sha256 || !(*manifest)->component_count)return PXA_STATUS_UNSUPPORTED;
+    return PXA_STATUS_OK;
+}
+
+static pxa_status_t card_check_runtime(const pxa_package_manifest_t *manifest) {
+    pxa_host_runtime_info_t runtime;
+    if(!pxa_esp_host_runtime_info(&runtime))return PXA_STATUS_UNAVAILABLE;
+    for(size_t i=0;i<manifest->component_count;++i) {
+        const pxa_package_artifact_t *artifact=NULL;
+        if(pxa_package_artifact_select(&manifest->components[i],&runtime.host,&artifact)!=PXA_STATUS_OK ||
+           !(runtime.artifact_kinds&(1u<<artifact->kind)))return PXA_STATUS_UNSUPPORTED;
+    }
+    return PXA_STATUS_OK;
+}
+
+static pxa_status_t card_read(const pxa_esp_card_candidate_t *item,bool full,
+    pxa_posix_installer_result_t *result,pxa_package_manifest_t **manifest) {
+    pxa_status_t status=card_read_signed(item,full,result,manifest);
+    return status==PXA_STATUS_OK?card_check_runtime(*manifest):status;
+}
+
+static bool card_variant_allowed(const pxa_package_manifest_t *original,const pxa_package_manifest_t *variant,
+    bool original_compatible) {
+    uint8_t original_root[32],variant_root[32];
+    return original->has_release_sequence && variant->has_release_sequence &&
+        (variant->release_sequence>original->release_sequence ||
+         (!original_compatible && variant->release_sequence==original->release_sequence &&
+          original->version.size==variant->version.size &&
+          !memcmp(original->version.data,variant->version.data,original->version.size))) &&
+        original->app_id.size==variant->app_id.size &&
+        !memcmp(original->app_id.data,variant->app_id.data,original->app_id.size) &&
+        original->publisher_key_id && variant->publisher_key_id &&
+        !memcmp(original->publisher_key_id,variant->publisher_key_id,32) &&
+        manifest_publisher_root(original,original_root) && manifest_publisher_root(variant,variant_root) &&
+        !memcmp(original_root,variant_root,32);
+}
+
+/* A publisher can supply a separate signed build for the new CPU without
+ * changing the original board's installed manifest, receipts, or files. */
+static pxa_status_t card_read_variant(pxa_esp_card_candidate_t *item,const pxa_package_manifest_t *original,
+    bool original_compatible,pxa_posix_installer_result_t *result,pxa_package_manifest_t **manifest) {
+    pxa_host_runtime_info_t runtime;
+    char mount[PXA_ESP_STORAGE_PATH_BYTES],hash[65];
+    uint8_t digest[32];
+    if(!pxa_esp_host_runtime_info(&runtime) || !runtime.host.target.size || runtime.host.target.size>32 ||
+        pxa_esp_storage_volume_path(item->epoch,mount,sizeof(mount))!=PXA_STATUS_OK ||
+        pxa_esp_mbedtls_sha256(original->encoded.data,original->encoded.size,digest)!=PXA_STATUS_OK)
+        return PXA_STATUS_UNAVAILABLE;
+    for(size_t i=0;i<sizeof(digest);++i)snprintf(hash+2*i,3,"%02x",digest[i]);
+    int n=snprintf(item->source,sizeof(item->source),"%s/PXA/system/card-variants/%s/%.*s",mount,hash,
+        (int)runtime.host.target.size,(const char *)runtime.host.target.data);
+    if(n<0 || (size_t)n>=sizeof(item->source))return PXA_STATUS_LIMIT_EXCEEDED;
+    pxa_status_t status=card_read(item,false,result,manifest);
+    if(status==PXA_STATUS_OK && !card_variant_allowed(original,*manifest,original_compatible))return PXA_STATUS_DENIED;
+    return status;
+}
+
+/* The device-sealed receipt is the commit point for an update. The other
+ * slot may contain a complete download that was never approved on disk. */
+static pxa_status_t card_read_update(pxa_esp_card_candidate_t *item,
+    pxa_posix_installer_result_t *result,pxa_package_manifest_t **manifest) {
+    pxa_posix_app_home_t home;
+    pxa_status_t status=pxa_esp_card_home(item->epoch,item->publisher,item->app,&home);
+    if(status!=PXA_STATUS_OK)return status;
+    if((home.record.flags&PXA_INSTALL_RECORD_ARCHIVED) || home.record.release_sequence<item->sequence ||
+        !memcmp(home.record.manifest_sha256,item->digest,32))
+        return PXA_STATUS_NOT_FOUND;
+    for(unsigned slot=0;slot<2;++slot) {
+        pxa_esp_card_candidate_t update=*item;
+        status=pxa_esp_card_code_path(&home,slot,update.source,sizeof(update.source));
+        if(status!=PXA_STATUS_OK)return status;
+        status=card_read(&update,false,result,manifest);
+        uint8_t publisher[32],digest[32];
+        if(status==PXA_STATUS_OK && (*manifest)->release_sequence==home.record.release_sequence &&
+           manifest_publisher_root(*manifest,publisher) && !memcmp(publisher,item->publisher,32) &&
+           pxa_esp_mbedtls_sha256((*manifest)->encoded.data,(*manifest)->encoded.size,digest)==PXA_STATUS_OK &&
+           !memcmp(digest,home.record.manifest_sha256,32)) {
+            *item=update;
+            return PXA_STATUS_OK;
+        }
+        free(result->encoded);free(result->manifest_workspace);
+        memset(result,0,sizeof(*result));*manifest=NULL;
+        if(status==PXA_STATUS_IO_ERROR || status==PXA_STATUS_RESOURCE_LIMIT ||
+           status==PXA_STATUS_UNAVAILABLE)return status;
+    }
+    return PXA_STATUS_NOT_FOUND;
+}
+
+pxa_status_t pxa_esp_card_inspect(pxa_esp_card_candidate_t *item) {
+    pxa_posix_installer_result_t result={0},variant_result={0},update_result={0};
+    pxa_package_manifest_t *manifest=NULL;
+    if(!take_lock(g_store->transaction_lock))return PXA_STATUS_BUSY;
+    pxa_status_t status=card_read_signed(item,false,&result,&manifest);
+    if(status==PXA_STATUS_OK) {
+        status=card_check_runtime(manifest);
+        if(status==PXA_STATUS_UNSUPPORTED || status==PXA_STATUS_OK) {
+            pxa_esp_card_candidate_t candidate=*item;
+            pxa_package_manifest_t *variant=NULL;
+            pxa_status_t variant_status=card_read_variant(&candidate,manifest,status==PXA_STATUS_OK,&variant_result,&variant);
+            if(variant_status==PXA_STATUS_OK) {
+                *item=candidate;
+                manifest=variant;
+                status=PXA_STATUS_OK;
+            } else if(variant_status==PXA_STATUS_IO_ERROR || variant_status==PXA_STATUS_RESOURCE_LIMIT ||
+                      variant_status==PXA_STATUS_UNAVAILABLE)status=variant_status;
+        }
+    }
+    if(status==PXA_STATUS_OK || status==PXA_STATUS_UNSUPPORTED) {
+        if(!manifest || !manifest_publisher_root(manifest,item->publisher))status=PXA_STATUS_DENIED;
+        else {
+            pxa_package_manifest_t *update=NULL;
+            item->sequence=status==PXA_STATUS_OK?manifest->release_sequence:0;
+            if(status==PXA_STATUS_OK)
+                status=pxa_esp_mbedtls_sha256(manifest->encoded.data,manifest->encoded.size,item->digest);
+            if(status==PXA_STATUS_OK || status==PXA_STATUS_UNSUPPORTED) {
+                pxa_status_t update_status=card_read_update(item,&update_result,&update);
+                if(update_status==PXA_STATUS_OK) {manifest=update;status=PXA_STATUS_OK;}
+                else if(update_status==PXA_STATUS_IO_ERROR || update_status==PXA_STATUS_RESOURCE_LIMIT ||
+                        update_status==PXA_STATUS_UNAVAILABLE)status=update_status;
+            }
+        }
+    }
+    if(status==PXA_STATUS_OK)status=pxa_esp_mbedtls_sha256(manifest->encoded.data,manifest->encoded.size,item->digest);
+    if(status==PXA_STATUS_OK) {
+        char identity[PXA_ESP_PACKAGE_MAX_IDENTITY];
+        if(!canonical_identity(identity,sizeof(identity),item->publisher,item->app) ||
+            !take_lock(g_store->metadata_lock))status=PXA_STATUS_UNAVAILABLE;
+        else {
+            const pxa_esp_package_entry_t *entry=find_entry(identity);
+            if(entry && (entry->installed || entry->archived || entry->ambiguous || entry->staged))status=PXA_STATUS_BAD_STATE;
+            release_lock(g_store->metadata_lock);
+        }
+        copy_bytes_text(item->name,sizeof(item->name),manifest->name);
+        item->sequence=manifest->release_sequence;
+    }
+    free(update_result.encoded);free(update_result.manifest_workspace);
+    free(variant_result.encoded);free(variant_result.manifest_workspace);
+    free(result.encoded);free(result.manifest_workspace);
+    release_lock(g_store->transaction_lock);
+    return status;
+}
+/* Before the first activation on a fresh mount the shell may decode only
+ * the small declared icon whose bytes match the approved inventory. */
+static bool card_icon_matches(const char *root,const pxa_package_manifest_t *manifest) {
+    const pxa_package_file_t *file=pxa_package_file_find(manifest,manifest->icon_path);
+    if(!file || !file->size || file->size>PXA_ESP_PACKAGE_MAX_ICON_BYTES)return false;
+    char path[PXA_ESP_PACKAGE_MAX_ASSET_PATH];
+    int n=snprintf(path,sizeof(path),"%s/%.*s",root,(int)file->path.size,(const char *)file->path.data);
+    if(n<0 || (size_t)n>=sizeof(path))return false;
+    uint8_t *data=esp_alloc((size_t)file->size),digest[32];
+    size_t size=0;
+    bool ok=data && read_manifest_file(path,data,(size_t)file->size,&size) && size==file->size &&
+        pxa_esp_mbedtls_sha256(data,size,digest)==PXA_STATUS_OK && !memcmp(digest,file->sha256,32);
+    free(data);return ok;
+}
+pxa_status_t pxa_esp_card_publish(const pxa_esp_card_candidate_t *item,bool consent,bool *record_failure) {
+    pxa_posix_installer_result_t result={0};
+    pxa_posix_app_home_t home;
+    pxa_package_manifest_t *manifest=NULL;
+    uint8_t publisher[32],digest[32];
+    *record_failure=false;
+    if(!take_lock(g_store->transaction_lock))return PXA_STATUS_BUSY;
+    pxa_status_t status=card_read(item,consent,&result,&manifest);
+    if(status==PXA_STATUS_OK && (!manifest_publisher_root(manifest,publisher) || memcmp(publisher,item->publisher,32) ||
+       pxa_esp_mbedtls_sha256(manifest->encoded.data,manifest->encoded.size,digest)!=PXA_STATUS_OK ||
+       memcmp(digest,item->digest,32)))status=PXA_STATUS_DENIED;
+    if(status!=PXA_STATUS_OK)ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Card verify %s: status=%ld errno=%d",item->app,(long)status,errno);
+    bool icon_ok=status==PXA_STATUS_OK && (consent || card_icon_matches(item->source,manifest));
+    if(status==PXA_STATUS_OK && take_lock(g_store->metadata_lock)) {
+        char identity[PXA_ESP_PACKAGE_MAX_IDENTITY];
+        canonical_identity(identity,sizeof(identity),publisher,item->app);
+        pxa_esp_package_entry_t *entry=find_entry(identity);
+        if(entry)status=PXA_STATUS_BUSY;
+        if(status==PXA_STATUS_OK) {
+            status=pxa_esp_card_approve(item,consent,&home);
+            if(status!=PXA_STATUS_OK) {
+                *record_failure=true;
+                ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Card receipt %s: status=%ld errno=%d",item->app,(long)status,errno);
+            }
+        }
+        if(status==PXA_STATUS_OK && !(entry=reserve_entry(item->app,publisher)))status=PXA_STATUS_RESOURCE_LIMIT;
+        if(status==PXA_STATUS_OK) {
+            entry->volume_local=1;entry->card_app=1;entry->card_verified=consent;entry->mount_epoch=item->epoch;
+            entry->install_generation=home.record.generation;entry->data_generation=home.record.data_generation;
+            memcpy(entry->install_id,home.record.install_id,16);memcpy(entry->manifest_sha256,digest,32);
+            strcpy(entry->storage_key,home.locator);strcpy(entry->root,item->source);
+            entry->enabled=!!(home.record.flags&PXA_INSTALL_RECORD_ENABLED);entry->installed=1;entry->has_private_data=1;
+            update_installed_metadata(entry,manifest);
+            if(!icon_ok)entry->icon_path[0]=0;
+        }
+        release_lock(g_store->metadata_lock);
+    } else if(status==PXA_STATUS_OK)status=PXA_STATUS_BUSY;
+    free(result.encoded);free(result.manifest_workspace);
+    release_lock(g_store->transaction_lock);return status;
+}
+static pxa_status_t card_entry_home(const pxa_esp_package_entry_t *entry,pxa_posix_app_home_t *home) {
+    pxa_status_t status=pxa_esp_card_home(entry->mount_epoch,entry->publisher_key_id,entry->id,home);
+    if(status==PXA_STATUS_OK && (memcmp(entry->install_id,home->record.install_id,16) ||
+       memcmp(entry->manifest_sha256,home->record.manifest_sha256,32) ||
+       home->record.generation<entry->install_generation || (home->record.flags&PXA_INSTALL_RECORD_ARCHIVED)))
+        status=PXA_STATUS_DENIED;
+    return status;
+}
+void pxa_esp_card_catalog_detach(uint64_t epoch) {
+    if(!store_is_initialized() || !take_lock(g_store->transaction_lock))return;
+    bool changed=false;
+    if(take_lock(g_store->metadata_lock)) {
+        for(size_t i=0;i<PXA_ESP_STORAGE_MAX_VOLUMES;++i)
+            if(g_store->catalogued_volumes[i]==epoch)g_store->catalogued_volumes[i]=0;
+        for(size_t i=g_store->entry_count;i>0;--i)if(g_store->entries[i-1].volume_local && g_store->entries[i-1].mount_epoch==epoch) {
+            remove_entry_at(i-1);changed=true;
+        }
+        release_lock(g_store->metadata_lock);
+    }
+    release_lock(g_store->transaction_lock);
+    if(changed)pxa_host_notify_catalog_changed();
 }
 
 static bool package_entry_has_home(const pxa_esp_package_entry_t *entry) {
@@ -1416,9 +1679,9 @@ static void normalize_publisher_directories(void) {
     size_t count=pxa_esp_storage_volumes(volumes,PXA_ESP_STORAGE_MAX_VOLUMES);
     for(size_t i=0;i<g_store->entry_count;++i) {
         pxa_esp_package_entry_t *entry=&g_store->entries[i];
-        if(!entry->volume_local || entry->ambiguous || !entry->publisher_handle[0])continue;
+        if(!entry->volume_local || entry->card_app || entry->ambiguous || !entry->publisher_handle[0])continue;
         bool repeated=false,idle=true;
-        for(size_t j=0;j<i;++j)if(g_store->entries[j].volume_local && g_store->entries[j].publisher_handle[0] &&
+        for(size_t j=0;j<i;++j)if(g_store->entries[j].volume_local && !g_store->entries[j].card_app && g_store->entries[j].publisher_handle[0] &&
             !memcmp(entry->publisher_key_id,g_store->entries[j].publisher_key_id,32)) {repeated=true;break;}
         if(repeated)continue;
         bool named=true;
@@ -1427,7 +1690,7 @@ static void normalize_publisher_directories(void) {
             if(volume->state!=PXA_VOLUME_READY || volume->ambiguous || !(volume->capabilities&PXA_VOLUME_WRITE))continue;
             for(size_t j=0;j<g_store->entry_count;++j) {
                 pxa_esp_package_entry_t *other=&g_store->entries[j];
-                if(other->volume_local && other->mount_epoch==volume->mount_epoch &&
+                if(other->volume_local && !other->card_app && other->mount_epoch==volume->mount_epoch &&
                     !memcmp(entry->publisher_key_id,other->publisher_key_id,32)) {
                     named=publisher_directory_named(volume,"apps",entry->storage_key);break;
                 }
@@ -1437,7 +1700,7 @@ static void normalize_publisher_directories(void) {
         if(named)continue;
         for(size_t j=0;j<g_store->entry_count;++j) {
             pxa_esp_package_entry_t *other=&g_store->entries[j];
-            if(!memcmp(entry->publisher_key_id,other->publisher_key_id,32) && other->volume_local &&
+            if(!memcmp(entry->publisher_key_id,other->publisher_key_id,32) && other->volume_local && !other->card_app &&
                 (other->ambiguous || idle_volume_home(other->mount_epoch,other->storage_key)!=PXA_STATUS_OK)) {idle=false;break;}
         }
         if(!idle)continue;
@@ -1456,11 +1719,11 @@ static void normalize_publisher_directories(void) {
             pxa_status_t status=pxa_esp_storage_volume_path(volume->mount_epoch,root,sizeof(root));
             if(status==PXA_STATUS_OK && strlen(root)+5<=sizeof(root)) {
                 strcat(root,"/PXA");bool has_apps=false;
-                for(size_t j=0;j<g_store->entry_count;++j)if(g_store->entries[j].volume_local &&
+                for(size_t j=0;j<g_store->entry_count;++j)if(g_store->entries[j].volume_local && !g_store->entries[j].card_app &&
                     g_store->entries[j].mount_epoch==volume->mount_epoch &&
                     !memcmp(entry->publisher_key_id,g_store->entries[j].publisher_key_id,32)) {has_apps=true;break;}
                 if(has_apps)status=pxa_esp_publisher_bind(root,&volume->id,"apps",entry->publisher_key_id,entry->publisher_handle);
-                if(status==PXA_STATUS_OK)status=pxa_esp_publisher_reserve(root,&volume->id,"media",entry->publisher_key_id,entry->publisher_handle,!g_store->initialized);
+                if(status==PXA_STATUS_OK)status=pxa_esp_publisher_reserve(root,&volume->id,"media",entry->publisher_key_id,entry->publisher_handle,!store_is_initialized());
                 if(status!=PXA_STATUS_OK && status!=PXA_STATUS_NOT_FOUND && status!=PXA_STATUS_BUSY)
                     ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Publisher directory retained: publisher=%s status=%ld",entry->publisher_handle,(long)status);
             }
@@ -1470,7 +1733,7 @@ static void normalize_publisher_directories(void) {
          * authenticated binding and every activation resolves its actual path. */
         for(size_t j=0;j<g_store->entry_count;++j) {
             pxa_esp_package_entry_t *other=&g_store->entries[j];char home[PXA_POSIX_APP_PATH_BYTES];
-            if(other->volume_local && other->installed && !memcmp(entry->publisher_key_id,other->publisher_key_id,32) &&
+            if(other->volume_local && !other->card_app && other->installed && !memcmp(entry->publisher_key_id,other->publisher_key_id,32) &&
                 pxa_esp_publisher_path(other->mount_epoch,"apps",other->storage_key,home,sizeof(home))==PXA_STATUS_OK) {
                 int n=snprintf(other->root,sizeof(other->root),"%s/package",home);
                 if(n<0 || (size_t)n>=sizeof(other->root)) {other->enabled=0;other->root[0]=0;}
@@ -1555,20 +1818,47 @@ static int catalog_volume_home(void *context,const pxa_posix_app_home_t *home) {
     entry->enabled=!archived && !!(home->record.flags&PXA_INSTALL_RECORD_ENABLED) && !entry->ambiguous;
     entry->has_private_data=1;collect_legacy_locator(home);return 1;
 }
+static pxa_status_t catalog_volume(uint64_t epoch) {
+    pxa_esp_installations_t *owner=NULL;
+    size_t invalid=0;
+    volume_catalog_context_t scan={.epoch=epoch};
+    pxa_status_t status=pxa_esp_installations_open_read(epoch,&owner);
+    if(status==PXA_STATUS_OK)status=pxa_esp_installations_visit(owner,catalog_volume_home,&scan,&invalid);
+    (void)pxa_esp_installations_close(&owner);
+    if(status!=PXA_STATUS_OK || invalid || scan.rejected)
+        ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Volume catalog: status=%ld invalid=%u rejected=%u",(long)status,(unsigned)invalid,(unsigned)scan.rejected);
+    if(status==PXA_STATUS_OK) {
+        for(size_t i=0;i<PXA_ESP_STORAGE_MAX_VOLUMES;++i) {
+            if(g_store->catalogued_volumes[i]==epoch)break;
+            if(!g_store->catalogued_volumes[i]) {g_store->catalogued_volumes[i]=epoch;break;}
+        }
+    }
+    return status;
+}
+
+pxa_status_t pxa_esp_card_catalog_attach(uint64_t epoch) {
+    if(!take_lock(g_store->transaction_lock))return PXA_STATUS_BUSY;
+    pxa_status_t status=PXA_STATUS_BUSY;
+    bool added=false;
+    if(take_lock(g_store->metadata_lock)) {
+        size_t i=0;
+        while(i<PXA_ESP_STORAGE_MAX_VOLUMES && g_store->catalogued_volumes[i]!=epoch)++i;
+        status=i==PXA_ESP_STORAGE_MAX_VOLUMES?catalog_volume(epoch):PXA_STATUS_OK;
+        added=i==PXA_ESP_STORAGE_MAX_VOLUMES;
+        release_lock(g_store->metadata_lock);
+    }
+    release_lock(g_store->transaction_lock);
+    if(added)pxa_host_notify_catalog_changed();
+    return status;
+}
+
 static void scan_volume_homes(void) {
     pxa_volume_info_t *volumes=esp_alloc(sizeof(*volumes)*PXA_ESP_STORAGE_MAX_VOLUMES);
     if(!volumes)return;
     size_t count=pxa_esp_storage_volumes(volumes,PXA_ESP_STORAGE_MAX_VOLUMES);
-    for(size_t i=0;i<count && i<PXA_ESP_STORAGE_MAX_VOLUMES;++i) {
-        pxa_esp_installations_t *owner=NULL;size_t invalid=0;
-        if(volumes[i].state!=PXA_VOLUME_READY || volumes[i].ambiguous)continue;
-        pxa_status_t status=pxa_esp_installations_open_read(volumes[i].mount_epoch,&owner);
-        volume_catalog_context_t scan={.epoch=volumes[i].mount_epoch};
-        if(status==PXA_STATUS_OK)status=pxa_esp_installations_visit(owner,catalog_volume_home,&scan,&invalid);
-        (void)pxa_esp_installations_close(&owner);
-        if(status!=PXA_STATUS_OK || invalid || scan.rejected)
-            ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Volume catalog: status=%ld invalid=%u rejected=%u",(long)status,(unsigned)invalid,(unsigned)scan.rejected);
-    }
+    for(size_t i=0;i<count && i<PXA_ESP_STORAGE_MAX_VOLUMES;++i)
+        if(volumes[i].state==PXA_VOLUME_READY && !volumes[i].ambiguous)
+            catalog_volume(volumes[i].mount_epoch);
     heap_caps_free(volumes);
 }
 
@@ -1714,11 +2004,10 @@ static pxa_status_t discard_receiving_entries(void) {
 }
 
 bool pxa_esp_package_store_initialize(void) {
-    uint32_t started_ms = esp_log_timestamp(), phase_ms;
     pxa_posix_installer_config_t config;
     pxa_status_t installer_status;
     size_t workspace_size;
-    if (store_is_initialized()) return true;
+    if (g_store != NULL) return true;
     if (!allocate_store()) return false;
     snprintf(g_store->state_root, sizeof(g_store->state_root), "%s/%s",
              CONFIG_PXA_MOUNT_POINT, CONFIG_PXA_STATE_ROOT);
@@ -1795,13 +2084,24 @@ bool pxa_esp_package_store_initialize(void) {
         ESP_LOGE(PXA_ESP_PACKAGE_TAG, "Package store lock allocation failed");
         return initialization_failed("allocate-locks");
     }
+    /* The debug transport can accept ordinary uploads as soon as the shell
+     * is visible. Remove its old temporary file before that can happen. */
+    if (g_store->legacy_ready)
+        (void)unlink(CONFIG_PXA_MOUNT_POINT "/.pxadb-upload");
+    return true;
+}
+
+bool pxa_esp_package_store_discover(void) {
+    const uint32_t started_ms = esp_log_timestamp();
+    uint32_t phase_ms;
+    if (store_is_initialized()) return true;
+    if (g_store == NULL) return false;
     if(g_store->legacy_ready) {
         phase_ms = esp_log_timestamp();
-        installer_status = pxa_posix_installer_recover_pending(g_store->installer);
+        pxa_status_t installer_status = pxa_posix_installer_recover_pending(g_store->installer);
         if (installer_status != PXA_STATUS_OK)
             ESP_LOGW(PXA_ESP_PACKAGE_TAG, "Some pending transactions need recovery: %d", (int)installer_status);
         (void)discard_receiving_entries();
-        (void)unlink(CONFIG_PXA_MOUNT_POINT "/.pxadb-upload");
         scan_installed();
         (void)scan_inbox(1);
         ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Catalog legacy: %lu ms", (unsigned long)(esp_log_timestamp()-phase_ms));
@@ -1812,13 +2112,12 @@ bool pxa_esp_package_store_initialize(void) {
     phase_ms = esp_log_timestamp();
     normalize_publisher_directories();
     ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Catalog publisher paths: %lu ms", (unsigned long)(esp_log_timestamp()-phase_ms));
-    g_store->initialized = 1;
     for(size_t i=0;i<g_store->entry_count;++i) {
         pxa_esp_package_entry_t *entry=&g_store->entries[i];char relative[130],root[PXA_ESP_PACKAGE_MAX_PATH];uint16_t flags=0;
         if(!g_store->legacy_ready || entry->volume_local)continue;
         if(pxa_app_locators_find(&g_store->locators,entry->publisher_key_id,entry->id,&flags,relative,sizeof(relative))==PXA_STATUS_OK &&
            (flags&(PXA_LOCATOR_PACKAGE_MOVING|PXA_LOCATOR_DATA_MOVING))) {
-            pxa_status_t recovered=pxa_esp_package_store_migrate_storage(entry->identity,root,sizeof(root));
+            pxa_status_t recovered=migrate_storage(entry->identity,root,sizeof(root));
             if(recovered!=PXA_STATUS_OK)ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Locator recovery pending for %s: %ld",entry->identity,(long)recovered);
             if(!g_store->locators.ready)return initialization_failed("recover-app-locators");
         }
@@ -1826,6 +2125,7 @@ bool pxa_esp_package_store_initialize(void) {
     ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Package store ready (%d installed)",
              (int)g_store->entry_count);
     ESP_LOGI(PXA_ESP_PACKAGE_TAG, "Catalog total: %lu ms", (unsigned long)(esp_log_timestamp()-started_ms));
+    __atomic_store_n(&g_store_ready, true, __ATOMIC_RELEASE);
     schedule_removed_home_reclamation();
     return true;
 }
@@ -2101,6 +2401,17 @@ bool pxa_esp_package_store_set_enabled(const char *identity, bool enabled) {
     entry = find_entry(identity);
     if (entry == NULL || !entry->installed) goto done;
     if(entry->ambiguous)goto done;
+    if(entry->card_app) {
+        pxa_posix_app_home_t home;
+        if(card_entry_home(entry,&home)==PXA_STATUS_OK && home.record.generation!=UINT64_MAX) {
+            uint64_t old=home.record.generation++;
+            home.record.flags=(home.record.flags&~PXA_INSTALL_RECORD_ENABLED)|(enabled?PXA_INSTALL_RECORD_ENABLED:0);
+            if(pxa_esp_card_commit(&home,old)==PXA_STATUS_OK) {
+                entry->enabled=enabled;entry->install_generation=home.record.generation;success=1;
+            }
+        }
+        goto done;
+    }
     if(entry->volume_local) {
         pxa_esp_installations_t *owner=NULL;pxa_posix_app_home_t home={0};
         pxa_status_t status=pxa_esp_installations_open(entry->mount_epoch,&owner);
@@ -2279,7 +2590,7 @@ static pxa_status_t prepare_move_kind(const char *identity,pxa_esp_move_approval
     if(!take_lock(g_store->metadata_lock)) {release_lock(g_store->transaction_lock);return PXA_STATUS_BUSY;}
     pxa_esp_package_entry_t *entry=find_entry(identity);pxa_status_t status=PXA_STATUS_BAD_STATE;
     if(!entry || !package_entry_has_home(entry) ||
-        entry->built_in || entry->ambiguous)goto metadata_done;
+        entry->built_in || entry->card_app || entry->ambiguous)goto metadata_done;
     if(resources_only && entry->archived) {status=PXA_STATUS_UNSUPPORTED;goto metadata_done;}
     if(!entry->volume_local) {
         if(resources_only) {status=PXA_STATUS_UNSUPPORTED;goto metadata_done;}
@@ -2426,6 +2737,7 @@ pxa_status_t pxa_esp_package_store_move_volume_with_progress(const char *identit
     if(!take_lock(g_store->transaction_lock))goto free_move;
     if(!take_lock(g_store->metadata_lock)) {release_lock(g_store->transaction_lock);goto free_move;}
     pxa_esp_package_entry_t *entry=find_entry(identity);
+    if(entry && entry->card_app) {status=PXA_STATUS_UNSUPPORTED;release_lock(g_store->metadata_lock);goto done;}
     if(!resume && (!entry || !package_entry_has_home(entry) || !entry->volume_local || entry->ambiguous || entry->built_in)) {
         status=entry && !entry->volume_local?PXA_STATUS_UNSUPPORTED:PXA_STATUS_BAD_STATE;
         release_lock(g_store->metadata_lock);goto done;
@@ -2613,6 +2925,7 @@ pxa_status_t pxa_esp_package_store_install_file_on_volume(const char *source,uin
         goto done;
     }
     pxa_esp_package_entry_t *entry=find_entry(identity);
+    if(entry && entry->card_app) {status=PXA_STATUS_UNSUPPORTED;goto done;}
     resolve_duplicate=epoch && entry && entry->installed && entry->ambiguous &&
         !entry->volume_local && !entry->built_in;
     if(entry && entry->installed && !entry->volume_local && !entry->ambiguous) {
@@ -2694,6 +3007,24 @@ pxa_status_t pxa_esp_package_store_open_storage(const char *identity,pxa_esp_app
     if(!entry || !entry->installed || entry->ambiguous || !entry->volume_local) {
         status=!entry || !entry->installed?PXA_STATUS_NOT_FOUND:
             entry->ambiguous?PXA_STATUS_BAD_STATE:PXA_STATUS_OK;
+        release_lock(g_store->metadata_lock);goto done;
+    }
+    if(entry->card_app) {
+        status=card_entry_home(entry,&home);
+        if(status==PXA_STATUS_OK && (!(home.record.flags&PXA_INSTALL_RECORD_ENABLED) ||
+            !verification->manifest || !*verification->manifest))status=PXA_STATUS_DENIED;
+        if(status==PXA_STATUS_OK) {
+            const pxa_package_manifest_t *m=*verification->manifest;
+            status=pxa_esp_mbedtls_sha256(m->encoded.data,m->encoded.size,manifest_hash);
+            if(status==PXA_STATUS_OK && memcmp(manifest_hash,home.record.manifest_sha256,32))status=PXA_STATUS_DENIED;
+        }
+        if(status==PXA_STATUS_OK)status=pxa_esp_app_storage_create_for_activation(&home,entry->mount_epoch,
+            pxa_esp_installations_private_capacity(),home.home,storage);
+        if(status==PXA_STATUS_OK) {
+            int n=snprintf(media_relative,media_capacity,"PXA/media/%s",home.locator);
+            if(n<0 || (size_t)n>=media_capacity)status=PXA_STATUS_LIMIT_EXCEEDED;
+            else *media_epoch=entry->mount_epoch;
+        }
         release_lock(g_store->metadata_lock);goto done;
     }
     epoch=entry->mount_epoch;generation=entry->install_generation;
@@ -2851,8 +3182,8 @@ static int preview_manifest(const pxa_package_manifest_t *manifest,pxa_esp_packa
 
 /* Called after planning: the signed incoming prefix outlives the shared
  * parser buffers, which are reused to authenticate the old installation. */
-static __attribute__((noinline)) pxa_status_t snapshot_legacy_update(
-    pxa_esp_install_approval_t *approval,pxa_bytes_t incoming) {
+static __attribute__((noinline)) pxa_status_t snapshot_signed_update(
+    const char *current_root,pxa_bytes_t incoming,uint8_t current_digest[32]) {
     pxa_package_limits_t limits;size_t bytes;
     if(!manifest_workspace_for_encoded(incoming.data,incoming.size,&limits,&bytes))return PXA_STATUS_DENIED;
     void *workspace=esp_alloc(bytes);
@@ -2860,9 +3191,9 @@ static __attribute__((noinline)) pxa_status_t snapshot_legacy_update(
     pxa_package_manifest_t *next=NULL,*current=NULL;char root[PXA_ESP_PACKAGE_ROOT_BYTES];
     pxa_posix_installer_result_t result={.struct_size=sizeof(result),.manifest=&current,.root=root,.root_capacity=sizeof(root)};
     pxa_status_t status=pxa_package_manifest_parse(workspace,bytes,incoming,&limits,&next);
-    if(status==PXA_STATUS_OK)status=read_source_into_store(approval->legacy_root,&result,1);
+    if(status==PXA_STATUS_OK)status=read_source_into_store(current_root,&result,1);
     if(status==PXA_STATUS_OK)status=pxa_esp_legacy_update_allowed(current,next);
-    if(status==PXA_STATUS_OK)status=pxa_esp_mbedtls_sha256(current->encoded.data,current->encoded.size,approval->legacy_manifest_sha256);
+    if(status==PXA_STATUS_OK)status=pxa_esp_mbedtls_sha256(current->encoded.data,current->encoded.size,current_digest);
     heap_caps_free(workspace);return status;
 }
 
@@ -2902,7 +3233,16 @@ pxa_status_t pxa_esp_package_store_prepare_install(const uint8_t *prefix,size_t 
     pxa_esp_package_entry_t *entry=find_entry(preview->id);
     if(!download_only && entry && (entry->installed || entry->volume_local)) {
         if(entry->ambiguous) {status=PXA_STATUS_BAD_STATE;goto done;}
-        if(!entry->volume_local) {
+        if(entry->card_app) {
+            if(manifest->resource_manifest_sha256) {status=PXA_STATUS_UNSUPPORTED;goto done;}
+            status=card_check_runtime(manifest);
+            if(status==PXA_STATUS_OK)status=card_entry_home(entry,&home);
+            if(status!=PXA_STATUS_OK)goto done;
+            existing_epoch=entry->mount_epoch;
+            approval->card_update=1;
+            approval->record=home.record;
+            approval->expected_generation=home.record.generation;
+        } else if(!entry->volume_local) {
             pxa_volume_info_t original;
             status=pxa_esp_storage_resolve_volume(entry->root,&original);
             if(status!=PXA_STATUS_OK)goto done;
@@ -2953,7 +3293,8 @@ pxa_status_t pxa_esp_package_store_prepare_install(const uint8_t *prefix,size_t 
         pxa_volume_info_t *volume=&volumes[i];
         if(volume->state!=PXA_VOLUME_READY || volume->ambiguous || (volume->capabilities&required)!=required ||
             (existing_epoch && volume->mount_epoch!=existing_epoch))continue;
-        if(!download_only && !approval->legacy_update && installation_path_fits(volume->mount_epoch,approval->locator)!=PXA_STATUS_OK)continue;
+        if(!download_only && !approval->legacy_update && !approval->card_update &&
+            installation_path_fits(volume->mount_epoch,approval->locator)!=PXA_STATUS_OK)continue;
         pxa_status_t candidate;
         pxa_esp_install_choice_t *choice=&approval->choices[approval->count];
         candidate=pxa_install_file_allocation(volume,transfer,&choice->temporary_bytes);
@@ -2981,8 +3322,14 @@ pxa_status_t pxa_esp_package_store_prepare_install(const uint8_t *prefix,size_t 
         ++approval->count;
     }
     heap_caps_free(volumes);if(approval->count)status=PXA_STATUS_OK;
-    if(status==PXA_STATUS_OK && approval->legacy_update)
-        status=snapshot_legacy_update(approval,(pxa_bytes_t){prefix+header.manifest_offset,header.manifest_size});
+    if(status==PXA_STATUS_OK && (approval->legacy_update || approval->card_update)) {
+        uint8_t digest[32];
+        status=snapshot_signed_update(entry->root,
+            (pxa_bytes_t){prefix+header.manifest_offset,header.manifest_size},digest);
+        if(status==PXA_STATUS_OK && approval->card_update && memcmp(digest,approval->record.manifest_sha256,32))
+            status=PXA_STATUS_DENIED;
+        if(status==PXA_STATUS_OK && approval->legacy_update)memcpy(approval->legacy_manifest_sha256,digest,32);
+    }
 done:
     release_lock(g_store->metadata_lock);release_lock(g_store->transaction_lock);
     if(status!=PXA_STATUS_OK) {memset(approval,0,sizeof(*approval));memset(preview,0,sizeof(*preview));}
@@ -3119,7 +3466,7 @@ pxa_status_t pxa_esp_package_store_commit_resources(const char *source,pxa_esp_i
     release_lock(g_store->metadata_lock);release_lock(g_store->transaction_lock);pxa_esp_volumes_release(source_epoch);return status;
 }
 
-static pxa_status_t legacy_update_space(void *context,const char *home,
+static pxa_status_t approved_update_space(void *context,const char *home,
     const pxa_package_manifest_t *manifest,size_t bytes,uint8_t staged) {
     const pxa_esp_install_approval_t *approval=context;(void)home;(void)bytes;(void)staged;
     uint8_t digest[32];
@@ -3135,8 +3482,83 @@ static pxa_status_t legacy_update_incoming(void *context,
     char path[PXA_ESP_PACKAGE_MAX_ASSET_PATH];pxa_package_manifest_t *manifest=NULL;
     int n=snprintf(path,sizeof(path),"%s/manifest.pxm",incoming);
     if(n<0 || (size_t)n>=sizeof(path) || !parse_manifest_file(path,&manifest))return PXA_STATUS_DENIED;
-    pxa_status_t status=legacy_update_space(context,incoming,manifest,manifest->encoded.size,1);
+    pxa_status_t status=approved_update_space(context,incoming,manifest,manifest->encoded.size,1);
     return status==PXA_STATUS_OK?verified_incoming_layout(NULL,identity,incoming):status;
+}
+
+static pxa_status_t remove_card_code_slot(char *package) {
+    *strrchr(package,'/')=0;
+    pxa_status_t status=pxa_posix_fs_remove_tree(package);
+    return status==PXA_STATUS_NOT_FOUND?PXA_STATUS_OK:status;
+}
+
+/* Keep the foreign package and local data home independent. Publish fully
+ * verified code to the inactive local slot before switching the receipt. */
+static __attribute__((noinline)) pxa_status_t commit_card_update(const char *source,
+    const pxa_esp_install_approval_t *approval,pxa_posix_installer_result_t *result) {
+    pxa_esp_package_entry_t *entry=find_entry(approval->identity);
+    if(!entry || !entry->installed || !entry->card_app || entry->ambiguous ||
+        entry->mount_epoch!=approval->plan.app_mount_epoch)return PXA_STATUS_BAD_STATE;
+    pxa_posix_app_home_t home;
+    pxa_status_t status=card_entry_home(entry,&home);
+    if(status!=PXA_STATUS_OK)return status;
+    if(home.record.generation!=approval->expected_generation ||
+        memcmp(home.record.install_id,approval->record.install_id,16) ||
+        memcmp(home.record.app_volume.bytes,approval->record.app_volume.bytes,16) ||
+        memcmp(home.record.manifest_sha256,approval->record.manifest_sha256,32))return PXA_STATUS_BAD_STATE;
+    if(home.record.generation==UINT64_MAX)return PXA_STATUS_LIMIT_EXCEEDED;
+    status=pxa_esp_volumes_bind_app_home(home.home,entry->mount_epoch);
+    if(status!=PXA_STATUS_OK)return status;
+
+    char slot_root[PXA_ESP_PACKAGE_ROOT_BYTES];
+    status=pxa_esp_card_code_path(&home,0,slot_root,sizeof(slot_root));
+    unsigned slot=status==PXA_STATUS_OK && !strcmp(entry->root,slot_root)?1u:0u;
+    if(status==PXA_STATUS_OK)status=pxa_esp_card_code_path(&home,slot,slot_root,sizeof(slot_root));
+    if(status==PXA_STATUS_OK)status=remove_card_code_slot(slot_root);
+    if(status==PXA_STATUS_OK)status=pxa_esp_card_create_code_slot(&home,slot);
+    const bool prepared=status==PXA_STATUS_OK;
+    if(status==PXA_STATUS_OK)status=read_source_into_store(source,result,1);
+    if(status==PXA_STATUS_OK) {
+        pxa_posix_installer_config_t config=g_store->installer_config;
+        config.storage_root=slot_root;
+        config.flags=PXA_POSIX_INSTALLER_FLAG_APP_HOME | PXA_POSIX_INSTALLER_FLAG_SKIP_LOCK |
+            PXA_POSIX_INSTALLER_FLAG_COMPOSITE_IDENTITY;
+        config.resolve_locator=NULL;config.incoming_ready=NULL;config.layout_context=NULL;
+        config.space_context=(void *)approval;config.check_space=approved_update_space;
+        config.expected_package_kind=PXA_PACKAGE_KIND_APPLICATION;
+        config.expected_manifest_sha256=approval->manifest_sha256;
+        const size_t size=pxa_posix_installer_workspace_size(&config);
+        void *memory=size?esp_alloc(size):NULL;
+        pxa_posix_installer_t *installer=NULL;
+        status=memory?pxa_posix_installer_init(memory,size,&config,&installer):PXA_STATUS_RESOURCE_LIMIT;
+        const pxa_posix_installer_identity_t identity={{home.record.publisher_root,32},
+            {(const uint8_t *)home.record.app_id,strlen(home.record.app_id)}};
+        if(status==PXA_STATUS_OK) {
+            if(pxa_host_container_stream_volume_path(entry->mount_epoch,source) && is_directory(source))
+                status=pxa_posix_installer_adopt_directory(installer,source,&identity,result,NULL);
+            else status=pxa_posix_installer_install_for_identity(installer,source,&identity,result,NULL);
+        }
+        if(installer)pxa_posix_installer_deinit(installer);
+        heap_caps_free(memory);
+    }
+    if(status==PXA_STATUS_OK) {
+        const uint64_t previous=home.record.generation++;
+        home.record.release_sequence=(*result->manifest)->release_sequence;
+        memcpy(home.record.manifest_sha256,approval->manifest_sha256,32);
+        status=pxa_esp_card_commit(&home,previous);
+        if(status==PXA_STATUS_OK) {
+            char retired[PXA_ESP_PACKAGE_ROOT_BYTES];
+            if(pxa_esp_card_code_path(&home,1u-slot,retired,sizeof(retired))==PXA_STATUS_OK &&
+                !strcmp(retired,entry->root))(void)remove_card_code_slot(retired);
+            strcpy(entry->root,result->root);
+            memcpy(entry->manifest_sha256,home.record.manifest_sha256,32);
+            entry->install_generation=home.record.generation;
+            entry->card_verified=1;
+            update_installed_metadata(entry,*result->manifest);
+        }
+    } else if(prepared)(void)pxa_posix_fs_remove_tree(slot_root);
+    pxa_esp_volumes_unbind_private(home.home,entry->mount_epoch);
+    return status;
 }
 
 /* Transaction and metadata locks held. The bounded approval binds both old
@@ -3160,13 +3582,13 @@ static __attribute__((noinline)) pxa_status_t commit_legacy_update(const char *s
     if(memcmp(digest,approval->legacy_manifest_sha256,32))return PXA_STATUS_BAD_STATE;
     status=read_source_into_store(source,result,1);
     if(status!=PXA_STATUS_OK)return status;
-    status=legacy_update_space((void *)approval,source,*result->manifest,(*result->manifest)->encoded.size,0);
+    status=approved_update_space((void *)approval,source,*result->manifest,(*result->manifest)->encoded.size,0);
     if(status!=PXA_STATUS_OK)return status;
     /* Bind only incoming code to the approval. Recovery must still accept
      * the previous signed package after an interrupted update. */
     pxa_posix_installer_config_t config=g_store->installer_config;
     config.expected_package_kind=PXA_PACKAGE_KIND_APPLICATION;
-    config.space_context=(void *)approval;config.check_space=legacy_update_space;
+    config.space_context=(void *)approval;config.check_space=approved_update_space;
     config.layout_context=(void *)approval;config.incoming_ready=legacy_update_incoming;
     if(approval->legacy_builtin)config.retained_owner_source=approval->legacy_root;
     const size_t size=pxa_posix_installer_workspace_size(&config);
@@ -3181,7 +3603,7 @@ static __attribute__((noinline)) pxa_status_t commit_legacy_update(const char *s
         if(pxa_host_container_stream_volume_path(volume.mount_epoch,source) && is_directory(source))
             status=pxa_posix_installer_adopt_directory(installer,source,&identity,result,&disposition);
         else status=pxa_posix_installer_install_for_identity(installer,source,&identity,result,&disposition);
-        if(status==PXA_STATUS_OK)status=legacy_update_space((void *)approval,result->root,*result->manifest,(*result->manifest)->encoded.size,1);
+        if(status==PXA_STATUS_OK)status=approved_update_space((void *)approval,result->root,*result->manifest,(*result->manifest)->encoded.size,1);
         if(status==PXA_STATUS_OK && !refresh_entry_from_manifest(approval->record.app_id,result->root,0,*result->manifest))
             status=PXA_STATUS_RESOURCE_LIMIT;
     }
@@ -3216,7 +3638,8 @@ static pxa_status_t install_legacy_on_volume_locked(const char *source,uint64_t 
     const size_t incoming_bytes=manifest->encoded.size;
     memcpy(incoming,manifest->encoded.data,incoming_bytes);
     status=pxa_esp_mbedtls_sha256(incoming,incoming_bytes,approval->manifest_sha256);
-    if(status==PXA_STATUS_OK)status=snapshot_legacy_update(approval,(pxa_bytes_t){incoming,incoming_bytes});
+    if(status==PXA_STATUS_OK)status=snapshot_signed_update(approval->legacy_root,
+        (pxa_bytes_t){incoming,incoming_bytes},approval->legacy_manifest_sha256);
     if(status==PXA_STATUS_OK)status=read_source_into_store(source,result,1);
     pxa_esp_installations_t *owner=NULL;
     if(status==PXA_STATUS_OK)status=pxa_esp_installations_open(volume.mount_epoch,&owner);
@@ -3256,6 +3679,9 @@ pxa_status_t pxa_esp_package_store_commit_install(const char *source,pxa_esp_ins
         if(approval->requires_resources) {status=PXA_STATUS_BAD_STATE;goto done;}
         status=commit_legacy_update(source,approval,&result);goto done;
     }
+    if(approval->card_update) {
+        status=commit_card_update(source,approval,&result);goto done;
+    }
     if(approval->requires_resources) {
         if(approval->media_selected>=approval->media_count) {status=PXA_STATUS_BAD_STATE;goto done;}
         const pxa_esp_install_choice_t *selected=&approval->media_choices[approval->media_selected];
@@ -3265,6 +3691,7 @@ pxa_status_t pxa_esp_package_store_commit_install(const char *source,pxa_esp_ins
             memcmp(mounted.id.bytes,approval->record.media_volume.bytes,16)) {status=PXA_STATUS_UNAVAILABLE;goto done;}
     }
     pxa_esp_package_entry_t *entry=find_entry(approval->identity);
+    if(entry && entry->card_app) {status=PXA_STATUS_UNSUPPORTED;goto done;}
     if(entry && (entry->installed || entry->volume_local) && (!entry->volume_local || entry->ambiguous ||
         entry->mount_epoch!=approval->plan.app_mount_epoch || !approval->expected_generation ||
         memcmp(entry->install_id,approval->record.install_id,16))) {status=PXA_STATUS_BAD_STATE;goto done;}
@@ -3565,11 +3992,8 @@ static pxa_status_t migration_move(void *context,const char *from,const char *to
 #endif
     return PXA_STATUS_OK;
 }
-/* Only the activation owner calls this, after stopping the old app. Each move
- * is preceded by a durable intent; boot/relaunch can finish an interrupted move.
- * Legacy adapters remain available for packages without a publisher profile. */
-pxa_status_t pxa_esp_package_store_migrate_storage(const char *identity,char *root_out,size_t capacity) {
-    if(!store_is_initialized() || !identity || !root_out || !capacity)return PXA_STATUS_INVALID_ARGUMENT;
+/* Boot discovery and activation share the same durable locator recovery. */
+static pxa_status_t migrate_storage(const char *identity,char *root_out,size_t capacity) {
     if(!take_lock(g_store->transaction_lock))return PXA_STATUS_UNAVAILABLE;
     if(!take_lock(g_store->metadata_lock)){release_lock(g_store->transaction_lock);return PXA_STATUS_UNAVAILABLE;}
     uint16_t flags=0;
@@ -3620,6 +4044,12 @@ migration_done:
     return status;
 }
 
+pxa_status_t pxa_esp_package_store_migrate_storage(const char *identity,char *root_out,size_t capacity) {
+    if (!store_is_initialized() || !identity || !root_out || !capacity)
+        return PXA_STATUS_INVALID_ARGUMENT;
+    return migrate_storage(identity, root_out, capacity);
+}
+
 /* Called with metadata lock held. An exact identity can also address retained
  * data after archiving. A live target is checked separately by move-data. */
 static pxa_status_t storage_paths_locked(const char *identity,int allow_legacy,
@@ -3660,6 +4090,31 @@ static pxa_status_t storage_paths_locked(const char *identity,int allow_legacy,
     n=snprintf(media_relative,media_capacity,"PXA/media/%s",relative);
     return n<0 || (size_t)n>=media_capacity?PXA_STATUS_RESOURCE_LIMIT:PXA_STATUS_OK;
 }
+pxa_status_t pxa_esp_package_store_private_usage_path(const char *identity, char *path, size_t capacity) {
+    if (!identity || !path || !capacity || !store_is_initialized()) return PXA_STATUS_INVALID_ARGUMENT;
+    path[0] = 0;
+    if (!take_lock(g_store->metadata_lock)) return PXA_STATUS_UNAVAILABLE;
+    pxa_esp_package_entry_t *entry = find_entry(identity);
+    pxa_status_t status = PXA_STATUS_NOT_FOUND;
+    if (entry && !entry->ambiguous && (entry->installed || entry->archived)) {
+        if (entry->volume_local) {
+            pxa_posix_app_home_t *home = esp_alloc(sizeof(*home));
+            status = !home ? PXA_STATUS_RESOURCE_LIMIT : entry->card_app ? card_entry_home(entry,home) : pxa_esp_publisher_path(entry->mount_epoch, "apps", entry->storage_key,
+                home->home, sizeof(home->home));
+            if (status == PXA_STATUS_OK) {
+                home->record.data_generation = entry->data_generation;
+                status = pxa_posix_app_home_path(home, PXA_POSIX_APP_HOME_PRIVATE, path, capacity);
+            }
+            heap_caps_free(home);
+        } else {
+            char media[192];
+            status = storage_paths_locked(identity, 1, path, capacity, media, sizeof(media));
+        }
+    }
+    release_lock(g_store->metadata_lock);
+    return status;
+}
+
 pxa_status_t pxa_esp_package_store_debug_storage_paths(const char *identity,
     char *private_root,size_t private_capacity,char *media_relative,size_t media_capacity) {
     if(!identity || !private_root || !media_relative || !store_is_initialized())return PXA_STATUS_INVALID_ARGUMENT;
@@ -3885,6 +4340,47 @@ bool pxa_esp_package_store_deploy(const char *identity) {
     return pxa_esp_package_store_deploy_detailed(identity, NULL);
 }
 
+/* Mutate only this board's receipt and private generation. The signed source
+ * can also be the other board's live installation. Its home is never removed. */
+static pxa_status_t card_change_data(pxa_esp_package_entry_t *entry,bool forget,bool keep_data) {
+    pxa_posix_app_home_t home;
+    pxa_status_t status=card_entry_home(entry,&home);
+    if(status!=PXA_STATUS_OK)return status;
+    status=pxa_esp_volumes_bind_app_home(home.home,entry->mount_epoch);
+    if(status!=PXA_STATUS_OK)return status;
+    uint64_t old=home.record.generation;
+    char previous[PXA_POSIX_APP_PATH_BYTES];
+    status=pxa_posix_app_home_path(&home,PXA_POSIX_APP_HOME_PRIVATE,previous,sizeof(previous));
+    if(status==PXA_STATUS_OK && (old==UINT64_MAX || home.record.data_generation==UINT64_MAX))status=PXA_STATUS_LIMIT_EXCEEDED;
+    if(status==PXA_STATUS_OK) {
+        ++home.record.generation;
+        if(forget)home.record.flags=PXA_INSTALL_RECORD_ARCHIVED;
+        if(!keep_data) {
+            ++home.record.data_generation;
+            char path[PXA_POSIX_APP_PATH_BYTES];struct stat st;
+            status=pxa_posix_app_home_path(&home,PXA_POSIX_APP_HOME_PRIVATE,path,sizeof(path));
+            if(status==PXA_STATUS_OK && (lstat(path,&st)==0 || errno!=ENOENT))status=PXA_STATUS_DENIED;
+        }
+    }
+    if(status==PXA_STATUS_OK)status=pxa_esp_card_commit(&home,old);
+    const bool committed=status==PXA_STATUS_OK;
+    if(committed) {
+        entry->install_generation=home.record.generation;entry->data_generation=home.record.data_generation;
+        entry->permission_summary_known=0;entry->granted_permissions=0;entry->granted_permission_count=0;
+        if(!keep_data) {
+            status=pxa_posix_fs_remove_tree(previous);
+            if(status==PXA_STATUS_NOT_FOUND)status=PXA_STATUS_OK;
+        }
+        if(forget)for(unsigned slot=0;slot<2;++slot) {
+            char package[PXA_ESP_PACKAGE_ROOT_BYTES];
+            if(pxa_esp_card_code_path(&home,slot,package,sizeof(package))==PXA_STATUS_OK)
+                (void)remove_card_code_slot(package);
+        }
+    }
+    pxa_esp_volumes_unbind_private(home.home,entry->mount_epoch);
+    if(forget && committed)remove_entry_at((size_t)(entry-g_store->entries));
+    return status;
+}
 static bool uninstall_package(const char *identity, bool keep_data) {
     pxa_posix_installer_identity_t identity_struct;
     pxa_posix_installer_result_t result;
@@ -3913,6 +4409,11 @@ static bool uninstall_package(const char *identity, bool keep_data) {
     entry = find_entry(identity);
     if(entry && entry->ambiguous) {
         release_lock(g_store->metadata_lock);release_lock(g_store->transaction_lock);return false;
+    }
+    if(entry && entry->card_app) {
+        status=card_change_data(entry,true,keep_data);
+        release_lock(g_store->metadata_lock);release_lock(g_store->transaction_lock);
+        return status==PXA_STATUS_OK;
     }
     if(entry && entry->volume_local) {
         pxa_esp_installations_t *owner=NULL;pxa_posix_app_home_t home={0};
@@ -4090,6 +4591,10 @@ bool pxa_esp_package_store_clear_data(const char *identity) {
     if (!take_lock(g_store->metadata_lock)) goto done;
     entry = find_entry(identity);
     if(entry && entry->ambiguous) {release_lock(g_store->metadata_lock);goto done;}
+    if(entry && entry->card_app) {
+        success=card_change_data(entry,false,false)==PXA_STATUS_OK;
+        release_lock(g_store->metadata_lock);goto done;
+    }
     if(entry && entry->volume_local) {
         pxa_esp_installations_t *owner=NULL;pxa_posix_app_home_t home={0};
         uint64_t epoch=entry->mount_epoch,generation=entry->install_generation,data_generation=entry->data_generation;
@@ -4148,11 +4653,31 @@ done:
     return success != 0;
 }
 
+/* The caller pins this mount and owns the installation transaction. */
+static bool verify_card_launch(const char *identity,const char *source,const char *app_id,
+    uint64_t epoch,const uint8_t approved[32]) {
+    pxa_posix_installer_result_t result={0};
+    pxa_package_manifest_t *manifest=NULL;
+    pxa_esp_card_candidate_t item={.epoch=epoch};
+    strcpy(item.app,app_id);strcpy(item.source,source);
+    uint8_t digest[32];
+    pxa_status_t status=card_read(&item,true,&result,&manifest);
+    bool valid=status==PXA_STATUS_OK &&
+        pxa_esp_mbedtls_sha256(manifest->encoded.data,manifest->encoded.size,digest)==PXA_STATUS_OK &&
+        !memcmp(digest,approved,32);
+    free(result.encoded);free(result.manifest_workspace);
+    if(valid && take_lock(g_store->metadata_lock)) {
+        pxa_esp_package_entry_t *entry=find_entry(identity);
+        if(entry && entry->card_app && entry->mount_epoch==epoch)entry->card_verified=1;
+        release_lock(g_store->metadata_lock);
+    }
+    return valid;
+}
 static bool load_installed(
     const char *identity, char *root, size_t root_capacity,
     void *manifest_workspace, size_t manifest_workspace_size,
     uint8_t *encoded, size_t encoded_capacity,
-    pxa_package_manifest_t **manifest, pxa_posix_installer_result_t *owned) {
+    pxa_package_manifest_t **manifest, pxa_posix_installer_result_t *owned,bool for_execution) {
     pxa_esp_package_entry_t *entry;
     uint8_t publisher_key_id[PXA_PACKAGE_DIGEST_BYTES];
     char app_id[PXA_ESP_PACKAGE_MAX_ID];
@@ -4194,12 +4719,22 @@ static bool load_installed(
     }
     memcpy(publisher_key_id, entry->publisher_key_id, sizeof(publisher_key_id));
     snprintf(app_id, sizeof(app_id), "%s", entry->id);
+    bool card=entry->card_app,verify_card=card && for_execution && !entry->card_verified;
+    uint64_t epoch=entry->mount_epoch;
+    uint8_t approved[32];
+    if(card)memcpy(approved,entry->manifest_sha256,32);
     release_lock(g_store->metadata_lock);
     if (root_capacity == 0 ||
         snprintf(root, root_capacity, "%s", package_root) >=
             (int)root_capacity) {
         release_lock(g_store->transaction_lock);
         return false;
+    }
+    if(card && pxa_esp_volumes_retain(epoch)!=PXA_STATUS_OK) {
+        release_lock(g_store->transaction_lock);return false;
+    }
+    if(verify_card && !verify_card_launch(identity,package_root,app_id,epoch,approved)) {
+        pxa_esp_volumes_release(epoch);release_lock(g_store->transaction_lock);return false;
     }
     {
         int path_size = snprintf(manifest_path, sizeof(manifest_path),
@@ -4248,6 +4783,12 @@ static bool load_installed(
             }
         }
     }
+    if(card) {
+        uint8_t digest[32];
+        if(status==PXA_STATUS_OK && (pxa_esp_mbedtls_sha256((*manifest)->encoded.data,(*manifest)->encoded.size,digest)!=PXA_STATUS_OK ||
+            memcmp(digest,approved,32)))status=PXA_STATUS_DENIED;
+        pxa_esp_volumes_release(epoch);
+    }
     release_lock(g_store->transaction_lock);
     if (status != PXA_STATUS_OK || *manifest == NULL) {
         ESP_LOGE(PXA_ESP_PACKAGE_TAG,
@@ -4273,18 +4814,23 @@ bool pxa_esp_package_store_load_installed(
     void *manifest_workspace, size_t manifest_workspace_size,
     uint8_t *encoded, size_t encoded_capacity, pxa_package_manifest_t **manifest) {
     return load_installed(identity, root, root_capacity, manifest_workspace,
-        manifest_workspace_size, encoded, encoded_capacity, manifest, NULL);
+        manifest_workspace_size, encoded, encoded_capacity, manifest, NULL,true);
 }
 
-bool pxa_esp_package_store_prepare_launch(const char *identity,
-    pxa_posix_installer_result_t *result) {
+static bool prepare_manifest(const char *identity,pxa_posix_installer_result_t *result,bool for_execution) {
     if (result == NULL || result->struct_size < sizeof(*result) ||
         result->manifest_workspace != NULL || result->encoded != NULL)
         return false;
     result->manifest_workspace_size = 0;
     result->encoded_capacity = 0;
     return load_installed(identity, result->root, result->root_capacity,
-        NULL, 0, NULL, 0, result->manifest, result);
+        NULL, 0, NULL, 0, result->manifest, result,for_execution);
+}
+bool pxa_esp_package_store_prepare_launch(const char *identity,pxa_posix_installer_result_t *result) {
+    return prepare_manifest(identity,result,true);
+}
+bool pxa_esp_package_store_prepare_metadata(const char *identity,pxa_posix_installer_result_t *result) {
+    return prepare_manifest(identity,result,false);
 }
 
 size_t pxa_esp_package_store_manifest_workspace_size(void) {
@@ -4364,25 +4910,54 @@ pxa_status_t pxa_esp_package_store_begin_ime(const char *identity,
     if (xSemaphoreTake(g_store->transaction_lock,0)!=pdTRUE) return PXA_STATUS_WOULD_BLOCK;
     pxa_status_t status = PXA_STATUS_NOT_FOUND;
     char root[PXA_ESP_PACKAGE_ROOT_BYTES] = {0};
+    char app_id[PXA_ESP_PACKAGE_MAX_ID];
+    uint8_t publisher[PXA_PACKAGE_DIGEST_BYTES],approved_hash[32];
+    bool card=false,verified=false;uint64_t epoch=0;
     if (take_lock(g_store->metadata_lock)) {
         const pxa_esp_package_entry_t *entry = find_entry(identity);
-        if (entry && entry->installed && entry->enabled && entry->input_method)
-            snprintf(root, sizeof(root), "%s", entry->root);
+        if (entry && entry->installed && entry->enabled && !entry->ambiguous &&
+            entry->input_method && entry->has_publisher_key_id) {
+            card=entry->card_app;verified=entry->card_verified;
+            pxa_posix_app_home_t home;
+            if(!card || (!g_store->card_ime && card_entry_home(entry,&home)==PXA_STATUS_OK &&
+                (home.record.flags&PXA_INSTALL_RECORD_ENABLED) && pxa_esp_volumes_retain(entry->mount_epoch)==PXA_STATUS_OK)) {
+                snprintf(root,sizeof(root),"%s",entry->root);
+                if(card)epoch=entry->mount_epoch;
+                memcpy(approved_hash,entry->manifest_sha256,32);
+            }
+            snprintf(app_id,sizeof(app_id),"%s",entry->id);
+            memcpy(publisher,entry->publisher_key_id,sizeof(publisher));
+        }
         release_lock(g_store->metadata_lock);
     }
-    if (*root) {
+    if(card && epoch && !verified && !verify_card_launch(identity,root,app_id,epoch,approved_hash))status=PXA_STATUS_DENIED;
+    else if (*root) {
         status = pxa_posix_ime_provider_open_begin(g_store->installer, root, runtime,
             engine, services, host, provider);
+        if (status == PXA_STATUS_OK) {
+            const pxa_package_manifest_t *manifest=pxa_posix_ime_provider_manifest(*provider);
+            uint8_t declared_root[PXA_PACKAGE_DIGEST_BYTES];
+            uint8_t actual[32];
+            if ((card && (pxa_esp_mbedtls_sha256(manifest->encoded.data,manifest->encoded.size,actual)!=PXA_STATUS_OK ||
+                memcmp(actual,approved_hash,32))) || !manifest_matches_app_id(manifest,app_id) || !manifest_publisher_root(manifest,declared_root) ||
+                memcmp(declared_root,publisher,sizeof(publisher))) {
+                pxa_posix_ime_provider_close(*provider);
+                *provider=NULL;
+                status=PXA_STATUS_DENIED;
+            }
+        }
     }
+    if(epoch && status==PXA_STATUS_OK) {
+        g_store->card_ime=*provider;g_store->card_ime_epoch=epoch;
+    } else if(epoch)pxa_esp_volumes_release(epoch);
     if (status != PXA_STATUS_OK) release_lock(g_store->transaction_lock);
     return status;
 }
 pxa_status_t pxa_esp_package_store_step_ime(pxa_posix_ime_provider_t *provider,
-    size_t budget, uint64_t (*next_instance)(void), pxa_component_t *component) {
-    if (!provider || !pxa_posix_ime_provider_loading(provider) || !component || !budget || !next_instance)
+    uint64_t (*next_instance)(void), pxa_component_t *component) {
+    if (!provider || !pxa_posix_ime_provider_loading(provider) || !component || !next_instance)
         return PXA_STATUS_BAD_STATE;
-    pxa_status_t status=pxa_posix_ime_provider_open_step(provider,budget);
-    if (status==PXA_STATUS_WOULD_BLOCK) return status;
+    pxa_status_t status=pxa_posix_ime_provider_finish_open(provider);
     if (status==PXA_STATUS_OK) {
         int64_t start=esp_timer_get_time();
         status=pxa_posix_ime_provider_start(provider,next_instance(),component);
@@ -4393,7 +4968,12 @@ pxa_status_t pxa_esp_package_store_step_ime(pxa_posix_ime_provider_t *provider,
 }
 void pxa_esp_package_store_close_ime(pxa_posix_ime_provider_t *provider) {
     bool leased=pxa_posix_ime_provider_loading(provider);
+    /* IME lifecycle is owned by the runtime task. Keep the program and its
+     * streamed dictionary on the selected mount until the provider closes. */
+    uint64_t epoch=provider && provider==g_store->card_ime?g_store->card_ime_epoch:0;
+    if(epoch) {g_store->card_ime=NULL;g_store->card_ime_epoch=0;}
     pxa_posix_ime_provider_close(provider);
+    if(epoch)pxa_esp_volumes_release(epoch);
     if (leased) release_lock(g_store->transaction_lock);
 }
 
@@ -4417,7 +4997,7 @@ static void fill_package_record(const pxa_esp_package_entry_t *entry,
     record->ambiguous=entry->ambiguous;
     record->mount_epoch=entry->volume_local?entry->mount_epoch:0;
     record->has_private_data = (entry->installed || record->archived) && entry->has_private_data;
-    record->movable=(entry->installed || record->archived) && !entry->built_in && !entry->ambiguous;
+    record->movable=(entry->installed || record->archived) && !entry->card_app && !entry->built_in && !entry->ambiguous;
     record->resources_movable=record->movable && entry->installed && entry->volume_local && entry->managed_media;
     record->legacy_storage=record->movable && !entry->volume_local;
     record->input_method = entry->installed && entry->input_method;
@@ -4425,6 +5005,8 @@ static void fill_package_record(const pxa_esp_package_entry_t *entry,
         record->has_release_sequence = entry->has_release_sequence != 0;
         record->release_sequence = entry->release_sequence;
         record->file_view_types = entry->file_view_types;
+        record->metadata_revision = entry->ambiguous ? 0 : entry->metadata_revision;
+        record->package_bytes = entry->package_bytes;
         record->permission_count = entry->permission_count;
         record->granted_permission_count = entry->granted_permission_count;
     }
@@ -4539,6 +5121,7 @@ bool pxa_esp_package_store_icon_source(
         entry->installed && entry->icon_path[0] != '\0') {
         root = entry->root;
         relative_path = entry->icon_path;
+        source->declared_only=entry->card_app && !entry->card_verified;
     } else if (variant == PXA_ESP_PACKAGE_ICON_STAGED && entry != NULL &&
                !entry->installed && entry->staged &&
                entry->staged_assets_available &&
@@ -4585,6 +5168,12 @@ static pxa_status_t maintenance_permissions(pxa_esp_package_entry_t *entry,
         return PXA_STATUS_OK;
     }
     pxa_status_t status=retry_volume_cleanup();pxa_posix_app_home_t home;
+    if(entry->card_app) {
+        if(status==PXA_STATUS_OK)status=card_entry_home(entry,&home);
+        if(status==PXA_STATUS_OK)status=pxa_esp_installations_open_read(entry->mount_epoch,owner);
+        if(status==PXA_STATUS_OK)status=pxa_esp_installations_card_permissions(*owner,&home,provider);
+        return status;
+    }
     if(status==PXA_STATUS_OK)status=pxa_esp_installations_open(entry->mount_epoch,owner);
     if(status==PXA_STATUS_OK)status=pxa_esp_installations_lookup(*owner,entry->storage_key,&home);
     if(status==PXA_STATUS_OK && (memcmp(home.record.install_id,entry->install_id,16) ||
@@ -4761,7 +5350,7 @@ bool pxa_esp_package_store_refresh_permission_summary_with_storage(const char *i
 }
 
 pxa_posix_installer_t *pxa_esp_package_store_installer(void) {
-    return g_store != NULL ? g_store->installer : NULL;
+    return store_is_initialized() ? g_store->installer : NULL;
 }
 
 #endif /* ESP_PLATFORM */

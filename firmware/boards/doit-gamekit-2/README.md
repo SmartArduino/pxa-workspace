@@ -31,8 +31,9 @@ ST7789V TN 初始化和 80 MHz SPI，面板按小端 RGB565 接收，保持 240�
 `0x38`，原始 240×320 坐标映射为 `(y, 239-x)`。配置
 `CONFIG_PXA_DOIT2_LCD_FLIP_180` 可同步翻转显示与触摸。
 
-MAX98357A 为 48 kHz、16 位双声道 I2S。SD 卡为四线 SDMMC、20 MHz，
-FAT16/FAT32，显示路径 `/sdcard`，实际挂载 `/pxa/sdcard`；不自动格式化，
+MAX98357A 为 48 kHz、16 位双声道 I2S。SD 卡使用四线 SDMMC，最高协商到
+40 MHz。尝试高速切换后挂载失败会以 20 MHz 重试，挂载日志记录实际频率。
+支持 FAT16/FAT32，显示路径 `/sdcard`，实际挂载 `/pxa/sdcard`，不自动格式化，
 不提供热插拔。内部 LittleFS `pxa_data` 保存系统资源、应用和存档。有 SD 卡时，
 系统可校验并迁移字体及许可证到 `/sdcard/PXA/system/fonts`，再回收内部字体副本。
 LED2 通过 `org.doit.peripherals` 的 `indicator.status` 逻辑端口使用。
@@ -80,6 +81,8 @@ GPIO51 **只检测 USB 外部电源存在**，无法区分实际充电、充满�
 MENU 短按打开最近任务，长按 600 ms 返回桌面；游戏中同样可用。
 MENU + L/R 调音量，MENU + X 开关兜底鼠标。系统界面可用 START 打开最近
 任务、SELECT + START 长按回桌面、SELECT + L/R 调音量。
+先按住 MENU 再短按 Y 可截屏，游戏中同样可用。截图保存在文件管理中的
+`Pictures/Screenshots` 目录，也可从控制中心点按「截屏」。
 SELECT + Y 长按 1.2 秒开启 `DOIT-GameKit-2` Wi-Fi 配网热点。
 最近任务中方向键选卡片、A 切换、X 关闭、B / RETURN 返回。
 熄屏后的第一组触摸/按键只亮屏；亮屏锁屏时任意手柄键解锁，吞掉本次按键
@@ -95,7 +98,7 @@ SELECT + Y 长按 1.2 秒开启 `DOIT-GameKit-2` Wi-Fi 配网热点。
 
 GameKit 2 的蓝牙发现固件使用 ESP-IDF Bluedroid 双模协议栈。ESP-IDF 6.2
 源码与其固定的蓝牙控制器子模块须配套。原厂布局的应用分区为 5 MiB，
-LittleFS 起点为 `0x510000`。显式开启蓝牙时，构建会采用 `-Os`，保留
+LittleFS 起点为 `0x510000`。默认固件包含蓝牙，原厂分区的蓝牙构建采用 `-Os`，保留
 H.264、音频解码和字体。系统日志和蓝牙服务状态仍然可用，Bluedroid 的内部
 调试日志关闭。断言仍会终止执行，部分错误宏仅返回错误码。
 定位这类错误时可使用本次构建的 ELF 和回溯地址。这个配置的媒体帧率尚待实测。
@@ -104,9 +107,9 @@ H.264、音频解码和字体。系统日志和蓝牙服务状态仍然可用，
 ```sh
 run_dir="$PWD/local/artifacts/bluetooth/$(date +%Y%m%d-%H%M%S)"
 export PXA_FIRMWARE_BUILD_ROOT="$run_dir/build"
-tools/firmware.sh doit-gamekit-2 build -DPXA_BLUETOOTH_DISCOVERY=ON
+tools/firmware.sh doit-gamekit-2 build
 # 确认设备为原厂分区布局后，仅更新应用，保留 LittleFS。
-tools/firmware.sh doit-gamekit-2 app-flash -DPXA_BLUETOOTH_DISCOVERY=ON --port /dev/ttyACM0
+tools/firmware.sh doit-gamekit-2 app-flash --port /dev/ttyACM0
 ```
 
 采用大应用布局的新机可保留板级 `-O2` 设置。另取构建目录生成固件与工厂文件系统：

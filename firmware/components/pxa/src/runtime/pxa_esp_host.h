@@ -27,6 +27,7 @@ bool pxa_esp_host_request_move_resources(const char *identity);
 bool pxa_esp_host_request_install_package_file(const char *source_path);
 /* Facade notification after a native runtime-owned catalog mutation. */
 void pxa_host_notify_catalog_changed(void);
+void pxa_host_catalog_bootstrapped(bool success);
 bool pxa_esp_host_start_runtime(void);
 void pxa_esp_host_guest_timers(bool *maintenance, bool *watchdog);
 void pxa_esp_host_sync_builtins(void);
@@ -64,6 +65,8 @@ bool pxa_esp_host_accepts_controller_input(void);
 
 bool pxa_esp_host_post_controller_state(uint8_t controller, bool connected,
                                         uint32_t buttons);
+bool pxa_esp_host_post_gamepad(uint8_t controller, bool connected, uint32_t buttons,
+                              uint32_t stick_buttons, uint8_t sticks, const int16_t axes[4]);
 bool pxa_esp_host_active_identity(char *identity, size_t capacity);
 void pxa_esp_host_set_runtime_event_callback(
     pxa_host_runtime_event_fn callback, void *context);
@@ -85,7 +88,8 @@ bool pxa_esp_host_post_app_system_event(const char *identity_key,
                                         size_t payload_size);
 size_t pxa_esp_host_package_count(void);
 size_t pxa_esp_host_list_packages(pxa_host_package_info_t *packages,
-                                  size_t capacity, bool input_methods_only);
+                                  size_t capacity, bool input_methods_only,
+                                  pxa_host_package_visitor_fn visit, void *context);
 bool pxa_esp_host_resolve_package_metadata(
     const char *identity, const char *locale,
     pxa_host_package_metadata_t *metadata);

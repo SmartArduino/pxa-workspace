@@ -22,6 +22,10 @@ int pxa_esp_app_storage_matches_installation(const pxa_esp_app_storage_t *,
  * by its components. Pins the physical volume even before private FS use. */
 pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *,uint64_t mount_epoch,
     uint64_t image_capacity_bytes,const pxa_install_plan_t *admitted_plan,pxa_esp_app_storage_t **);
+/* resolved_home must come from the independent publisher lookup for this locator
+ * and volume in the same package transaction. Pass NULL to resolve afresh. */
+pxa_status_t pxa_esp_app_storage_create_for_activation(const pxa_posix_app_home_t *,uint64_t mount_epoch,
+    uint64_t image_capacity_bytes,const char *resolved_home,pxa_esp_app_storage_t **);
 /* Optional plan is borrowed only while preparing an installation. Runtime
  * sessions pass NULL; missing image creation then reserves its own capacity. */
 /* Lazy private root. Direct backend when the volume promises private naming/

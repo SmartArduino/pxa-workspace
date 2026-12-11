@@ -77,6 +77,9 @@ typedef struct {
     bool ambiguous;
     uint64_t mount_epoch; /* Zero for the legacy installation layout. */
     uint32_t file_view_types;
+    uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
+    /* Boot-local installed manifest revision. Zero disables metadata reuse. */
+    uint64_t metadata_revision;
 } pxa_host_package_info_t;
 
 typedef struct {
@@ -202,6 +205,8 @@ void pxa_host_input_method_timing(pxa_host_input_method_timing_t *output);
 /* Public C facade over the ESP PXA host. */
 bool pxa_host_initialize(void);
 bool pxa_host_start_runtime(void);
+/* WOULD_BLOCK while the boot catalog is being assembled. */
+pxa_status_t pxa_host_package_catalog_status(void);
 bool pxa_host_scan_packages(void);
 bool pxa_host_refresh_inbox(void);
 bool pxa_host_stage_package_file(const char *source_path);
@@ -242,6 +247,11 @@ int32_t pxa_host_try_discard_package_transfers(void);
 size_t pxa_host_package_count(void);
 size_t pxa_host_list_packages(pxa_host_package_info_t *packages,
                               size_t capacity);
+/* Called under the catalog read lock. Copy borrowed fields in the visitor
+ * and perform any host calls after enumeration returns. */
+typedef void (*pxa_host_package_visitor_fn)(void *context, const pxa_host_package_info_t *package);
+size_t pxa_host_visit_packages(bool input_methods_only, size_t capacity,
+                               pxa_host_package_visitor_fn visit, void *context);
 /* Includes disabled installed providers. NULL returns the filtered count. */
 size_t pxa_host_list_input_method_packages(pxa_host_package_info_t *packages,
                                            size_t capacity);
@@ -294,6 +304,8 @@ bool pxa_host_deploy_package_detailed(
 /* PXADB administration only; exact publisher-qualified identities, idle owner.
  * data/ moves atomically without overwriting; capability grants stay separate. */
 int32_t pxa_host_move_app_data(const char *from,const char *to);
+/* Read-only Settings accounting for the selected installed or archived home. */
+int32_t pxa_host_private_usage_path(const char *identity, char *path, size_t capacity);
 /* Host native absolute private root and media path relative to selected volume.
  * These are developer tooling paths, never Guest capabilities. */
 int32_t pxa_host_app_storage_paths(const char *identity,char *private_root,size_t private_capacity,
@@ -393,6 +405,13 @@ bool pxa_host_accepts_controller_input(void);
 
 bool pxa_host_post_controller_state(uint8_t controller, bool connected,
                                     uint32_t buttons);
+/* An external pad owns controller 0 while connected. The board's normal
+ * controller reports resume after the external pad disconnects. */
+bool pxa_host_post_external_controller_state(bool connected, uint32_t buttons);
+bool pxa_host_post_external_gamepad(bool connected, uint32_t buttons,
+                                    uint32_t stick_buttons, uint8_t sticks,
+                                    const int16_t axes[4]);
+bool pxa_host_external_controller_connected(void);
 
 /* The application owns the physical audio renderer. The PXA host invokes
  * these callbacks from its audio worker after a Guest PCM frame is copied

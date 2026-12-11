@@ -164,14 +164,13 @@ private:
     bool direct_frame_pending_ = false;
     bool direct_snapshot_current_ = false;
     bool direct_native_current_ = false;
-    // LVGL waits with a scheduler yield instead of its default busy loop.
-    // Fits the padding before the lease; no new semaphore or queue.
     std::atomic<bool> ui_flush_done_{true};
     uint64_t direct_lease_ = 0;
     uint32_t flush_error_ms_ = 0;
     std::atomic<uint32_t> flush_done_us_low_{0};
     QueueHandle_t flush_queue_ = nullptr;
     TaskHandle_t flush_task_ = nullptr;
+    SemaphoreHandle_t ui_flush_sem_ = nullptr;
     bool touch_pressed_ = false;
     int64_t touch_active_us_ = 0;
     int64_t touch_log_us_ = 0;

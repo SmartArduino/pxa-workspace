@@ -5,7 +5,9 @@
 #include <cstring>
 #include <sys/stat.h>
 
-#if PXA_SYSTEM_UI_BITMAP_P4
+#if defined(PXA_SYSTEM_UI_BITMAP_KORVO)
+extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_korvo_bin_start");
+#elif PXA_SYSTEM_UI_BITMAP_P4
 extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_p4_bin_start");
 #else
 extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_bin_start");
@@ -19,7 +21,9 @@ struct BitmapFace {
     unsigned base_line = 0;
 };
 
-#if PXA_SYSTEM_UI_BITMAP_P4
+#if defined(PXA_SYSTEM_UI_BITMAP_KORVO)
+#include "system_ui_font_data_korvo.inc"
+#elif PXA_SYSTEM_UI_BITMAP_P4
 #include "system_ui_font_data_p4.inc"
 #else
 #include "system_ui_font_data.inc"

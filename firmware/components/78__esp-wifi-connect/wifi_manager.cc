@@ -123,15 +123,18 @@ void WifiManager::StartStation() {
         return;
     }
 
-    // Auto-stop config AP if active
+    const bool left_ap = config_mode_active_;
+    StartStationLocked();
+    lock.unlock();
+    if (left_ap) NotifyEvent(WifiEvent::ConfigModeExit);
+}
+
+void WifiManager::StartStationLocked() {
+    // Radio mode changes are serialized by mutex_.
     if (config_mode_active_) {
         ESP_LOGI(TAG, "Stopping config AP before starting station");
         config_ap_->Stop();
         config_mode_active_ = false;
-        // Notify outside lock
-        lock.unlock();
-        NotifyEvent(WifiEvent::ConfigModeExit);
-        lock.lock();
     }
 
     ESP_LOGI(TAG, "Starting station");
@@ -207,11 +210,12 @@ int WifiManager::GetChannel() const {
     return station_->GetChannel();
 }
 
-bool WifiManager::ReadJoinTarget(char* ssid, size_t capacity) {
+bool WifiManager::ReadJoinTarget(char* ssid, size_t capacity, WifiJoinFailure* failure) {
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
     if (!lock || !ssid || !capacity) return false;
     ssid[0] = 0;
-    if (station_active_ && station_) station_->ReadJoinTarget(ssid, capacity);
+    if (station_active_ && station_) station_->ReadJoinTarget(ssid, capacity, failure);
+    else if (failure) *failure = {};
     return true;
 }
 
@@ -222,12 +226,22 @@ bool WifiManager::GetConnectedAccessPoint(WifiConnectedAp* out) {
 
 bool WifiManager::ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh) {
     WifiStation* station = nullptr;
+    bool left_ap = false;
+    bool wait_for_station = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || !station_active_ || !station_) return false;
+        if (!initialized_ || !station_) return false;
+        wait_for_station = config_.station_for_picker;
+        if (!station_active_ && config_mode_active_ && wait_for_station) {
+            ESP_LOGI(TAG, "Network picker switching provisioning AP to station");
+            StartStationLocked();
+            left_ap = true;
+        }
+        if (!station_active_) return false;
         station = station_.get();
     }
-    return station->ScanNetworks(networks, force_refresh);
+    if (left_ap) NotifyEvent(WifiEvent::ConfigModeExit);
+    return station->ScanNetworks(networks, force_refresh, wait_for_station);
 }
 
 bool WifiManager::Connect(const std::string& ssid, const std::string& password) {

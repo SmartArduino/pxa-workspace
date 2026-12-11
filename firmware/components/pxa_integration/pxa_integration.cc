@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <esp_app_desc.h>
+#include <esp_chip_info.h>
 #include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_attr.h>
@@ -24,7 +25,7 @@
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_lvgl_port.h>
-#include <esp_chip_info.h>
+#include "src/misc/lv_text_private.h"
 #include <esp_netif.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
@@ -44,6 +45,11 @@
 
 #include "pxa_board_api.h"
 #include "pxa_bluetooth.h"
+#include "pxa_screenshot.h"
+#if PXA_BLUETOOTH_AVAILABLE
+#include <pxa/pxa_debug_install.h>
+#include <pxa_board_common/lvgl_key_navigation.h>
+#endif
 #if PXA_GUEST_BLUETOOTH
 #include <pxa/pxa_esp_bluetooth.h>
 #include <pxsys/bluetooth_guest.h>
@@ -83,12 +89,202 @@ pxsys_standard_system_t* g_system;
 pxsys_lvgl_renderer_t* g_renderer;
 pxsys_esp_pxa_bridge_t* g_bridge;
 pxsys_reference_lvgl_t* g_reference_ui;
+#if PXA_BLUETOOTH_AVAILABLE
+lv_timer_t* g_bluetooth_gamepad_timer;
+pxa_board_common::KeyNavigation g_bluetooth_navigation;
+struct BluetoothGamepad {
+    pxa_bt_gamepad_input_t input = {};
+    bool guest_input = false;
+    uint32_t previous_buttons = 0;
+    uint32_t refresh = 0;
+    bool connected = false;
+    bool pending = false;
+    bool navigating = false;
+    bool keypad_ready = false;
+    bool touch_mode = true;
+    bool suppress_until_release = false;
+    uint32_t stick_direction = 0;
+} g_bluetooth_gamepad;
+
+uint32_t BluetoothNavigationButtons(BluetoothGamepad& state) {
+    const auto& input = state.input;
+    constexpr uint32_t directions = PXA_HOST_CONTROLLER_UP | PXA_HOST_CONTROLLER_DOWN |
+                                    PXA_HOST_CONTROLLER_LEFT | PXA_HOST_CONTROLLER_RIGHT;
+    if (!state.connected || (input.buttons & directions) || !(input.sticks & 1u)) {
+        state.stick_direction = 0;
+        return state.connected ? input.buttons : 0;
+    }
+    constexpr int activate = 15700, release = 9500;
+    const int x = input.axes[0], y = input.axes[1];
+    const auto held_strength = [&]() {
+        switch (state.stick_direction) {
+            case PXA_HOST_CONTROLLER_LEFT: return -x;
+            case PXA_HOST_CONTROLLER_RIGHT: return x;
+            case PXA_HOST_CONTROLLER_UP: return -y;
+            case PXA_HOST_CONTROLLER_DOWN: return y;
+            default: return 0;
+        }
+    };
+    if (held_strength() < release) {
+        const bool horizontal = std::abs(x) >= std::abs(y);
+        const int axis = horizontal ? x : y;
+        state.stick_direction = std::abs(axis) < activate ? 0 :
+            horizontal ? (axis < 0 ? PXA_HOST_CONTROLLER_LEFT : PXA_HOST_CONTROLLER_RIGHT) :
+                         (axis < 0 ? PXA_HOST_CONTROLLER_UP : PXA_HOST_CONTROLLER_DOWN);
+    }
+    return input.buttons | state.stick_direction;
+}
+
+void NoteBluetoothTouch() {
+    auto& state = g_bluetooth_gamepad;
+    if (state.navigating && (state.input.buttons | state.stick_direction))
+        state.suppress_until_release = true;
+    state.touch_mode = true;
+}
+
+void BluetoothPointerPressed(lv_event_t*) {
+    NoteBluetoothTouch();
+}
+
+bool IsBluetoothPointer(lv_indev_t* device, lv_display_t* display) {
+    return lv_indev_get_type(device) == LV_INDEV_TYPE_POINTER &&
+        lv_indev_get_display(device) == display;
+}
+
+void WatchBluetoothPointers(lv_display_t* display, bool enabled) {
+    for (auto* device = lv_indev_get_next(nullptr); device; device = lv_indev_get_next(device)) {
+        if (!IsBluetoothPointer(device, display)) continue;
+        if (enabled) lv_indev_add_event_cb(device, BluetoothPointerPressed, LV_EVENT_PRESSED, nullptr);
+        else lv_indev_remove_event_cb_with_user_data(device, BluetoothPointerPressed, nullptr);
+    }
+}
+
+bool BluetoothPointerDown(lv_display_t* display) {
+    for (auto* device = lv_indev_get_next(nullptr); device; device = lv_indev_get_next(device))
+        if (IsBluetoothPointer(device, display) && lv_indev_get_state(device) == LV_INDEV_STATE_PRESSED)
+            return true;
+    return false;
+}
+
+uint32_t RouteBluetoothGamepad(const pxa_board_port_t* board, uint32_t now) {
+    auto& state = g_bluetooth_gamepad;
+    auto& navigation = g_bluetooth_navigation;
+    const uint32_t raw = BluetoothNavigationButtons(state);
+    state.guest_input = false;
+    const uint32_t previous = state.previous_buttons;
+    state.previous_buttons = raw;
+
+    if (!state.connected) {
+        if (previous) pxsys_reference_lvgl_handle_gamepad(g_reference_ui, 0);
+        if (state.keypad_ready) {
+            navigation.Deinitialize();
+            state.keypad_ready = false;
+        }
+        state.navigating = state.suppress_until_release = false;
+        state.touch_mode = true;
+        return 0;
+    }
+    auto* display = board->display(board->context);
+    const bool pointer_down = BluetoothPointerDown(display);
+    if (pointer_down) NoteBluetoothTouch();
+    if (state.touch_mode && state.keypad_ready && lv_indev_get_group(navigation.keypad())) {
+        navigation.Cancel();
+        navigation.SetInputActive(false);
+    }
+    if (raw && display) lv_display_trigger_activity(display);
+    const bool woke = raw && !previous && board->wake_for_gamepad &&
+        board->wake_for_gamepad(board->context);
+    const bool input_blocked = pxa_install_input_blocked();
+    if (woke || (raw && input_blocked)) state.suppress_until_release = true;
+    const bool suppressed = state.suppress_until_release;
+    if (!raw) state.suppress_until_release = false;
+    const bool consumed = !suppressed && pxsys_reference_lvgl_handle_gamepad(g_reference_ui, raw);
+
+    auto* scope = g_reference_ui ? pxsys_reference_lvgl_key_navigation_scope(g_reference_ui) : nullptr;
+    auto* ime = static_cast<lv_obj_t*>(pxa_host_input_method_navigation_root());
+    const bool allowed = g_reference_ui && !consumed && !suppressed && !input_blocked;
+    if (allowed && !pointer_down && (raw & ~previous)) state.touch_mode = false;
+    if (allowed && !state.touch_mode && !state.keypad_ready) {
+        state.keypad_ready = navigation.Initialize(display);
+        if (state.keypad_ready) {
+            navigation.SetTextActivation(nullptr, [](void*, lv_obj_t* editor) {
+                (void)pxsys_reference_lvgl_key_activate(g_reference_ui, editor);
+            });
+        }
+    }
+    if (state.keypad_ready && allowed) scope = navigation.ResolveScope(scope ? scope : ime);
+    const bool navigating = allowed &&
+        (scope || pxsys_reference_lvgl_is_system_page_visible(g_reference_ui));
+    const bool focus = navigating && !state.touch_mode;
+    if (navigating != state.navigating && (raw & previous)) {
+        state.suppress_until_release = true;
+        if (state.keypad_ready) navigation.Cancel();
+    }
+    state.navigating = navigating;
+    const uint32_t buttons = allowed && !state.suppress_until_release ? raw : 0;
+    if (focus && (buttons & ~previous & PXA_HOST_CONTROLLER_B)) {
+        if (!(state.keypad_ready && navigation.ClosePopup()) &&
+            !(scope && scope == ime && pxa_host_dismiss_input_method())) {
+            if (state.keypad_ready) navigation.Cancel();
+            (void)pxsys_reference_lvgl_back(g_reference_ui);
+        }
+        state.suppress_until_release = true;
+        return 0;
+    }
+    if (state.keypad_ready) {
+        navigation.SetInputActive(focus);
+        if (focus && !scope) {
+            if (auto* launcher = pxsys_reference_lvgl_launcher_focus_scope(g_reference_ui)) {
+                // Attach the keypad first so the launcher can restore the
+                // visible page's tile and build its off-page focus targets.
+                (void)pxsys_reference_lvgl_key_navigation_scope(g_reference_ui);
+                scope = launcher;
+            }
+        }
+        navigation.Update(scope, focus, focus ? buttons : 0, now);
+    }
+    state.guest_input = !(input_blocked || consumed || suppressed || navigating || state.suppress_until_release);
+    return state.guest_input ? state.input.buttons : 0;
+}
+
+void PollBluetoothGamepad(lv_timer_t* timer) {
+    pxa_bluetooth_poll();
+    auto& state = g_bluetooth_gamepad;
+    const auto* board = pxa_board_current();
+    const uint32_t now = lv_tick_get();
+    const bool accepts = pxa_host_accepts_controller_input();
+    for (unsigned i = 0; i < 16; ++i) {
+        bool transition = false;
+        if (!state.pending) {
+            transition = pxa_bluetooth_gamepad_state(&state.input, &state.connected);
+        }
+        const uint32_t buttons = RouteBluetoothGamepad(board, now);
+        const bool refresh = state.connected && accepts && now - state.refresh >= (state.input.sticks ? 24 : 50);
+        if (!state.pending && !transition && !refresh) break;
+        const bool posted = pxa_host_post_external_gamepad(state.connected, buttons,
+            state.guest_input ? state.input.stick_buttons : 0,
+            state.guest_input ? state.input.sticks : 0, state.input.axes);
+        state.pending = accepts && !posted;
+        if (state.pending) break;
+        state.refresh = now;
+    }
+    lv_timer_set_period(timer, state.connected || state.pending ? 8 : 100);
+}
+#endif
+
 lv_obj_t* g_reference_ui_viewport;
 bool g_display_observer_registered;
 lv_font_t* g_typography_fonts[PXSYS_TYPOGRAPHY_ROLE_COUNT];
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+lv_timer_t* g_settings_font_timer;
+struct {
+    size_t label;
+    uint32_t offset;
+    unsigned glyphs;
+    char text[128];
+} g_settings_font_warmup;
+#endif
 pxa_esp_font_source_t* g_typography_source;
-uint32_t g_display_width = 0;
-uint32_t g_display_height = 0;
 UserPreferences g_preferences;
 bool g_theme_observer_registered = false;
 bool g_status_observer_registered = false;
@@ -662,6 +858,46 @@ bool CurrentWifi(void*, char* ssid, size_t capacity) {
     return ssid[0] != '\0';
 }
 
+pxsys_reference_wifi_failure_reason_t WifiFailureReason(const WifiJoinFailure& failure) {
+    using Cause = WifiJoinFailure::Cause;
+    switch (failure.cause) {
+        case Cause::None: return PXSYS_WIFI_FAILURE_NONE;
+        case Cause::AssociationTimeout: return PXSYS_WIFI_FAILURE_TIMEOUT;
+        case Cause::DhcpTimeout: return PXSYS_WIFI_FAILURE_DHCP;
+        case Cause::SwitchFailed: return PXSYS_WIFI_FAILURE_SWITCH;
+        case Cause::CredentialsMissing: return PXSYS_WIFI_FAILURE_CREDENTIALS;
+        case Cause::ConfigureFailed:
+            return failure.code == ESP_ERR_WIFI_PASSWORD ? PXSYS_WIFI_FAILURE_AUTH : PXSYS_WIFI_FAILURE_CONFIGURE;
+        case Cause::StartFailed: return PXSYS_WIFI_FAILURE_START;
+        case Cause::Disconnected: break;
+    }
+    switch (failure.code) {
+        case WIFI_REASON_AUTH_FAIL:
+        case WIFI_REASON_802_1X_AUTH_FAILED: return PXSYS_WIFI_FAILURE_AUTH;
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        case WIFI_REASON_HANDSHAKE_TIMEOUT: return PXSYS_WIFI_FAILURE_HANDSHAKE;
+        case WIFI_REASON_NO_AP_FOUND: return PXSYS_WIFI_FAILURE_NOT_FOUND;
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return PXSYS_WIFI_FAILURE_WEAK_SIGNAL;
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+        case WIFI_REASON_CIPHER_SUITE_REJECTED: return PXSYS_WIFI_FAILURE_SECURITY;
+        case WIFI_REASON_ASSOC_TOOMANY: return PXSYS_WIFI_FAILURE_AP_FULL;
+        case WIFI_REASON_ASSOC_FAIL: return PXSYS_WIFI_FAILURE_ASSOCIATION;
+        case WIFI_REASON_BEACON_TIMEOUT:
+        case WIFI_REASON_AUTH_EXPIRE: return PXSYS_WIFI_FAILURE_TIMEOUT;
+        default: return PXSYS_WIFI_FAILURE_OTHER;
+    }
+}
+
+bool WifiJoinStatus(void*, char* target, size_t capacity, pxsys_reference_wifi_failure_t* out) {
+    WifiJoinFailure failure;
+    if (!WifiManager::GetInstance().ReadJoinTarget(target, capacity, &failure)) return false;
+    out->reason = WifiFailureReason(failure);
+    out->driver_code = failure.code;
+    std::snprintf(out->ssid, sizeof(out->ssid), "%s", failure.ssid);
+    return true;
+}
+
 bool WifiDetails(void*, const char* ssid, pxsys_reference_wifi_details_t* out) {
     if (out == nullptr) return false;
     *out = {};
@@ -747,18 +983,41 @@ void RegisterPrimaryVolume() {
         PXA_VOLUME_INSTALLABLE|PXA_VOLUME_PRIVATE_NATIVE;
     config.max_file_bytes=INT32_MAX;config.allocation_unit=partition->erase_size;
     config.link_free=1;config.query_space=PrimaryVolumeSpace;
+    // LittleFS returns its mounted geometry directly when used_bytes is null.
+    // Counting used blocks walks the filesystem, so leave that to query_space.
+    size_t capacity = 0;
+    if (esp_littlefs_info(CONFIG_PXA_STORAGE_PARTITION_LABEL, &capacity, nullptr) == ESP_OK) {
+        config.total_bytes = capacity;
+        config.space_known = PXA_VOLUME_TOTAL_KNOWN;
+    }
     uint64_t epoch=0;
-    const auto status=pxa_esp_storage_register_volume(&config,&epoch);
+    const auto status=pxa_esp_storage_register_volume_cached(&config,&epoch);
     if(status!=PXA_STATUS_OK)
         ESP_LOGW(kTag,"Primary volume registration: %ld; existing storage is preserved",long(status));
 }
 
+#if defined(CONFIG_PXA_STORAGE_GROW_ON_MOUNT) && defined(CONFIG_PXA_STORAGE_FORMAT_IF_MOUNT_FAILED)
+bool IsErasedPxaPartition(const esp_partition_t* partition) {
+    uint8_t bytes[1024];
+    const size_t partition_size = partition->size;
+    for (size_t offset = 0; offset < partition_size; offset += sizeof(bytes)) {
+        const size_t length = std::min(sizeof(bytes), partition_size - offset);
+        if (esp_partition_read_raw(partition, offset, bytes, length) != ESP_OK ||
+            !std::all_of(bytes, bytes + length, [](uint8_t value) { return value == 0xff; })) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 bool MountPxaStorage() {
     /* App homes are discovered on registered volumes. An internal filesystem
      * is optional; a board may provide only SD or another storage device. */
-    if(CONFIG_PXA_STORAGE_PARTITION_LABEL[0]=='\0' ||
-       esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_LITTLEFS,
-                                CONFIG_PXA_STORAGE_PARTITION_LABEL)==nullptr) {
+    const auto* partition = CONFIG_PXA_STORAGE_PARTITION_LABEL[0] == '\0' ? nullptr :
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS,
+                                 CONFIG_PXA_STORAGE_PARTITION_LABEL);
+    if (partition == nullptr) {
         ESP_LOGI(kTag,"No internal PXA data partition; using board storage volumes");
         return true;
     }
@@ -768,16 +1027,27 @@ bool MountPxaStorage() {
 #else
     constexpr bool format_if_mount_failed = false;
 #endif
-    const esp_vfs_littlefs_conf_t config = {
+#ifdef CONFIG_PXA_STORAGE_GROW_ON_MOUNT
+    constexpr bool grow_on_mount = true;
+#else
+    constexpr bool grow_on_mount = false;
+#endif
+    esp_vfs_littlefs_conf_t config = {
         .base_path = CONFIG_PXA_MOUNT_POINT,
         .partition_label = CONFIG_PXA_STORAGE_PARTITION_LABEL,
         .partition = nullptr,
-        .format_if_mount_failed = format_if_mount_failed,
+        .format_if_mount_failed = format_if_mount_failed && !grow_on_mount,
         .read_only = false,
         .dont_mount = false,
-        .grow_on_mount = false,
+        .grow_on_mount = grow_on_mount,
     };
-    const esp_err_t result = esp_vfs_littlefs_register(&config);
+    esp_err_t result = esp_vfs_littlefs_register(&config);
+#if defined(CONFIG_PXA_STORAGE_GROW_ON_MOUNT) && defined(CONFIG_PXA_STORAGE_FORMAT_IF_MOUNT_FAILED)
+    if (result == ESP_FAIL && IsErasedPxaPartition(partition)) {
+        config.format_if_mount_failed = true;
+        result = esp_vfs_littlefs_register(&config);
+    }
+#endif
     if (result == ESP_OK || (result == ESP_ERR_INVALID_STATE &&
                             esp_littlefs_mounted(CONFIG_PXA_STORAGE_PARTITION_LABEL))) {
         RegisterPrimaryVolume();
@@ -863,6 +1133,73 @@ void RefreshLauncherApps(void*) {
         pxsys_reference_lvgl_refresh_apps(g_reference_ui);
     lv_unlock();
 }
+
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+void WarmSettingsFont(lv_timer_t* timer) {
+    static constexpr struct {
+        const char* key;
+        pxsys_typography_role_t role;
+    } labels[] = {
+        {"settings.title", PXSYS_TYPOGRAPHY_HEADLINE},
+        {"settings.section.connections", PXSYS_TYPOGRAPHY_LABEL},
+        {"settings.bluetooth", PXSYS_TYPOGRAPHY_BODY},
+        {"settings.bluetooth.detail", PXSYS_TYPOGRAPHY_CAPTION},
+        {"settings.section.personalization", PXSYS_TYPOGRAPHY_LABEL},
+        {"settings.appearance", PXSYS_TYPOGRAPHY_BODY},
+        {"settings.language", PXSYS_TYPOGRAPHY_BODY},
+        {"input-method.title", PXSYS_TYPOGRAPHY_BODY},
+        {"settings.section.device", PXSYS_TYPOGRAPHY_LABEL},
+        {"settings.sound", PXSYS_TYPOGRAPHY_BODY},
+    };
+    auto& state = g_settings_font_warmup;
+    if (lv_display_get_inactive_time(nullptr) < 500) return;
+    pxsys_instance_ref_t current = {};
+    pxsys_instance_snapshot_t snapshot = {};
+    snapshot.struct_size = sizeof(snapshot);
+    bool home = pxsys_task_manager_task(pxsys_standard_system_tasks(g_system), 0,
+        &current, &snapshot) == PXSYS_STATUS_OK && snapshot.app &&
+        snapshot.app->identity.app_id.size == sizeof("system.home") - 1 &&
+        !std::memcmp(snapshot.app->identity.app_id.data, "system.home", sizeof("system.home") - 1);
+    if ((!home && !pxsys_reference_lvgl_is_locked(g_reference_ui)) ||
+        state.label == sizeof(labels) / sizeof(labels[0])) {
+        ESP_LOGD(kTag, "Settings font warmup: %u glyphs", state.glyphs);
+        lv_timer_delete(timer);
+        g_settings_font_timer = nullptr;
+        return;
+    }
+    const auto& label = labels[state.label];
+    if (state.offset == 0) {
+        pxsys_locale_snapshot_t locale = {};
+        locale.struct_size = sizeof(locale);
+        pxsys_string_t text = {};
+        if (pxsys_locale_service_get(pxsys_standard_system_locale(g_system), &locale) != PXSYS_STATUS_OK ||
+            pxsys_resource_resolve(pxsys_standard_system_resources(g_system), pxsys_string_from_cstr("system.ui"),
+                pxsys_string_from_cstr(label.key), pxsys_string(locale.tag, locale.tag_size), &text) != PXSYS_STATUS_OK ||
+            text.size >= sizeof(state.text)) {
+            ++state.label;
+            return;
+        }
+        std::memcpy(state.text, text.data, text.size);
+        state.text[text.size] = 0;
+    }
+    const auto* font = g_typography_fonts[label.role];
+    while (state.text[state.offset]) {
+        uint32_t letter = lv_text_encoded_next(state.text, &state.offset);
+        if (letter < 128 || !font) continue;
+        // Only request a bitmap from our own FreeType font. A fallback font
+        // may require caller-supplied draw storage. Release the cache pin
+        // before returning control to LVGL; at most one glyph per idle tick.
+        lv_font_glyph_dsc_t glyph = {};
+        if (lv_font_get_glyph_dsc(font, &glyph, letter, 0) && glyph.resolved_font == font) {
+            if (lv_font_get_glyph_bitmap(&glyph, nullptr)) ++state.glyphs;
+            lv_font_glyph_release_draw_data(&glyph);
+        }
+        return;
+    }
+    state.offset = 0;
+    ++state.label;
+}
+#endif
 
 bool LoadLauncherOrder(void*, char* order, size_t capacity) {
     nvs_handle_t handle;
@@ -1015,53 +1352,45 @@ void ListInputMethods(void*, pxsys_reference_input_method_emit_fn emit, void* co
     std::free(items);
 }
 
-size_t ListManagedApps(void* context,
-                       pxsys_reference_managed_app_t* apps,
+void CopyManagedApp(void* context, const pxa_host_package_info_t* info) {
+    auto& next = *static_cast<pxsys_reference_managed_app_t**>(context);
+    pxsys_reference_managed_app_t* app = next++;
+    std::memset(app, 0, sizeof(*app));
+    std::snprintf(app->identity, sizeof(app->identity), "%s", info->id);
+    std::snprintf(app->version, sizeof(app->version), "%s", info->version);
+    app->built_in = info->built_in ? 1 : 0;
+    app->installed = info->installed ? 1 : 0;
+    app->enabled = info->enabled ? 1 : 0;
+    app->has_private_data = info->has_private_data ? 1 : 0;
+    app->active = info->active ? 1 : 0;
+    app->movable = info->movable ? 1 : 0;
+    app->resources_movable = info->resources_movable ? 1 : 0;
+    app->legacy_storage = info->legacy_storage ? 1 : 0;
+    app->archived = info->archived ? 1 : 0;
+    app->package_bytes = info->package_bytes;
+    CopyText(app->name, sizeof(app->name), info->name[0] ? info->name : info->app_id);
+}
+
+size_t ListManagedApps(void* context, pxsys_reference_managed_app_t* apps,
                        size_t capacity, pxsys_reference_app_filter_t filter) {
-    const auto list=filter==PXSYS_REFERENCE_APPS_INPUT_METHODS?
-        pxa_host_list_input_method_packages:pxa_host_list_packages;
-    if (apps == nullptr)
-        return filter==PXSYS_REFERENCE_APPS_INPUT_METHODS ? list(nullptr,0) : pxa_host_package_count();
-    if (capacity == 0) return 0;
-    pxa_host_package_info_t* packages =
-        static_cast<pxa_host_package_info_t*>(std::calloc(
-            capacity, sizeof(pxa_host_package_info_t)));
-    if (packages == nullptr) return 0;
-    const size_t listed = list(packages, capacity);
-    pxsys_locale_snapshot_t locale={};locale.struct_size=sizeof(locale);
-    const bool localized = g_system &&
-        pxsys_locale_service_get(pxsys_standard_system_locale(g_system), &locale) == PXSYS_STATUS_OK;
-    for (size_t index = 0; index < listed; ++index) {
-        const pxa_host_package_info_t* info = &packages[index];
-        pxsys_reference_managed_app_t* app = &apps[index];
-        std::memset(app, 0, sizeof(*app));
-        std::snprintf(app->identity, sizeof(app->identity), "%s", info->id);
-        std::snprintf(app->version, sizeof(app->version), "%s", info->version);
-        app->built_in = info->built_in ? 1 : 0;
-        app->installed = info->installed ? 1 : 0;
-        app->enabled = info->enabled ? 1 : 0;
-        app->has_private_data = info->has_private_data ? 1 : 0;
-        app->active = info->active ? 1 : 0;
-        app->movable = info->movable ? 1 : 0;
-        app->resources_movable = info->resources_movable ? 1 : 0;
-        app->legacy_storage = info->legacy_storage ? 1 : 0;
-        app->archived = info->archived ? 1 : 0;
-        if (localized && info->has_publisher_root) {
-            pxsys_app_descriptor_t descriptor = {};
-            descriptor.identity.app_id = pxsys_string_from_cstr(info->app_id);
-            std::memcpy(descriptor.identity.publisher_root, info->publisher_root, PXSYS_PUBLISHER_ROOT_BYTES);
-            pxsys_app_metadata_t metadata = {};
-            if (ResolveAppMetadata(context, &descriptor, &locale, &metadata) &&
-                metadata.display_name.size != 0) {
-                CopyText(app->name, sizeof(app->name), metadata.display_name.data);
-            }
-        }
-        if (app->name[0] == '\0') {
-            CopyText(app->name, sizeof(app->name),
-                     info->name[0] != '\0' ? info->name : info->app_id);
-        }
+    const bool input_methods = filter == PXSYS_REFERENCE_APPS_INPUT_METHODS;
+    if (!apps)
+        return input_methods ? pxa_host_list_input_method_packages(nullptr, 0) : pxa_host_package_count();
+    auto* next = apps;
+    const size_t listed = pxa_host_visit_packages(input_methods, capacity, CopyManagedApp, &next);
+    /* Localization may read a manifest on a locale change. Resolve names
+     * after the visitor has released the package store's metadata lock. */
+    pxsys_locale_snapshot_t locale = {};
+    locale.struct_size = sizeof(locale);
+    if (!g_system || pxsys_locale_service_get(pxsys_standard_system_locale(g_system), &locale) != PXSYS_STATUS_OK)
+        return listed;
+    for (size_t i = 0; i < listed; ++i) {
+        pxsys_app_descriptor_t descriptor = {};
+        pxsys_app_metadata_t metadata = {};
+        if (pxsys_app_identity_parse(pxsys_string_from_cstr(apps[i].identity), &descriptor.identity) &&
+            ResolveAppMetadata(context, &descriptor, &locale, &metadata) && metadata.display_name.size)
+            CopyText(apps[i].name, sizeof(apps[i].name), metadata.display_name.data);
     }
-    std::free(packages);
     return listed;
 }
 
@@ -1243,20 +1572,21 @@ size_t ListFiles(void*, const char* path, pxsys_reference_file_entry_t* entries,
         if (entries != nullptr) {
             pxsys_reference_file_entry_t* entry = &entries[count];
             std::memset(entry, 0, sizeof(*entry));
-            const int logical_length = std::snprintf(
-                entry->path, sizeof(entry->path), "%s/%s",
-                absolute + root_length, item->d_name);
-            char child[sizeof(absolute)];
-            const int absolute_length = std::snprintf(
-                child, sizeof(child), "%s/%s", absolute, item->d_name);
-            if (logical_length < 0 || absolute_length < 0 ||
-                static_cast<size_t>(logical_length) >= sizeof(entry->path) ||
-                static_cast<size_t>(absolute_length) >= sizeof(child) ||
-                std::strlen(item->d_name) >= sizeof(entry->name))
+            const size_t length = std::strlen(item->d_name);
+            const size_t end = parent_length + 1 + length;
+            if (length >= sizeof(entry->name) || end >= sizeof(absolute) ||
+                end - root_length >= sizeof(entry->path)) continue;
+            absolute[parent_length] = '/';
+            std::memcpy(absolute + parent_length + 1, item->d_name, length + 1);
+            std::memcpy(entry->path, absolute + root_length, end - root_length + 1);
+            std::memcpy(entry->name, item->d_name, length + 1);
+            if (item->d_type == DT_DIR) {
+                entry->is_directory = 1;
+                ++count;
                 continue;
-            CopyText(entry->name, sizeof(entry->name), item->d_name);
+            }
             struct stat info = {};
-            if (stat(child, &info) == 0) {
+            if (stat(absolute, &info) == 0) {
                 entry->is_directory = S_ISDIR(info.st_mode) ? 1 : 0;
                 entry->size = static_cast<uint64_t>(info.st_size);
                 entry->modified_unix_seconds =
@@ -1267,6 +1597,14 @@ size_t ListFiles(void*, const char* path, pxsys_reference_file_entry_t* entries,
     }
     closedir(directory);
     return count;
+}
+
+uint64_t FileModified(void*, const char* path) {
+    char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
+    struct stat info = {};
+    if (!BuildAbsolutePath(path, absolute, sizeof(absolute)) || stat(absolute, &info) != 0 ||
+        info.st_mtime <= 0) return 0;
+    return static_cast<uint64_t>(info.st_mtime);
 }
 
 bool RemoveTree(const char* absolute) {
@@ -1405,17 +1743,20 @@ void CancelFileSizeScan() {
     g_file_size_scan.bytes = 0;
 }
 
-bool FileSize(void*, const char* path, uint64_t* size, bool* done) {
-    if (path == nullptr && size == nullptr && done == nullptr) {
+static bool ScanSize(const char* absolute, uint64_t* size, bool* done, bool missing_is_empty) {
+    if (absolute == nullptr && size == nullptr && done == nullptr) {
         CancelFileSizeScan();
         return true;
     }
-    if (path != nullptr) {
-        char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
+    if (absolute != nullptr) {
         struct stat info = {};
         CancelFileSizeScan();
-        if (!BuildAbsolutePath(path, absolute, sizeof(absolute)) ||
-            stat(absolute, &info) != 0) return false;
+        if (stat(absolute, &info) != 0) {
+            if (!missing_is_empty || errno != ENOENT) return false;
+            *size = 0;
+            *done = true;
+            return true;
+        }
         if (!S_ISDIR(info.st_mode)) {
             g_file_size_scan.bytes = static_cast<uint64_t>(info.st_size);
         } else {
@@ -1459,6 +1800,19 @@ bool FileSize(void*, const char* path, uint64_t* size, bool* done) {
     if (size != nullptr) *size = g_file_size_scan.bytes;
     if (done != nullptr) *done = g_file_size_scan.stack.empty();
     return true;
+}
+
+bool FileSize(void*, const char* path, uint64_t* size, bool* done) {
+    char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
+    if (path && !BuildAbsolutePath(path, absolute, sizeof(absolute))) return false;
+    return ScanSize(path ? absolute : nullptr, size, done, false);
+}
+
+bool AppDataSize(void*, const char* identity, uint64_t* size, bool* done) {
+    char absolute[PXSYS_REFERENCE_FILE_PATH_MAX + 64];
+    if (identity && pxa_host_private_usage_path(identity, absolute, sizeof(absolute)) != PXA_STATUS_OK)
+        return false;
+    return ScanSize(identity ? absolute : nullptr, size, done, true);
 }
 
 bool LoadFileDefault(void*, uint32_t type, pxsys_reference_file_handler_key_t* choice) {
@@ -1548,8 +1902,6 @@ void PublishDisplayProfile(void*, const pxsys_display_profile_t* display) {
     if (auto* panel = lv_display_get_default(); panel != nullptr)
         lv_display_set_dpi(panel, display->density_dpi);
     lv_unlock();
-    g_display_width = display->width;
-    g_display_height = display->height;
     pxsys_reference_layout_t layout;
     pxa_window_insets_t safe = {};
     pxa_window_insets_t bars = {};
@@ -1573,10 +1925,8 @@ void PublishDisplayProfile(void*, const pxsys_display_profile_t* display) {
 #endif
 #endif
 #if CONFIG_PXSYS_REFERENCE_UI_BACK_GESTURE && CONFIG_PXSYS_REFERENCE_UI_NAVIGATION_GESTURES
-        // The actual input strip covers the safe margin as well as the edge
-        // width (reference_lvgl.c). Publish its absolute panel inset.
-        bars.left = static_cast<uint32_t>(layout.safe_area.x) +
-                    pxsys_reference_layout_back_gesture_width();
+        bars.left = pxsys_reference_layout_back_gesture_inset(
+            &layout, pxsys_reference_layout_back_gesture_width());
 #endif
     }
     (void)pxa_host_set_window_insets(&safe, &bars);
@@ -1633,15 +1983,17 @@ bool CreateSystem(const pxa_board_port_t* board,
         ? static_cast<pxsys_color_scheme_t>(g_preferences.scheme)
         : profile->display_scheme;
     pxsys_theme_snapshot_init(&system_config.initial_theme, initial_scheme);
-    system_config.initial_theme.contrast =
-        static_cast<pxsys_contrast_t>(g_preferences.contrast);
     system_config.initial_theme.configured_mode =
         initial_scheme == PXSYS_COLOR_SCHEME_DARK
             ? PXSYS_THEME_MODE_DARK : PXSYS_THEME_MODE_LIGHT;
-    if (g_preferences.has_palette)
+    system_config.initial_theme.contrast =
+        static_cast<pxsys_contrast_t>(g_preferences.contrast);
+    if (g_preferences.has_palette || system_config.initial_theme.contrast == PXSYS_CONTRAST_HIGH)
         (void)pxsys_theme_snapshot_apply_palette(
             &system_config.initial_theme,
-            static_cast<pxsys_theme_palette_t>(g_preferences.palette));
+            g_preferences.has_palette
+                ? static_cast<pxsys_theme_palette_t>(g_preferences.palette)
+                : PXSYS_THEME_PALETTE_BLUE);
     if (pxsys_locale_snapshot_init(&system_config.initial_locale,
             pxsys_string_from_cstr(InitialLocale(profile->locale))) != PXSYS_STATUS_OK) {
         return false;
@@ -1649,8 +2001,6 @@ bool CreateSystem(const pxa_board_port_t* board,
     system_config.initial_display = initial_display;
     pxsys_reference_theme_adapt_display(&system_config.initial_display,
                                         &system_config.initial_theme);
-    g_display_width = system_config.initial_display.width;
-    g_display_height = system_config.initial_display.height;
     system_config.network_control_context = board->context;
     system_config.set_network_enabled = board->set_network_enabled;
     system_config.control_context = board->context;
@@ -1692,6 +2042,11 @@ bool CreateSystem(const pxa_board_port_t* board,
         pxsys_reference_lvgl_config_init(&ui_config);
         ui_config.max_launcher_apps = profile->max_apps;
         ui_config.system = g_system;
+        if (board->capture_displayed_rgb565 != nullptr) {
+            ui_config.screenshot_context = const_cast<pxa_board_port_t*>(board);
+            ui_config.screenshot_start = pxa_screenshot_start;
+            ui_config.screenshot_result = pxa_screenshot_result;
+        }
         ui_config.parent = CreateReferenceUiViewport(
             display, system_config.initial_display.width,
             system_config.initial_display.height);
@@ -1758,6 +2113,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.device_info = FillDeviceInfo;
         ui_config.app_manager_context = g_bridge;
         ui_config.app_list = ListManagedApps;
+        ui_config.app_data_size = AppDataSize;
         ui_config.input_method_list = ListInputMethods;
         ui_config.input_method_preferences = [](void*,pxsys_reference_input_method_preferences_t* value,bool save) {
             pxa_ime_preferences_t preferences{value->layout,value->language};
@@ -1777,6 +2133,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.app_permission_list = ListAppPermissions;
         ui_config.app_permission_set = SetAppPermission;
         ui_config.file_list = ListFiles;
+        ui_config.file_modified = FileModified;
         ui_config.file_default_load = LoadFileDefault;
         ui_config.file_default_save = SaveFileDefault;
         ui_config.file_action = ManageFile;
@@ -1794,6 +2151,11 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.resolve_app_metadata = ResolveAppMetadata;
         ui_config.app_icon_context = g_bridge;
         ui_config.resolve_app_icon = ResolveAppIcon;
+#if defined(PXA_LAUNCHER_THUMBNAIL_BYTES)
+        ui_config.launcher_thumbnail_bytes = PXA_LAUNCHER_THUMBNAIL_BYTES;
+#elif CONFIG_IDF_TARGET_ESP32P4
+        ui_config.launcher_thumbnail_bytes = 288 * 1024;
+#endif
         ui_config.memory_info = ReadMemoryInfo;
         ui_config.preview_overlay = OverlaySurfacePreview;
         ui_config.capture_application = CaptureApplicationSurface;
@@ -1827,9 +2189,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.wifi_scan_start = StartWifiScan;
         ui_config.wifi_scan_on_open = OpenWifiScan;
         ui_config.wifi_details = WifiDetails;
-        ui_config.wifi_join_target = [](void*, char* ssid, size_t capacity) {
-            return WifiManager::GetInstance().ReadJoinTarget(ssid, capacity);
-        };
+        ui_config.wifi_join_status = WifiJoinStatus;
         ui_config.wifi_connect = ConnectWifi;
         ui_config.wifi_connect_saved = ConnectSavedWifi;
         ui_config.wifi_current = CurrentWifi;
@@ -1850,6 +2210,12 @@ bool CreateSystem(const pxa_board_port_t* board,
             ESP_LOGE(kTag, "Reference UI failed: %s", pxsys_status_name(status));
             return false;
         }
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+        if (g_typography_fonts[PXSYS_TYPOGRAPHY_BODY] && g_settings_font_timer == nullptr) {
+            g_settings_font_warmup = {};
+            g_settings_font_timer = lv_timer_create(WarmSettingsFont, 32, nullptr);
+        }
+#endif
     }
 
     status = pxsys_display_service_subscribe(
@@ -1987,7 +2353,14 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
         ? board->lock_display(board->context, 2000) : lvgl_port_lock(2000);
     if (!locked) return false;
     lv_lock();
-    const bool started = CreateSystem(board, profile, initial_display);
+    bool started = CreateSystem(board, profile, initial_display);
+#if PXA_BLUETOOTH_AVAILABLE
+    if (started) {
+        g_bluetooth_gamepad_timer = lv_timer_create(PollBluetoothGamepad, 100, nullptr);
+        started = g_bluetooth_gamepad_timer != nullptr;
+        if (started) WatchBluetoothPointers(display, true);
+    }
+#endif
     lv_unlock();
     if (board->unlock_display != nullptr)
         board->unlock_display(board->context);
@@ -2004,14 +2377,18 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
         !board->configure_diagnostics(board->context))
         ESP_LOGW(kTag, "Board diagnostics are unavailable");
 #if PXA_START_RUNTIME_BEFORE_PXADB
-    // Pai Touch needs the larger contiguous runtime stack before allocating
+    // These boards need the larger contiguous runtime stack before allocating
     // the debugger's internal stack. Both stacks must remain flash-safe.
-    if (!pxa_host_start_runtime()) return false;
+    const bool runtime_started = pxa_host_start_runtime();
 #endif
 #if CONFIG_PXADB_ENABLED
     // PXADB task stacks need contiguous internal RAM; reserve them before
     // the Guest runtime starts allocating its own tasks.
-    if (pxa_board_performance_get(PXSYS_REFERENCE_PXADB)) {
+    if (pxa_board_performance_get(PXSYS_REFERENCE_PXADB)
+#if PXA_START_RUNTIME_BEFORE_PXADB
+        && runtime_started
+#endif
+    ) {
         const esp_err_t result = pxadb::Start();
         if (result != ESP_OK)
             ESP_LOGW(kTag, "PXADB startup failed: %s; free_sram=%u largest_sram=%u",
@@ -2022,25 +2399,34 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     }
 #endif
-    // Report the saved presentation time after diagnostics switches the UART
-    // rate, so the final marker is not interrupted by the baud-rate change.
-    ESP_LOGI(kTag, "Startup UI ready at %lu ms", static_cast<unsigned long>(ui_ready_ms));
 #if !PXA_START_RUNTIME_BEFORE_PXADB
-    if (!pxa_host_start_runtime()) {
+    const bool runtime_started = pxa_host_start_runtime();
+#endif
+    // Report the saved first-frame timestamp after diagnostics changes UART speed.
+    ESP_LOGI(kTag, "Startup UI ready at %lu ms", static_cast<unsigned long>(ui_ready_ms));
+    if (!runtime_started) {
         pxadb::Stop();
         return false;
     }
+#if PXA_BLUETOOTH_AVAILABLE
+    pxa_bluetooth_restore();
 #endif
-    /* The runtime performs the initial built-in package scan on its own task.
-     * Do not repeat it here: this startup task must return so the UI can keep
-     * presenting while Wi-Fi associates and the catalog is populated. */
     ESP_LOGI(kTag, "PXA System started through board port");
     return true;
 }
 
 extern "C" void pxa_integration_stop(void) {
 #if PXA_BLUETOOTH_AVAILABLE
-    (void)pxa_bluetooth_set_toggle(nullptr, PXSYS_TOGGLE_BLUETOOTH, 0);
+    if (g_bluetooth_gamepad_timer) {
+        const auto* board = pxa_board_current();
+        WatchBluetoothPointers(board->display(board->context), false);
+        lv_timer_delete(g_bluetooth_gamepad_timer);
+        g_bluetooth_gamepad_timer = nullptr;
+        g_bluetooth_navigation.Deinitialize();
+        g_bluetooth_gamepad = {};
+        (void)pxa_host_post_external_controller_state(false, 0);
+    }
+    pxa_bluetooth_suspend();
 #endif
     if (g_status_observer_registered && g_system != nullptr) {
         (void)pxsys_system_status_service_unsubscribe(
@@ -2066,6 +2452,12 @@ extern "C" void pxa_integration_stop(void) {
             PublishDisplayProfile);
         g_display_observer_registered = false;
     }
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+    if (g_settings_font_timer) {
+        lv_timer_delete(g_settings_font_timer);
+        g_settings_font_timer = nullptr;
+    }
+#endif
     if (g_reference_ui != nullptr) {
         (void)pxsys_reference_lvgl_destroy(g_reference_ui);
         g_reference_ui = nullptr;

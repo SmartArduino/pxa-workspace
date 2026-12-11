@@ -22,8 +22,6 @@
 #define renameat pxa_esp_renameat
 #define unlinkat pxa_esp_unlinkat
 #define fsync pxa_esp_fsync
-#define dup pxa_esp_dup
-#define fdopendir pxa_esp_fdopendir
 #endif
 /* Fixed byte encoding, independent of host alignment. The directory is allowed
  * at its canonical hash or its sealed name, so a power loss between the marker
@@ -104,15 +102,29 @@ static pxa_status_t find_name(int parent,const pxa_volume_id_t *volume,const cha
     const uint8_t root[32],char out[65]) {
     char canonical[65];root_text(root,canonical);strcpy(out,canonical);
     if(parent<0)return PXA_STATUS_OK;
+#ifdef ESP_PLATFORM
+    DIR *stream=pxa_esp_opendirat(parent,".");
+    if(!stream)return error();
+#else
     int copy=dup(parent);if(copy<0)return error();
-    DIR *stream=fdopendir(copy);if(!stream) {close(copy);return error();}
+    DIR *stream=fdopendir(copy);if(!stream) {int saved=errno;close(copy);errno=saved;return error();}
+#endif
     pxa_status_t status=PXA_STATUS_OK;unsigned matches=0,unresolved=0;
     for(;;) {
         errno=0;struct dirent *entry=readdir(stream);if(!entry) {if(errno)status=error();break;}
         if(!component(entry->d_name,strlen(entry->d_name)))continue;
-        struct stat metadata;
-        if(fstatat(parent,entry->d_name,&metadata,AT_SYMLINK_NOFOLLOW)!=0) {status=error();break;}
-        if(!S_ISDIR(metadata.st_mode)) {
+        int is_directory;
+#ifdef ESP_PLATFORM
+        if(entry->d_type==DT_DIR || entry->d_type==DT_REG)
+            is_directory=entry->d_type==DT_DIR;
+        else
+#endif
+        {
+            struct stat metadata;
+            if(fstatat(parent,entry->d_name,&metadata,AT_SYMLINK_NOFOLLOW)!=0) {status=error();break;}
+            is_directory=S_ISDIR(metadata.st_mode);
+        }
+        if(!is_directory) {
             if(!strcmp(entry->d_name,canonical)) {status=PXA_STATUS_DENIED;break;}
             continue;
         }

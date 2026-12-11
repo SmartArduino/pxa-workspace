@@ -476,6 +476,24 @@ void TestFrameDamage() {
     assert(mosaico_board::FindFrameDamage(previous, next, &damage, &invalid) == FrameDamage::Unavailable);
     assert(mosaico_board::FindFrameDamage(nullptr, next, &damage) == FrameDamage::Unavailable);
     assert(mosaico_board::FindFrameDamage(previous, nullptr, &damage) == FrameDamage::Unavailable);
+
+    // A replaced submission or overlay can change pixels outside the newest
+    // Guest hint. The same panel window must result in every case.
+    const lv_area_t rows{0, 128, 479, 191};
+    for (unsigned changes = 0; changes < 8; ++changes) {
+        std::memcpy(next, previous, bytes);
+        if (changes & 1) next[(17 * 480 + 80) * 2] ^= 1;
+        if (changes & 2) next[(190 * 480 + 19) * 2] ^= 1;
+        if (changes & 4) next[(441 * 480 + 460) * 2] ^= 1;
+        const lv_area_t hud{4, 180, 20, 191};
+        for (const lv_area_t* excluded : {static_cast<const lv_area_t*>(nullptr), &hud}) {
+            lv_area_t expected{};
+            auto result = mosaico_board::FindFrameDamage(previous, next, &expected, excluded, &timing);
+            assert(mosaico_board::FindFrameDamage(previous, next, &damage, excluded, &timing, &rows) == result);
+            assert(damage.x1 == expected.x1 && damage.y1 == expected.y1 &&
+                   damage.x2 == expected.x2 && damage.y2 == expected.y2);
+        }
+    }
 }
 
 void TestContiguousDma() {
@@ -917,7 +935,30 @@ void TestQueuedTeTiming() {
     assert(!LatestQueuedRowStart(lower, 0, blank, true));
     assert(!LatestQueuedRowStart(lower, period, period / 3, true));
     const auto strip = PlanTransfer(lv_area_t{200, 0, 279, 479}, period, blank, true, true);
-    assert(strip.compact && !LatestQueuedRowStart(strip, period, blank, true));
+    assert(strip.compact && !LatestQueuedRowStart(strip, period, blank, false));
+    const auto patch = PlanTransfer(lv_area_t{36, 360, 83, 381}, period, blank);
+    const auto patch_latest = LatestQueuedRowStart(patch, period, blank, true);
+    assert(patch.compact && patch_latest > patch.start_us);
+    assert(patch_latest + patch.budget_us == patch.deadline_us);
+    assert(mosaico_board::TransferStartInWindow(patch, patch_latest, patch_latest));
+    assert(!mosaico_board::TransferStartInWindow(patch, patch_latest + 1, patch_latest));
+    using mosaico_board::TransferStartInWindow;
+    // The worker receives a fresh edge, sleeps until the first dirty row,
+    // and a higher priority task delays it past the scheduled wake-up.
+    assert(!TransferStartInWindow(lower, lower.start_us - 1, 0));
+    assert(TransferStartInWindow(lower, lower.start_us + 1000, 0));
+    assert(!TransferStartInWindow(lower, lower.start_us + 5000, 0));
+    assert(TransferStartInWindow(whole, latest, latest));
+    assert(!TransferStartInWindow(whole, latest + 1, latest));
+    assert(!TransferStartInWindow(whole, whole.start_us + 1001, whole.start_us));
+    // Even within wake-up jitter, there must be enough time for every row.
+    const auto fast_scan = PlanTransfer(lv_area_t{0, 0, 479, 479}, 12500, 3600);
+    const auto wire_limit = fast_scan.deadline_us - 480 * mosaico_board::kRowWireUs;
+    assert(wire_limit <= fast_scan.start_us + mosaico_board::kFreshTeAgeUs);
+    assert(TransferStartInWindow(fast_scan, wire_limit - 1, 0));
+    assert(!TransferStartInWindow(fast_scan, wire_limit, 0));
+    assert(TransferStartInWindow(strip, strip.deadline_us - strip.budget_us, 0));
+    assert(!TransferStartInWindow(strip, strip.deadline_us - strip.budget_us + 1, 0));
     using mosaico_board::QueuedRowRecovery;
     constexpr auto recovery = mosaico_board::kQueuedRowRecoveryFrames;
     constexpr auto rows = mosaico_board::kHeight / 4;

@@ -3,6 +3,7 @@
 // ST7102 vendor command table from SmartArduino/ESPP4-A, commit
 // 1e981d9f159a1afb30bd5e41b0137344ce3916a6. Adapted for the PXA board port.
 #include "doit_s31_panel.h"
+#include "doit_s31_config.h"
 #include <driver/gpio.h>
 #include <esp_lcd_panel_rgb.h>
 #include <esp_rom_sys.h>
@@ -12,6 +13,11 @@
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+
+_Static_assert(DOIT_S31_LCD_TOTAL_LINES <= 1024, "ESP32-S31 RGB accepts at most 1024 lines per frame");
+_Static_assert(DOIT_S31_LCD_VSYNC >= 2 && DOIT_S31_LCD_VBP >= 2,
+               "ST7102 requires at least two lines for VSYNC and the vertical back porch");
+
 typedef struct {
     uint8_t cmd;
     const uint8_t *data;
@@ -97,13 +103,14 @@ static uint8_t read_register(uint8_t cmd) {
 }
 esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
     const gpio_config_t control = {.pin_bit_mask = 1ULL << 9,
-        .mode = GPIO_MODE_OUTPUT};
+        .mode = GPIO_MODE_INPUT_OUTPUT};
+    ESP_RETURN_ON_ERROR(gpio_set_level(9, 1), "doit_panel", "preload shared reset");
     ESP_RETURN_ON_ERROR(gpio_config(&control), "doit_panel", "control pins");
     const gpio_config_t cs = {.pin_bit_mask = 1ULL << 61,
-        .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE};
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE};
     ESP_RETURN_ON_ERROR(gpio_config(&cs), "doit_panel", "CS/BOOT pin");
     gpio_set_level(61, 1);
-    const gpio_config_t serial = {.pin_bit_mask = 3, .mode = GPIO_MODE_OUTPUT_OD,
+    const gpio_config_t serial = {.pin_bit_mask = 3, .mode = GPIO_MODE_INPUT_OUTPUT_OD,
         .pull_up_en = GPIO_PULLUP_ENABLE};
     ESP_RETURN_ON_ERROR(gpio_config(&serial), "doit_panel", "shared serial pins");
     gpio_set_level(0, 1); gpio_set_level(1, 1);
@@ -111,6 +118,7 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
     gpio_set_level(9, 1); vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(9, 0); vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(9, 1); vTaskDelay(pdMS_TO_TICKS(120));
+    ESP_RETURN_ON_FALSE(gpio_get_level(9) == 1, ESP_ERR_INVALID_STATE, "doit_panel", "shared reset held low");
     for (unsigned i = 0; i < sizeof(init_cmds) / sizeof(init_cmds[0]); ++i) {
         command(init_cmds[i].cmd, init_cmds[i].data, init_cmds[i].len);
         if (init_cmds[i].delay_ms) vTaskDelay(pdMS_TO_TICKS(init_cmds[i].delay_ms));
@@ -129,16 +137,23 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
     }
     gpio_set_level(1, 0); gpio_set_level(0, 0); esp_rom_delay_us(5);
     gpio_set_level(1, 1); esp_rom_delay_us(5); gpio_set_level(0, 1);
-    gpio_reset_pin(0); gpio_reset_pin(1);
-    // Vendor timing image: 565 clocks/line, 1061 lines/frame, about 60 Hz.
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(0), "doit_panel", "release SDA");
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(1), "doit_panel", "release SCL");
+    // Preserve the panel sync width and back porch within the S31 frame limit.
     esp_lcd_rgb_panel_config_t rgb = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
-        .timings = {.pclk_hz = 36000000, .h_res = 480, .v_res = 854,
-            .hsync_pulse_width = 5, .hsync_back_porch = 40, .hsync_front_porch = 40,
-            .vsync_pulse_width = 5, .vsync_back_porch = 9, .vsync_front_porch = 193,
+        .timings = {.pclk_hz = DOIT_S31_LCD_PCLK_HZ,
+            .h_res = DOIT_S31_LCD_WIDTH, .v_res = DOIT_S31_LCD_HEIGHT,
+            .hsync_pulse_width = DOIT_S31_LCD_HSYNC,
+            .hsync_back_porch = DOIT_S31_LCD_HBP, .hsync_front_porch = DOIT_S31_LCD_HFP,
+            .vsync_pulse_width = DOIT_S31_LCD_VSYNC,
+            .vsync_back_porch = DOIT_S31_LCD_VBP, .vsync_front_porch = DOIT_S31_LCD_VFP,
             .flags = {.pclk_active_neg = true}},
         .data_width = 24, .in_color_format = LCD_COLOR_FMT_RGB565,
         .out_color_format = LCD_COLOR_FMT_RGB888,
+        // Let the S31 AXI DMA scan the complete PSRAM buffers and switch links
+        // at frame boundaries. Line refills depend on every EOF interrupt;
+        // a delayed refill can leave the DMA and panel at different rows.
         .num_fbs = 2, .dma_burst_size = 64,
         .hsync_gpio_num = 42, .vsync_gpio_num = 40, .de_gpio_num = 44,
         .pclk_gpio_num = 43, .disp_gpio_num = -1,

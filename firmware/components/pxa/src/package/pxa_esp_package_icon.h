@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 
+#define PXA_ESP_PACKAGE_MAX_ICON_BYTES (64u * 1024u)
+
 /* An empty icon tells the selected system UI to use its own fallback. */
 pxa_host_icon_t pxa_esp_package_icon_default(void);
 

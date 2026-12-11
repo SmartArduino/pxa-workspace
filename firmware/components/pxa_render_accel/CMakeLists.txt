@@ -12,6 +12,10 @@ endif()
 idf_component_register(SRCS ${accel_sources} INCLUDE_DIRS "include"
                        REQUIRES lvgl PRIV_REQUIRES ${accel_dependencies})
 if(CONFIG_PXA_RENDER_ACCEL)
+    idf_build_get_property(accel_board PXA_BOARD_ID)
+    if(accel_board STREQUAL "esp-mosaico" OR accel_board STREQUAL "esp32s31-korvo-1")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_LVGL_LARGE_PPA_FILL=1)
+    endif()
     # LVGL refers back to this optional hook after the accelerator archive may
     # already have been scanned by the linker. Keep that entry point reachable.
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,-u,pxa_render_lvgl_fill")

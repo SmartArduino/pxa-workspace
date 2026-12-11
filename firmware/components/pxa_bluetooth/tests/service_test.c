@@ -1,4 +1,5 @@
 #include "radio.h"
+#include "identity_io.h"
 #include "pxa_bluetooth.h"
 #include "pxa_test_platform.h"
 
@@ -24,6 +25,19 @@ int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg,
 }
 static char stored_name[PXSYS_BT_NAME_MAX], live_name[PXSYS_BT_NAME_MAX];
 static unsigned writes, reads, windows;
+static pxa_bt_preferences_t saved_preferences;
+esp_err_t pxa_bt_load_preferences(pxa_bt_preferences_t *preferences)
+{
+    *preferences = saved_preferences;
+    return ESP_OK;
+}
+esp_err_t pxa_bt_save_preferences(const pxa_bt_preferences_t *preferences)
+{
+    saved_preferences = *preferences;
+    return ESP_OK;
+}
+void test_log(const char *tag, const char *format, ...) { (void)tag; (void)format; }
+
 static bool fail_store;
 static bool rename_while_visible;
 static bool defer_connection;
@@ -72,8 +86,10 @@ esp_err_t pxa_bt_radio_set_visible(uint8_t mask)
     if (mask) ++windows;
     return ESP_OK;
 }
-esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t type)
+static bool last_background;
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t type, bool background)
 {
+    last_background = background;
     memcpy(linked_peer, address, 6);
     linked_type = type;
     if (!defer_connection) pxa_bt_radio_link_changed(address, type, true, ESP_OK);
@@ -215,16 +231,38 @@ int main(void)
     run_worker();
     assert(bt->scan_start(NULL, PXSYS_BT_LE, &token) == PXSYS_STATUS_OK);
     run_worker();
-    pxa_bt_radio_scan_done(token, ESP_OK);
-    active = 0;
     assert(bt->connect(NULL, weak, 1) == PXSYS_STATUS_NOT_FOUND);
     assert(bt->connect(NULL, a, 0) == PXSYS_STATUS_OK);
     run_worker();
+    assert(!active && cancels == 2);
+    assert(bt->read_session(NULL, token, 0, &snap, 0, rows, 1) == PXSYS_STATUS_OK &&
+           !snap.scanning && snap.count == 1);
     assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK);
+    assert(!last_background);
     assert(identity.link_state == PXSYS_BT_LINK_CONNECTED && !memcmp(identity.peer, a, 6));
+    pxa_bt_radio_input_changed(PXSYS_BT_INPUT_READY);
+    pxa_bt_radio_remember_gamepad(a, 0);
+    pxa_bluetooth_poll();
+    run_worker();
+    assert(saved_preferences.enabled && saved_preferences.has_peer);
+    pxa_bluetooth_suspend();
+    run_worker();
+    assert(!powered && saved_preferences.enabled && saved_preferences.has_peer);
+    pxa_bluetooth_restore();
+    run_worker();
+    pxa_bluetooth_poll();
+    run_worker();
+    assert(last_background);
+    assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK &&
+           identity.link_state == PXSYS_BT_LINK_CONNECTED);
     assert(bt->disconnect(NULL) == PXSYS_STATUS_OK);
     run_worker();
+    assert(!saved_preferences.has_peer);
     assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK && identity.link_state == PXSYS_BT_LINK_IDLE);
+    assert(bt->scan_start(NULL, PXSYS_BT_LE, &token) == PXSYS_STATUS_OK);
+    run_worker();
+    pxa_bt_radio_scan_done(active, ESP_OK);
+    active = 0;
     defer_connection = true;
     TickType_t before_connect = now;
     assert(bt->connect(NULL, a, 0) == PXSYS_STATUS_OK);

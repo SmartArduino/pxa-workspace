@@ -66,6 +66,8 @@ typedef struct {
     bool ambiguous;
     uint64_t mount_epoch;
     uint32_t file_view_types;
+    uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
+    uint64_t metadata_revision;
 } pxa_esp_package_record_t;
 
 typedef bool (*pxa_esp_package_record_visitor_fn)(
@@ -74,6 +76,7 @@ typedef bool (*pxa_esp_package_record_visitor_fn)(
 typedef struct {
     char root[PXA_ESP_PACKAGE_ROOT_BYTES];
     char relative_path[PXA_ESP_PACKAGE_ICON_PATH_BYTES];
+    bool declared_only;
 } pxa_esp_package_icon_source_t;
 
 typedef struct {
@@ -109,7 +112,10 @@ typedef void (*pxa_esp_package_store_sync_fn)(void *user_data);
  * optional adapter for retained legacy Flash installations. Canonical
  * identity is (publisher root, App ID); native mount paths are not identities. */
 
+/* Prepare the repository before the shell starts. The runtime owner then
+ * authenticates and recovers the catalog before exposing its contents. */
 bool pxa_esp_package_store_initialize(void);
+bool pxa_esp_package_store_discover(void);
 /* Called when a built-in scan changes entries, after releasing the metadata
  * and transaction locks. */
 void pxa_esp_package_store_set_sync_callback(
@@ -168,6 +174,8 @@ pxa_status_t pxa_esp_package_store_migrate_storage(const char *,char *,size_t);
 pxa_status_t pxa_esp_package_store_storage_paths(const char *identity,
     char *private_root,size_t private_capacity,char *media_relative,size_t media_capacity);
 
+pxa_status_t pxa_esp_package_store_private_usage_path(const char *identity, char *path, size_t capacity);
+
 /* Developer migration can inspect a retained legacy identity after archive. */
 pxa_status_t pxa_esp_package_store_debug_storage_paths(const char *identity,
     char *private_root,size_t private_capacity,char *media_relative,size_t media_capacity);
@@ -190,13 +198,17 @@ bool pxa_esp_package_store_load_installed(
     pxa_package_manifest_t **manifest);
 
 /* Read and parse installed metadata once, without repeating installation-time
- * package integrity verification. Initialize result with root/manifest outputs
+ * package integrity verification for locally installed code. Shared card code
+ * is verified on its first executable use per mount. Initialize with root/manifest outputs
  * and NULL workspace/encoded. On success the caller owns both allocated buffers
  * and must keep them alive while using the manifest, then free() them. On
  * failure no buffers are transferred. The existing storage activation still
  * validates the committed installation generation and media binding. */
 bool pxa_esp_package_store_prepare_launch(const char *identity,
     pxa_posix_installer_result_t *result);
+
+/* Same owned manifest for localization only. No executable admission. */
+bool pxa_esp_package_store_prepare_metadata(const char *identity,pxa_posix_installer_result_t *result);
 
 /* Upper-bound workspace required to parse any manifest accepted by this store. */
 size_t pxa_esp_package_store_manifest_workspace_size(void);
@@ -241,7 +253,7 @@ void pxa_esp_package_store_publish_loaded_policy(const char *identity,
     const pxa_permission_service_t *policy);
 
 /* Single runtime owner. begin leases the transaction mutex until step finishes
- * or close cancels it, so source files cannot change between verification and
+ * or close cancels it, so source files cannot change between selection and
  * activation. Other owner-side package maintenance must wait until completion.
  * step publishes the provider before prepare_start binds dictionary config. */
 pxa_status_t pxa_esp_package_store_begin_ime(const char *identity,
@@ -249,7 +261,7 @@ pxa_status_t pxa_esp_package_store_begin_ime(const char *identity,
     const pxa_package_activation_profile_t *services,
     const pxa_package_host_profile_t *host, pxa_posix_ime_provider_t **provider);
 pxa_status_t pxa_esp_package_store_step_ime(pxa_posix_ime_provider_t *,
-    size_t byte_budget, uint64_t (*next_instance)(void), pxa_component_t *component);
+    uint64_t (*next_instance)(void), pxa_component_t *component);
 void pxa_esp_package_store_close_ime(pxa_posix_ime_provider_t *);
 bool pxa_esp_package_store_is_input_method(const char *identity);
 

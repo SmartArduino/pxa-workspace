@@ -131,8 +131,8 @@ menu "PXA System UI selection"
         default y
         depends on PXSYS_REFERENCE_UI
         help
-            Compiles gesture, Home and task-switcher animations. Disable this
-            to remove their code; animations can also be disabled at runtime.
+            Compiles gesture, Home, task-switcher and Settings animations.
+            Animations can also be disabled at runtime.
 
     choice PXSYS_REFERENCE_UI_TASK_SWITCHER_MODE
         prompt "Recent-task presentation"

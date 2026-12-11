@@ -75,6 +75,34 @@ int main() {
         assert(reg == 0x10 && n == 1); *p = 0; return true;
     }, 5, 480, 854, report));
     for (const auto& p : report) assert(!p.pressed);
+    assert(espp4_a::IsJadardChipId({0x32, 0x90}));
+    assert(espp4_a::IsJadardChipId({0x90, 0x32}));
+    assert(!espp4_a::IsJadardChipId({0x90, 0x66}));
+    assert(!espp4_a::IsJadardChipId({0xff, 0xff}));
+    std::array<uint8_t, espp4_a::kJadardReportBytes> jadard;
+    jadard.fill(0xff);
+    // The vendor's trace begins 01 00 FF 01 29 00 4C for one contact.
+    const uint8_t captured[] = {0x01, 0x00, 0xff, 0x01, 0x29, 0x00, 0x4c, 0xff};
+    std::copy(std::begin(captured), std::end(captured), jadard.begin());
+    assert(espp4_a::DecodeJadardTouch(jadard, 1024, 600, report));
+    assert(report[0].pressed && report[0].x == 297 && report[0].y == 76);
+    auto* fifth = jadard.data() + 3 + 4 * 5;
+    const uint8_t corner[] = {0x03, 0xff, 0x02, 0x57, 0x01};
+    std::copy(std::begin(corner), std::end(corner), fifth);
+    jadard[0] = 2;
+    assert(espp4_a::DecodeJadardTouch(jadard, 1024, 600, report));
+    assert(report[0].pressed && report[4].pressed);
+    std::fill_n(jadard.data() + 3, 5, 0xff);
+    jadard[0] = 1;
+    assert(espp4_a::DecodeJadardTouch(jadard, 1024, 600, report));
+    assert(!report[0].pressed && report[4].pressed && report[4].x == 1023 && report[4].y == 599);
+    fifth[0] = 0x04;
+    assert(!espp4_a::DecodeJadardTouch(jadard, 1024, 600, report));
+    assert(report[4].pressed && report[4].x == 1023);
+    jadard[0] = 0;
+    assert(espp4_a::DecodeJadardTouch(jadard, 1024, 600, report));
+    for (const auto& p : report) assert(!p.pressed);
+
     pxadb::PointerSamples<5> samples;
     for (unsigned i = 0; i < 5; ++i) assert(samples.Push(i, i * 50, 600, true));
     for (unsigned i = 0; i < 5; ++i) {

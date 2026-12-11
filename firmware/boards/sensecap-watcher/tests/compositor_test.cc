@@ -35,8 +35,7 @@ void TestCopy(uint16_t width, uint16_t height, unsigned scale) {
         for (int x = area.x1; x <= area.x2; ++x) {
             const auto value = output[1 + (y-area.y1)*12 + x-area.x1];
             if (x < left || y < top) assert(value == 0x1234);
-            else assert(value == __builtin_bswap16(
-                pixels[(y-top)/scale*stride + (x-left)/scale]));
+            else assert(value == pixels[(y-top)/scale*stride + (x-left)/scale]);
         }
     }
 }
@@ -71,9 +70,9 @@ void TestEligibilityAndAlpha() {
     uint16_t out[5]{};
     watcher_pxa_surface::ComposeFrame(frame, &area,
         reinterpret_cast<uint8_t*>(out));
-    assert(out[0] == __builtin_bswap16(0x07e0));
-    assert(out[1] == __builtin_bswap16(0x07e0));
-    assert(out[2] == __builtin_bswap16(0xf800));
+    assert(out[0] == 0x07e0);
+    assert(out[1] == 0x07e0);
+    assert(out[2] == 0xf800);
     assert(out[3] != out[1] && out[3] != out[2]);
     assert(out[4] == out[0]);
     plane.alpha = nullptr;
@@ -127,9 +126,8 @@ void TestOverlayMatchesGeneralPath() {
         const unsigned scale = 412 / width;
         for (unsigned y = 0; y < 412; ++y)
             for (unsigned x = 0; x < 412; ++x)
-                assert(full[y*412+x] == __builtin_bswap16(pixels[y/scale*width+x/scale]));
-        // Native scanout packs eight rows at a time, with four final rows.
-        // Band coordinates must preserve the same pixels as full composition.
+                assert(full[y*412+x] == pixels[y/scale*width+x/scale]);
+        // Rendering in bands must preserve the same pixels as full composition.
         std::vector<uint16_t> bands(412 * 412);
         for (int y = 0; y < 412; y += 8) {
             const lv_area_t band{0, y, 411, std::min(y + 7, 411)};

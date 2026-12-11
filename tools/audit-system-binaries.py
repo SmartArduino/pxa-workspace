@@ -29,10 +29,14 @@ def audit(map_path, idf_root, firmware_root, compiler, policy, esp_openh264_root
             relative=path.relative_to(root).as_posix()
             if not re.fullmatch(rule['archive_pattern'],relative):continue
             license_path=root/rule['license']
-            if not license_path.is_file() or hashlib.sha256(license_path.read_bytes()).hexdigest()!=rule['license_sha256']:
-                failures.append(f'{path}: license changed; re-review required');matched=True;break
             archive_hash=hashlib.sha256(path.read_bytes()).hexdigest()
-            if rule.get('archive_sha256') and archive_hash!=rule['archive_sha256']:
+            expected_license = rule.get('archive_license_sha256', {}).get(archive_hash, rule['license_sha256'])
+            if not license_path.is_file() or hashlib.sha256(license_path.read_bytes()).hexdigest()!=expected_license:
+                failures.append(f'{path}: license changed; re-review required');matched=True;break
+            reviewed_hashes = rule.get('archive_sha256')
+            if isinstance(reviewed_hashes, str):
+                reviewed_hashes = [reviewed_hashes]
+            if reviewed_hashes is not None and archive_hash not in reviewed_hashes:
                 failures.append(f'{path}: archive changed; re-review required');matched=True;break
             selected.append({'path':str(path),'license':rule['selected'],'license_file':str(license_path),
                 'sha256':archive_hash})

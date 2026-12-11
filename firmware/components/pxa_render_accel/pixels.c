@@ -159,6 +159,14 @@ static bool equal_pixel(const uint8_t *a, const uint8_t *b, uint32_t index) {
     memcpy(&x, a + index * 2, 2); memcpy(&y, b + index * 2, 2);
     return x == y;
 }
+bool pxa_render_equal_rgb565(const void *a, const void *b, uint32_t count) {
+#if defined(CONFIG_PXA_RENDER_ACCEL) && CONFIG_PXA_RENDER_ACCEL
+    if (count >= 16 && !(count & 7u) && !(((uintptr_t)a | (uintptr_t)b) & 15u) && simd_core())
+        return pxa_s31_equal_blocks(a, b, count / 8) == count / 8;
+#endif
+    return !count || memcmp(a, b, (size_t)count * sizeof(uint16_t)) == 0;
+}
+
 bool pxa_render_diff_rgb565(const void *a, const void *b, uint32_t count,
                            uint32_t *first, uint32_t *last) {
     const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;

@@ -2,6 +2,7 @@
 
 #if defined(ESP_PLATFORM) && CONFIG_PXA_ENABLED
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@
 #define PXA_HOST_TAG "PxaHost"
 
 static bool g_host_ready;
+static pxa_status_t g_catalog_status = PXA_STATUS_UNAVAILABLE;
 bool pxa_host_runtime_info(pxa_host_runtime_info_t *info) {
     return g_host_ready && pxa_esp_host_runtime_info(info);
 }
@@ -117,6 +119,18 @@ static void package_store_synced(void *context) {
 }
 void pxa_host_notify_catalog_changed(void) { notify_catalog_changed(); }
 
+void pxa_host_catalog_bootstrapped(bool success) {
+    if (success)
+        pxa_esp_package_store_set_sync_callback(package_store_synced, NULL);
+    __atomic_store_n(&g_catalog_status,
+        success ? PXA_STATUS_OK : PXA_STATUS_UNAVAILABLE, __ATOMIC_RELEASE);
+    if (success) notify_catalog_changed();
+}
+
+pxa_status_t pxa_host_package_catalog_status(void) {
+    return __atomic_load_n(&g_catalog_status, __ATOMIC_ACQUIRE);
+}
+
 bool pxa_host_initialize(void) {
     bool publish_insets;
     pxa_window_insets_t safe_insets;
@@ -135,9 +149,8 @@ bool pxa_host_initialize(void) {
             (void)pxa_esp_host_set_window_insets(&safe_insets,
                                                  &system_bar_insets);
         }
-        pxa_esp_package_store_set_sync_callback(package_store_synced, NULL);
         pxa_debug_install_bind();
-        notify_catalog_changed();
+        __atomic_store_n(&g_catalog_status, PXA_STATUS_WOULD_BLOCK, __ATOMIC_RELEASE);
     }
     return g_host_ready;
 }
@@ -241,20 +254,26 @@ int32_t pxa_host_try_discard_package_transfers(void) {
 }
 
 size_t pxa_host_package_count(void) {
-    if (!g_host_ready) return 0;
+    if (pxa_host_package_catalog_status() != PXA_STATUS_OK) return 0;
     return pxa_esp_host_package_count();
 }
 
 size_t pxa_host_list_packages(pxa_host_package_info_t *packages,
                               size_t capacity) {
-    if (!g_host_ready) return 0;
-    return pxa_esp_host_list_packages(packages, capacity, false);
+    if (pxa_host_package_catalog_status() != PXA_STATUS_OK) return 0;
+    return pxa_esp_host_list_packages(packages, capacity, false, NULL, NULL);
+}
+
+size_t pxa_host_visit_packages(bool input_methods_only, size_t capacity,
+                               pxa_host_package_visitor_fn visit, void *context) {
+    if (!visit || !capacity || pxa_host_package_catalog_status() != PXA_STATUS_OK) return 0;
+    return pxa_esp_host_list_packages(NULL, capacity, input_methods_only, visit, context);
 }
 
 size_t pxa_host_list_input_method_packages(pxa_host_package_info_t *packages,
                                            size_t capacity) {
-    if (!g_host_ready) return 0;
-    return pxa_esp_host_list_packages(packages, capacity, true);
+    if (pxa_host_package_catalog_status() != PXA_STATUS_OK) return 0;
+    return pxa_esp_host_list_packages(packages, capacity, true, NULL, NULL);
 }
 
 bool pxa_host_resolve_package_metadata(
@@ -282,6 +301,7 @@ bool pxa_host_load_package_icon_path(
             identity, PXA_ESP_PACKAGE_ICON_INSTALLED, &source)) {
         return false;
     }
+    if(source.declared_only && strcmp(icon_path,source.relative_path))return false;
     *icon = pxa_esp_package_icon_load(source.root, icon_path);
     return icon->image_dsc != NULL;
 }
@@ -423,6 +443,10 @@ bool pxa_host_deploy_package_detailed(
 int32_t pxa_host_move_app_data(const char *from,const char *to) {
     return g_host_ready?pxa_esp_host_move_app_data(from,to):PXA_STATUS_UNAVAILABLE;
 }
+int32_t pxa_host_private_usage_path(const char *identity, char *path, size_t capacity) {
+    return g_host_ready ? pxa_esp_package_store_private_usage_path(identity, path, capacity) : PXA_STATUS_UNAVAILABLE;
+}
+
 int32_t pxa_host_app_storage_paths(const char *identity,char *private_root,size_t private_capacity,
                                   char *media_relative,size_t media_capacity) {
     return g_host_ready?pxa_esp_package_store_debug_storage_paths(identity,private_root,private_capacity,
@@ -582,12 +606,34 @@ bool pxa_host_accepts_controller_input(void) {
     return g_host_ready && pxa_esp_host_accepts_controller_input();
 }
 
+static atomic_bool external_controller_connected;
+
+bool pxa_host_external_controller_connected(void) {
+    return atomic_load(&external_controller_connected);
+}
+
 bool pxa_host_post_controller_state(uint8_t controller, bool connected,
     uint32_t buttons) {
     if (!g_host_ready || (!connected && buttons != 0) ||
         (buttons & ~PXA_HOST_CONTROLLER_BUTTON_MASK) != 0)
         return false;
+    if (controller == 0 && pxa_host_external_controller_connected()) return true;
     return pxa_esp_host_post_controller_state(controller, connected, buttons);
+}
+
+bool pxa_host_post_external_controller_state(bool connected, uint32_t buttons) {
+    return pxa_host_post_external_gamepad(connected, buttons, 0, 0, NULL);
+}
+
+bool pxa_host_post_external_gamepad(bool connected, uint32_t buttons,
+                                    uint32_t stick_buttons, uint8_t sticks,
+                                    const int16_t axes[4]) {
+    if ((!connected && (buttons || stick_buttons || sticks)) || sticks > 3 ||
+        (sticks && axes == NULL) || ((buttons | stick_buttons) & ~PXA_HOST_CONTROLLER_BUTTON_MASK))
+        return false;
+    atomic_store(&external_controller_connected, connected);
+    return g_host_ready &&
+        pxa_esp_host_post_gamepad(0, connected, buttons, stick_buttons, sticks, axes);
 }
 
 void pxa_host_set_audio_sink(pxa_host_audio_submit_fn submit,

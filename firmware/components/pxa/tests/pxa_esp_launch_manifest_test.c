@@ -17,13 +17,30 @@ static struct {int initialized;} g_host={1};
 #define ESP_LOGE(...) ((void)0)
 typedef struct {
     char id[65],root[160]; uint8_t publisher_key_id[32];
-    int installed,has_publisher_key_id,ambiguous;
+    int installed,has_publisher_key_id,ambiguous,card_app,card_verified;
+    uint64_t mount_epoch;uint8_t manifest_sha256[32];
 } pxa_esp_package_entry_t;
 static pxa_esp_package_entry_t entry;
 static struct {void *metadata_lock,*transaction_lock;pxa_package_limits_t limits;} store,*g_store=&store;
 static int metadata,transaction,allocations,fail_allocation,live,opens,reads,short_read;
 static int update_before_transaction;
 static void *failed_lock;
+static int pins,verified_calls;
+static bool payload_ok=true,mounted=true;
+static pxa_status_t pxa_esp_volumes_retain(uint64_t epoch) {
+    assert(epoch==8);if(!mounted)return PXA_STATUS_UNAVAILABLE;
+    ++pins;return PXA_STATUS_OK;
+}
+static void pxa_esp_volumes_release(uint64_t epoch) {assert(epoch==8 && pins==1);--pins;}
+static bool verify_card_launch(const char *id,const char *root,const char *app,uint64_t epoch,const uint8_t digest[32]) {
+    assert(!strcmp(id,"test") && !strcmp(root,entry.root) && !strcmp(app,entry.id) && epoch==8 && pins);
+    assert(!memcmp(digest,entry.manifest_sha256,32));++verified_calls;
+    entry.card_verified=payload_ok;return payload_ok;
+}
+/* The fixture supplies the hash outcome separately from payload admission. */
+static pxa_status_t pxa_esp_mbedtls_sha256(const uint8_t *data,size_t bytes,uint8_t digest[32]) {
+    assert(data && bytes);memset(digest,7,32);return PXA_STATUS_OK;
+}
 static bool store_is_initialized(void) {return true;}
 static bool take_lock(void *lock) {
     int *held=lock;assert(!*held);
@@ -78,7 +95,21 @@ int main(void) {
         opens=reads=allocations=0;
         assert(pxa_esp_package_store_prepare_launch("test",&r));
         assert(opens==1 && reads==1 && live==2 && manifest && !strcmp(root,entry.root));
-        assert(manifest->app_id.size==strlen(entry.id));discard(&r);assert(!live);
+        assert(manifest->app_id.size==strlen(entry.id));
+        pxa_package_manifest_t original=*manifest,variant=*manifest;
+        original.has_release_sequence=variant.has_release_sequence=1;
+        original.release_sequence=variant.release_sequence=2;
+        assert(card_variant_allowed(&original,&variant,false));
+        assert(!card_variant_allowed(&original,&variant,true));
+        variant.version=(pxa_bytes_t){(const uint8_t *)"other",5};
+        assert(!card_variant_allowed(&original,&variant,false));
+        variant.release_sequence=3;
+        assert(card_variant_allowed(&original,&variant,true));
+        variant.release_sequence=1;
+        assert(!card_variant_allowed(&original,&variant,false));
+        variant.release_sequence=3;variant.publisher_key_id=(const uint8_t[32]){0};
+        assert(!card_variant_allowed(&original,&variant,true));
+        discard(&r);assert(!live);
     }
     update_before_transaction=1;
     assert(pxa_esp_package_store_prepare_launch("test",&r));
@@ -106,6 +137,15 @@ int main(void) {
     fail_allocation=0;entry.ambiguous=1;opens=reads=0;
     assert(!pxa_esp_host_resolve_package_metadata("test","zh-CN",&localized));
     assert(!opens && !reads && !live);entry.ambiguous=0;
+    entry.card_app=1;entry.mount_epoch=8;memset(entry.manifest_sha256,7,32);
+    assert(pxa_esp_host_resolve_package_metadata("test","zh-CN",&localized));
+    assert(!verified_calls && !pins);
+    payload_ok=false;rejected(&r);assert(verified_calls==1 && !pins);
+    payload_ok=true;assert(pxa_esp_package_store_prepare_launch("test",&r));discard(&r);
+    assert(pxa_esp_package_store_prepare_launch("test",&r));discard(&r);
+    assert(verified_calls==2 && !pins);
+    ++entry.manifest_sha256[0];rejected(&r);assert(!pins);--entry.manifest_sha256[0];
+    mounted=false;rejected(&r);assert(!pins);entry.card_app=0;
     r.root_capacity=1;rejected(&r);r.root_capacity=sizeof(root);
     FILE *file=fopen("package/manifest.pxm","r+b");assert(file);
     int first=fgetc(file);rewind(file);fputc(first^255,file);fclose(file);rejected(&r);

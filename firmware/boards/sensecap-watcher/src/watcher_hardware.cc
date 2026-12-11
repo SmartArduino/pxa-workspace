@@ -46,6 +46,8 @@ constexpr int kLcdQueueDepth = 2;
 constexpr size_t kScanoutRows = 12;
 constexpr size_t kScanoutBlockBytes = WATCHER_DISPLAY_WIDTH * kScanoutRows * 2;
 constexpr int kLcdChunkBytes = kScanoutBlockBytes;
+constexpr size_t kUiBufferRows = 18 * kScanoutRows;
+static_assert(2 * kUiBufferRows >= WATCHER_DISPLAY_HEIGHT);
 static_assert(kScanoutBlockBytes % 4 == 0);
 // esp_lcd uses an exclusive x_end; both 0 and 412 meet SPD2010's rule.
 static_assert(WATCHER_DISPLAY_WIDTH % 4 == 0);
@@ -56,6 +58,11 @@ void DrawPerformanceOverlay(uint16_t* pixels, uint32_t stride, int32_t x, int32_
     constexpr int32_t top = 12;
     pxa_board_performance_draw_rgb565(pixels, WATCHER_DISPLAY_WIDTH,
         WATCHER_DISPLAY_HEIGHT - top, stride, x, y - top, width, height, byte_swapped);
+}
+
+void PackDisplayBand(void*, const void* source, void* destination,
+                     size_t offset, size_t bytes) {
+    watcher_pxa_surface::PackNativeRgb565Band(source, destination, offset, bytes);
 }
 
 void PackNativeFrame(void* timing, const void* source, void* destination,
@@ -417,11 +424,9 @@ bool SensecapWatcherHardware::InitializeDisplay() {
         .control_handle = nullptr,
         // Full-width PSRAM buffers avoid narrow-band tiling overhead. One draw
         // unit keeps the fallback UI on its owner task without worker stacks.
-        // Keep two approximately half-height UI buffers. Align their rows to
-        // an eight-row allocation granularity, saving 9888 bytes at 412x412;
-        // native games use their leased Surface rather than these buffers.
-        .buffer_size = WATCHER_DISPLAY_WIDTH *
-            ((WATCHER_DISPLAY_HEIGHT / 2) / 8 * 8),
+        // Fit a full-screen redraw in two flushes. Align the first buffer to
+        // whole DMA blocks so it does not need a short tail transaction.
+        .buffer_size = WATCHER_DISPLAY_WIDTH * kUiBufferRows,
         .double_buffer = true,
         .trans_size = 0,
         .hres = WATCHER_DISPLAY_WIDTH,
@@ -429,12 +434,12 @@ bool SensecapWatcherHardware::InitializeDisplay() {
         .monochrome = false,
         .rotation = {.swap_xy = false, .mirror_x = false, .mirror_y = false},
         .rounder_cb = RoundDisplayArea,
-        .color_format = LV_COLOR_FORMAT_RGB565_SWAPPED,
+        .color_format = LV_COLOR_FORMAT_RGB565,
         .flags = {
             .buff_dma = false,
             .buff_spiram = true,
             .sw_rotate = false,
-            .swap_bytes = false,
+            .swap_bytes = true,
             .full_refresh = false,
             .direct_mode = false,
         },
@@ -493,9 +498,14 @@ bool SensecapWatcherHardware::InitializeDisplay() {
     // The existing flush task owns packing/staging and DMA. LVGL or the game
     // presenter can prepare the next buffer while this owner transfers pixels.
     flush_queue_ = xQueueCreate(1, sizeof(FlushRequest));
-    if (flush_queue_ == nullptr ||
+    ui_flush_sem_ = xSemaphoreCreateBinary();
+    if (flush_queue_ == nullptr || ui_flush_sem_ == nullptr ||
         xTaskCreate(FlushTaskEntry, "watcher_flush", kFlushTaskStack, this,
                     kFlushTaskPriority, &flush_task_) != pdPASS) {
+        if (ui_flush_sem_ != nullptr) vSemaphoreDelete(ui_flush_sem_);
+        if (flush_queue_ != nullptr) vQueueDelete(flush_queue_);
+        ui_flush_sem_ = nullptr;
+        flush_queue_ = nullptr;
         ESP_LOGE(kTag, "Cannot start the display flush task");
         return false;
     }
@@ -557,7 +567,7 @@ void SensecapWatcherHardware::FlushDisplay(lv_display_t* display,
     DrawPerformanceOverlay(
         reinterpret_cast<uint16_t*>(pixels), static_cast<uint32_t>(lv_area_get_width(area)),
         area->x1, area->y1, static_cast<uint16_t>(lv_area_get_width(area)),
-        static_cast<uint16_t>(lv_area_get_height(area)), true);
+        static_cast<uint16_t>(lv_area_get_height(area)), false);
     const FlushRequest request = {
         .display = display,
         .area = *area,
@@ -583,7 +593,10 @@ void SensecapWatcherHardware::WaitFlushDisplay(lv_display_t* display) {
     auto* self = static_cast<SensecapWatcherHardware*>(
         lv_display_get_user_data(display));
     if (self == nullptr) return;
-    while (!self->ui_flush_done_.load(std::memory_order_acquire)) vTaskDelay(1);
+    // The semaphore can still hold a completion LVGL observed without waiting.
+    while (!self->ui_flush_done_.load(std::memory_order_acquire)) {
+        xSemaphoreTake(self->ui_flush_sem_, portMAX_DELAY);
+    }
     // LVGL clears its flushing flag after this callback. Only that owner
     // clears it: an asynchronous ready write could race the next UI flush.
 }
@@ -615,17 +628,25 @@ void SensecapWatcherHardware::FlushTask() {
         const bool trace = request.display == nullptr &&
             static_cast<uint32_t>(transfer_start / 1000) - timing_ms >= 5000;
         uint64_t pack_us = 0;
-        WatcherLcdIoSetPacking(panel_io_, lease != 0 ? PackNativeFrame : nullptr,
+        // Keep LVGL and the compositor in native RGB565. Convert once when
+        // staging for DMA so blending never has to swap the destination.
+        WatcherLcdIoSetPacking(panel_io_, lease != 0 ? PackNativeFrame : PackDisplayBand,
                               trace ? &pack_us : nullptr, scanout_,
                               scanout_ ? kScanoutBlockBytes : 0);
         // LVGL areas include x2; esp_lcd's x_end is exclusive. Never send an
         // unaligned window to SPD2010, even if a future caller skips rounder_cb.
         const bool aligned = request.area.x1 % 4 == 0 &&
             (request.area.x2 + 1) % 4 == 0;
+        const bool swap_in_place = aligned && scanout_ == nullptr;
+        const uint32_t pixel_count = lv_area_get_size(&request.area);
+        if (swap_in_place) lv_draw_sw_rgb565_swap(request.pixels, pixel_count);
         const esp_err_t err = aligned ? esp_lcd_panel_draw_bitmap(
             panel_, request.area.x1, request.area.y1, request.area.x2 + 1,
             request.area.y2 + 1, request.pixels) : ESP_ERR_INVALID_ARG;
         const int64_t transfer_submitted = esp_timer_get_time();
+        // The bounded fallback drains all DMA before returning. The shared
+        // snapshot and LVGL buffers must still contain native RGB565.
+        if (swap_in_place) lv_draw_sw_rgb565_swap(request.pixels, pixel_count);
         WatcherLcdIoSetPacking(panel_io_, nullptr, nullptr, nullptr, 0);
         if (err != ESP_OK) {
             const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
@@ -669,9 +690,10 @@ void SensecapWatcherHardware::FlushTask() {
                 }
             }
         }
-        if (request.display != nullptr)
+        if (request.display != nullptr) {
             ui_flush_done_.store(true, std::memory_order_release);
-        if (request.display == nullptr) {
+            xSemaphoreGive(ui_flush_sem_);
+        } else {
             if (lease != 0) {
                 pxa_esp_surface_release_frame(lease);
                 direct_lease_ = 0;
@@ -736,7 +758,7 @@ bool SensecapWatcherHardware::PresentDirectFrame() {
     }
     pxa_esp_surface_release_frame(frame.lease);
     DrawPerformanceOverlay(snapshot_, WATCHER_DISPLAY_WIDTH, 0, 0,
-        WATCHER_DISPLAY_WIDTH, WATCHER_DISPLAY_HEIGHT, true);
+        WATCHER_DISPLAY_WIDTH, WATCHER_DISPLAY_HEIGHT, false);
     (void)xSemaphoreTake(snapshot_sem_, 0);
     const FlushRequest request = {nullptr, area, reinterpret_cast<uint8_t*>(snapshot_),
         composed.frame_id, composed.input_timestamp_us, composed.raster_ready_tick_us,
@@ -771,8 +793,7 @@ bool SensecapWatcherHardware::CopyDirectSnapshot(uint16_t* pixels) {
         DrawPerformanceOverlay(pixels, WATCHER_DISPLAY_WIDTH, 0, 0,
             WATCHER_DISPLAY_WIDTH, WATCHER_DISPLAY_HEIGHT, false);
     } else {
-        for (size_t index = 0; index < count; ++index)
-            pixels[index] = __builtin_bswap16(snapshot_[index]);
+        memcpy(pixels, snapshot_, count * sizeof(uint16_t));
     }
     return true;
 }
@@ -976,6 +997,7 @@ void SensecapWatcherHardware::PollTouchController() {
     }
 
     const char* release_reason = nullptr;
+    bool changed = false;
     portENTER_CRITICAL(&touch_lock_);
     const bool lift = !watcher_spd2010_touch_pressed();
     const bool lost =
@@ -986,6 +1008,7 @@ void SensecapWatcherHardware::PollTouchController() {
             release_reason = lift ? "lift record" : "no reports";
         }
         for (int i = 0; i < kTouchMaxPointers; ++i) {
+            changed |= touch_slot_pressed_[i];
             touch_slot_pressed_[i] = false;
         }
     } else if (count > 0) {
@@ -1015,6 +1038,9 @@ void SensecapWatcherHardware::PollTouchController() {
                 }
                 if (slot < 0) continue;
                 slot_taken[slot] = true;
+                changed |= !touch_slot_pressed_[slot] ||
+                           touch_slot_point_[slot].x != points[i].x ||
+                           touch_slot_point_[slot].y != points[i].y;
                 touch_slot_pressed_[slot] = true;
                 touch_slot_id_[slot] = points[i].track_id;
                 touch_slot_point_[slot].x = points[i].x;
@@ -1030,10 +1056,12 @@ void SensecapWatcherHardware::PollTouchController() {
             if (touch_slot_pressed_[s] &&
                 now_us - touch_slot_seen_us_[s] > kTouchSlotGraceUs) {
                 touch_slot_pressed_[s] = false;
+                changed = true;
             }
         }
     }
     portEXIT_CRITICAL(&touch_lock_);
+    if (changed) (void)lvgl_port_task_wake(LVGL_PORT_EVENT_TOUCH, nullptr);
     if (release_reason != nullptr) {
         ESP_LOGI(kTag, "touch: released (%s)", release_reason);
     }
@@ -1509,11 +1537,12 @@ void SensecapWatcherHardware::SnapshotFlushArea(const lv_area_t* area,
     const int width = lv_area_get_width(area);
     const int height = lv_area_get_height(area);
     if (width <= 0 || height <= 0) return;
-    // The panel runs LV_COLOR_FORMAT_RGB565_SWAPPED, so the draw buffer holds
-    // byte-swapped pixels; the capture reports plain little-endian RGB565.
     // LVGL partial mode packs this area, even with a full-screen allocation.
     // Using the panel width as the source stride corrupts narrow captures.
     const auto* source = reinterpret_cast<const uint16_t*>(pixels);
+    const int left = std::max<int>(0, area->x1);
+    const int right = std::min<int>(WATCHER_DISPLAY_WIDTH - 1, area->x2);
+    if (left > right) return;
     for (int row = 0; row < height; ++row) {
         const int y = area->y1 + row;
         if (y < 0 || y >= WATCHER_DISPLAY_HEIGHT) continue;
@@ -1521,12 +1550,8 @@ void SensecapWatcherHardware::SnapshotFlushArea(const lv_area_t* area,
             source + static_cast<size_t>(row) * width;
         uint16_t* dst =
             snapshot_ + static_cast<size_t>(y) * WATCHER_DISPLAY_WIDTH;
-        for (int column = 0; column < width; ++column) {
-            const int x = area->x1 + column;
-            if (x < 0 || x >= WATCHER_DISPLAY_WIDTH) continue;
-            const uint16_t value = src[column];
-            dst[x] = static_cast<uint16_t>((value >> 8) | (value << 8));
-        }
+        memcpy(dst + left, src + (left - area->x1),
+               (right - left + 1) * sizeof(uint16_t));
     }
 }
 
@@ -1657,6 +1682,7 @@ bool SensecapWatcherHardware::InjectPointer(uint8_t id, uint16_t x, uint16_t y,
     portENTER_CRITICAL(&injected_lock_);
     const bool accepted = injected_touches_.Push(id, x, y, pressed);
     portEXIT_CRITICAL(&injected_lock_);
+    if (accepted) (void)lvgl_port_task_wake(LVGL_PORT_EVENT_TOUCH, nullptr);
     return accepted;
 }
 
@@ -1664,6 +1690,7 @@ bool SensecapWatcherHardware::CancelInjectedPointer(uint8_t id) {
     portENTER_CRITICAL(&injected_lock_);
     const bool accepted = injected_touches_.Cancel(id);
     portEXIT_CRITICAL(&injected_lock_);
+    if (accepted) (void)lvgl_port_task_wake(LVGL_PORT_EVENT_TOUCH, nullptr);
     return accepted;
 }
 

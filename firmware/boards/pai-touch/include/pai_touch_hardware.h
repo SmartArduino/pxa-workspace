@@ -44,6 +44,8 @@ public:
     bool PerformanceSet(pxsys_reference_performance_option_t option,
                         bool enabled);
 
+    bool WakeScreenOnKeyPress();
+
 private:
     /* The CST826 reports at most two simultaneous contacts. Each one gets a
      * dedicated LVGL pointer indev so the PXA bridge publishes a stable
@@ -59,7 +61,6 @@ private:
     void ScheduleStatusUpdate();
     void ApplyBacklight();
     void SetScreenEnabled(bool enabled);
-    bool WakeScreenOnKeyPress();
     void ToggleScreen();
     void HandlePowerButtonPressDown();
     void HandlePowerButtonPressUp();

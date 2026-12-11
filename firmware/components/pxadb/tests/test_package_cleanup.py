@@ -45,6 +45,16 @@ uint8_t s_mutation_owner=kNoSession,current_session=0;
 struct {bool package_staging=false,legacy_receiving=false;} session;
 constexpr char kPxaInboxRoot[]="pxa-state/inbox";
 constexpr char kPxaReceivingPrefix[]="pxa-state/inbox/.receiving-";
+constexpr char kPxaStateRoot[]="pxa-state";
+pxa_status_t catalog_status=PXA_STATUS_OK;
+pxa_status_t pxa_host_package_catalog_status() { return catalog_status; }
+bool IsSystemWriteUnlocked() { return false; }
+bool pxa_esp_storage_debug_path(const char* relative,bool,char*,size_t) {
+    return !strcmp(relative,"sdcard/PXA/media/game.rom");
+}
+namespace pxadb {
+bool protected_system_directory(const char*) { return false; }
+}
 auto& CurrentSession() {return session;}
 uint8_t CurrentSessionIndex() {return current_session;}
 int64_t s_next_package_cleanup_us=0,now_us=0;
@@ -54,6 +64,15 @@ const char* kFsUploadTemporary="/pxa/.pxadb-upload";
 int unlink(const char* path) { assert(!strcmp(path,kFsUploadTemporary));++unlinks;return 0; }
 // TRANSPORT
 int main() {
+    catalog_status=PXA_STATUS_WOULD_BLOCK;
+    assert(!IsWritableFsPath(kPxaInboxRoot));
+    assert(!IsWritableFsPath("pxa-state/inbox/.receiving-test/manifest.pxm",true));
+    assert(IsWritableFsPath("sdcard/PXA/media/game.rom"));
+    assert(!IsWritableFsPath(".pxadb-upload",true));
+    catalog_status=PXA_STATUS_OK;
+    assert(IsWritableFsPath(kPxaInboxRoot));
+    assert(IsWritableFsPath("pxa-state/inbox/.receiving-test/manifest.pxm"));
+
     // An occupied, unrelated transaction cannot turn an empty debug
     // handshake into an Inbox scan or a write fence.
     for (int i=0;i<1000;++i) {
@@ -130,7 +149,7 @@ def main():
     source = source.replace('// HOST', '\n'.join(function(host, signature) for signature in (
         'bool pxa_host_package_transfer_cleanup_pending(', 'int32_t pxa_host_try_discard_package_transfers(')))
     source = source.replace('// TRANSPORT', '\n'.join(function(transport, signature) for signature in (
-        'bool IsPxaInboxPath(', 'bool TrackInboxStaging(', 'bool PackageCleanupPending(', 'void TryDiscardPackageTransfers(', 'bool PackageTransfersReady(', 'void AbortTransfers(')))
+        'bool IsPxaInboxPath(', 'bool IsWritableFsPath(', 'bool TrackInboxStaging(', 'bool PackageCleanupPending(', 'void TryDiscardPackageTransfers(', 'bool PackageTransfersReady(', 'void AbortTransfers(')))
     with tempfile.TemporaryDirectory(prefix='pxadb-cleanup-') as temporary:
         unit = Path(temporary)/'cleanup.cpp'
         binary = Path(temporary)/'cleanup'

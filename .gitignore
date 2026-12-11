@@ -39,3 +39,8 @@
 /docs/**/*.log
 /docs/**/*.jsonl
 /docs/**/*.csv
+
+# Vendor reference materials kept locally.
+/firmware/boards/espp4-a/docs/7寸屏幕资料/
+/firmware/boards/esp32s31-korvo-1/docs/esp32-s31-korvo-1-schematics.pdf
+/firmware/boards/doit-rt-pxa/docs/RT-PXA_PCB_v1.0.pdf

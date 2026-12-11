@@ -360,6 +360,7 @@ enum { DEBUG_PERCENT_UNKNOWN = 255, DEBUG_DONE = 4, DEBUG_FAILED,
        DEBUG_CANCELLED, DEBUG_NO_SPACE, DEBUG_VERIFY_FAILED };
 static uint32_t g_debug_token, g_debug_progress;
 static bool g_debug_active;
+static bool g_card_restore_active;
 typedef struct {
     char name[PXA_DEBUG_INSTALL_NAME_CAPACITY];
     char version[PXA_DEBUG_INSTALL_VERSION_CAPACITY];
@@ -377,6 +378,22 @@ static struct {
 
 bool pxa_debug_install_active(void) {
     return __atomic_load_n(&g_debug_active, __ATOMIC_ACQUIRE);
+}
+
+bool pxa_install_input_blocked(void) {
+    return pxa_debug_install_active() || __atomic_load_n(&g_card_restore_active,__ATOMIC_ACQUIRE);
+}
+
+bool pxa_card_restore_input_begin(void) {
+    pthread_mutex_lock(&g_debug_preview_lock);
+    bool available=!pxa_install_input_blocked();
+    if(available)__atomic_store_n(&g_card_restore_active,true,__ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_debug_preview_lock);
+    return available;
+}
+
+void pxa_card_restore_input_end(void) {
+    __atomic_store_n(&g_card_restore_active,false,__ATOMIC_RELEASE);
 }
 
 static void debug_install_close(void) {
@@ -510,7 +527,7 @@ uint32_t pxa_debug_install_begin(const char *name,const char *version,uint64_t b
     snprintf(preview.name,sizeof(preview.name),"%s",name?name:"");
     snprintf(preview.version,sizeof(preview.version),"%s",version?version:"");
     pthread_mutex_lock(&g_debug_preview_lock);
-    if (pxa_debug_install_active()) {
+    if (pxa_install_input_blocked()) {
         pthread_mutex_unlock(&g_debug_preview_lock);
         return 0;
     }

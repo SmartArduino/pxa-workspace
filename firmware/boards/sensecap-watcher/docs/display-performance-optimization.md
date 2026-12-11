@@ -23,7 +23,7 @@ SRAM heap 总容量比基线少 80 B，按固定参考容量补回后仍全部�
 用户物理屏幕确认修复正常。Host Surface 截图绕过 SRAM 送屏小块，仅能验证逻辑画面，不能单独证明显示正确。
 SPD2010 的左边界和排他右边界须按四像素对齐；原生 `[0,412)`、LVGL rounder 及送屏检查均覆盖该要求。
 
-当前采用单 LVGL draw unit、两个 200 行 PSRAM UI 缓冲、两个十二行 SRAM DMA 块（共 19776 B）。
+当前采用单 LVGL draw unit、两个 216 行 PSRAM UI 缓冲、两个十二行 SRAM DMA 块（共 19776 B）。
 原生游戏持有已有 Surface lease，融合字节交换与分块拷贝，下一帧光栅化与 DMA 重叠；透明层及缩放保留镜像合成路径。
 大 Raster 资源直接使用既有 PSRAM 后备池，Watcher 性能构建的 Raster 使用 O3，16 字节对齐的转换使用局部 S3 SIMD，其他数据保留标量路径；设备数据是组合收益。
 SPI3 保持 40 MHz；SPI2 / SPI3 直接 PSRAM DMA 都曾下溢，因此未采用，也未修改 IDF 私有驱动。
@@ -58,8 +58,8 @@ SPI3 保持 40 MHz；SPI2 / SPI3 直接 PSRAM DMA 都曾下溢，因此未采用
 
 - QSPI 时钟 **40 MHz**（`WATCHER_LCD_PIXEL_CLK_HZ`），总线单次上限 9888 B
   （`kLcdChunkBytes`）；正常使用两个 9888 B 的内部 DMA 块，每块十二行，原生全帧尾部四行；
-- LVGL 局部渲染模式：**全宽 200 行 PSRAM 双缓冲**（412×200×2B×2 ≈ 322 KiB），
-  `LV_COLOR_FORMAT_RGB565_SWAPPED` + `swap_bytes = false`（免 CPU 字节交换）；
+- LVGL 局部渲染模式采用 **全宽 216 行 PSRAM 双缓冲**（约 348 KiB），全屏刷新可分两次提交。
+  LVGL 和 Surface 合成均使用原生 RGB565，向 SRAM DMA 块拷贝时按 LCD 字节顺序转换一次；
 - **1 个软件 draw unit**（`LV_DRAW_SW_DRAW_UNIT_CNT=1`），UI 在既有 owner 任务绘制，
   不再额外分配两条 32 KiB 工作线程栈；
 - 游戏呈现任务在 core 1、优先级 4，光栅化在 LVGL 锁之外执行；呈现阶段同时持有端口锁和 LVGL 全局锁。
@@ -69,8 +69,8 @@ SPI3 保持 40 MHz；SPI2 / SPI3 直接 PSRAM DMA 都曾下溢，因此未采用
   LVGL 的 flush 回调只入队；板级 `watcher_lcd_io` 使用公开 SPI API，在刷屏任务中将像素转换/复制到两个固定 DMA 块。
   重用块之前等待该块真实完成，尾块结果也检查；正常像素路径无临时 DMA 分配或驱动弹跳拷贝。
   游戏入队后返回，允许下一帧 Raster 与扫描输出重叠；旧信号量和 lease 保证截图、UI 切换及写入等待完成。
-  LVGL `flush_wait_cb` 用原子完成标志和 `vTaskDelay(1)` 等待；刷屏任务只发布完成，
-  由 LVGL owner 自身结束 flushing 状态。成功和失败均释放等待，避免跨任务改 LVGL 状态或忙等饿死 idle。
+  LVGL `flush_wait_cb` 用独立信号量等待刷屏任务通知，并检查原子完成标志以跳过旧信号。
+  刷屏任务在传输成功或失败后发布完成，由 LVGL 线程清除 flushing 状态。
   冷启动重复打开曾在默认忙等中触发 watchdog，此回调经过同流程冷启动与反复启动回归。
 - PXADB 控制栈由 20 KiB 调至 18 KiB，其他板维持默认；部署和截图均实测高水位。
   截图 SHA-256 用 1 KiB 分段更新，避免 PSA 一次复制整幅 JPEG / RGB565 到内部 SRAM。
@@ -238,8 +238,8 @@ I (xxxxx) LVGL: [User] lv_sysmon: 26 FPS (refr_cnt: 8 | redraw_cnt: 8),
   暴露 `pressed / pt_exist / read_len / gesture`，跨调用保持按下状态，
   修正抬手记录被 `pt_exist` 条件丢弃的问题，并对 `read_len` 做缓冲越界保护。
 - **事件驱动读取**：扩展器 INT（GPIO2）任意边沿中断 → 信号量 →
-  独立触摸任务（优先级 10）立刻读 I2C；50 ms 兜底轮询；
-  LVGL indev 回调只发布缓存状态（6 ms 定时器）。
+  独立触摸任务（优先级 10）立刻读 I2C，另有 50 ms 兜底采样。
+  按压状态或坐标变化时唤醒 LVGL 读取缓存，indev 保留 6 ms 定时读取。
 - **释放判定**：控制器明确 `w0=0` 抬手记录 → 立即释放；
   按住期间连续 **300 ms 无任何上报** → 判定松开（手指存活时约 16 ms 心跳）。
 - **多指**：5 个 pointer indev，按控制器 `track_id` 绑定 slot

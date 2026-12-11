@@ -4,9 +4,11 @@
 // 1e981d9f159a1afb30bd5e41b0137344ce3916a6. Adapted for the PXA board port.
 #include "espp4_a_panel.h"
 #include <driver/gpio.h>
+#include "espp4_a_pins.h"
 #include <esp_lcd_mipi_dsi.h>
 #include <esp_ldo_regulator.h>
 #include <esp_check.h>
+#include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 typedef struct {
@@ -16,7 +18,7 @@ typedef struct {
     uint16_t delay_ms;
 } lcd_init_cmd_t;
 
-static const lcd_init_cmd_t init_cmds[] = {
+static const lcd_init_cmd_t st7102_init[] = {
     {0x10, NULL, 0, 5},
     {0x28, NULL, 0, 5},
     {0x99, (uint8_t[]){0x71, 0x02, 0xa2}, 3, 0},
@@ -59,41 +61,158 @@ static const lcd_init_cmd_t init_cmds[] = {
     {0x29, NULL, 0, 50},
 };
 
+/* CSOT/TR070HD40M011 register values from the supplied
+ * MTK_JD9165T_Panel_CSOT_MIPI_2power_20260903.txt. */
+static const lcd_init_cmd_t jd9165t_init[] = {
+    {0xDF, (uint8_t[]){0x90, 0x85, 0x15}, 3, 0},
+    {0xDE, (uint8_t[]){0x00}, 1, 0},
+    {0xB2, (uint8_t[]){0x00, 0x76, 0x50}, 3, 0},
+    {0xB6, (uint8_t[]){0x11, 0x4F, 0x00, 0x5F, 0x0D, 0x16, 0xC0, 0xEE, 0x00, 0x5F, 0x0D, 0x8F}, 12, 0},
+    {0xB7, (uint8_t[]){0x00, 0xBD, 0xBD}, 3, 0},
+    {0xBB, (uint8_t[]){0x07, 0x67, 0x3F}, 3, 0},
+    {0xC1, (uint8_t[]){0x40, 0x01, 0x00}, 3, 0},
+    {0xC3, (uint8_t[]){0x0D, 0x01, 0x00, 0x0C, 0x18, 0xFF, 0x78, 0x12, 0xE8}, 9, 0},
+    {0xC4, (uint8_t[]){0x13, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x22}, 11, 0},
+    {0xC8, (uint8_t[]){0x6E, 0x64, 0x5B, 0x4D, 0x41, 0x3D, 0x2F, 0x34, 0x1F, 0x39, 0x38, 0x37, 0x55, 0x43, 0x4A, 0x3D,
+                       0x3E, 0x35, 0x2E, 0x2C, 0x27, 0x6E, 0x64, 0x5B, 0x4D, 0x41, 0x3D, 0x2F, 0x34, 0x1F, 0x39, 0x38,
+                       0x37, 0x55, 0x43, 0x4A, 0x3D, 0x3E, 0x35, 0x2E, 0x2C, 0x27}, 42, 0},
+    {0xCB, (uint8_t[]){0x71, 0xC0, 0x00, 0xC0, 0xC0, 0xC0, 0x00, 0xCB, 0x2A, 0x00, 0x00}, 11, 0},
+    {0xCC, (uint8_t[]){0x37}, 1, 0},
+    {0xCE, (uint8_t[]){0x00, 0x50, 0x45, 0x44, 0x44, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50, 0x45, 0x44,
+                       0x44, 0x00}, 18, 0},
+    {0xCF, (uint8_t[]){0x00, 0x02, 0x01, 0x02, 0x2C, 0x02, 0x7C, 0x03, 0x2C, 0x00, 0x00, 0x05, 0x7C, 0x05, 0x2C}, 15, 0},
+    {0xD0, (uint8_t[]){0x00, 0xE5, 0xE5, 0xE5, 0xE5, 0xE5, 0xE5, 0xDF, 0xC6, 0xC6, 0xD7, 0xC4, 0xC4, 0xD8, 0xCA, 0xCA,
+                       0xE1, 0xC8, 0xC8, 0xD5, 0xE5, 0xC0, 0xDF}, 23, 0},
+    {0xD1, (uint8_t[]){0x00, 0xE5, 0xE5, 0xE5, 0xE5, 0xE5, 0xE5, 0xDF, 0xC7, 0xC7, 0xD7, 0xC5, 0xC5, 0xD8, 0xCB, 0xCB,
+                       0xE1, 0xC9, 0xC9, 0xD5, 0xE5, 0xC1, 0xDF}, 23, 0},
+    {0xD2, (uint8_t[]){0x00, 0x25, 0x25, 0x25, 0x25, 0x25, 0x25, 0x1F, 0x09, 0x09, 0x17, 0x0B, 0x0B, 0x18, 0x05, 0x05,
+                       0x21, 0x07, 0x07, 0x1F, 0x25, 0x01, 0x15}, 23, 0},
+    {0xD3, (uint8_t[]){0x00, 0x25, 0x25, 0x25, 0x25, 0x25, 0x25, 0x1F, 0x08, 0x08, 0x17, 0x0A, 0x0A, 0x18, 0x04, 0x04,
+                       0x21, 0x06, 0x06, 0x1F, 0x25, 0x00, 0x15}, 23, 0},
+    {0xD4, (uint8_t[]){0x30, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x11, 0x80,
+                       0x00, 0xC0, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x11, 0x80, 0x0A, 0xC0,
+                       0x05, 0x07, 0x01, 0x00, 0x0B, 0x04, 0x0A, 0x04, 0xC8}, 41, 0},
+    {0xD5, (uint8_t[]){0x02, 0x14, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x72, 0x00, 0x17, 0x08, 0x71, 0x00, 0x04,
+                       0x18, 0x1E, 0x01, 0x09, 0x00, 0x09}, 22, 0},
+    {0xD6, (uint8_t[]){0x04, 0x02, 0x04, 0x02, 0x04, 0x04, 0x04, 0x04, 0x04, 0x02, 0x04, 0x04}, 12, 0},
+    {0xDE, (uint8_t[]){0x02}, 1, 0},
+    {0xBB, (uint8_t[]){0x00, 0x5B, 0x5C, 0x5B, 0x5C}, 5, 0},
+    {0xBF, (uint8_t[]){0x00, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x00}, 10, 0},
+    {0xC5, (uint8_t[]){0x4A, 0x00}, 2, 0},
+    {0xD0, (uint8_t[]){0x00, 0x00, 0x11, 0x00, 0x11, 0x26, 0x4A, 0xEC, 0x10, 0x59, 0x8D, 0x26, 0x4A, 0xEC, 0x10, 0x59,
+                       0x8D, 0x00, 0x66, 0xDD, 0x66, 0xDD, 0xEA, 0x86, 0x20, 0xDC, 0x95, 0x41, 0xEA, 0x86, 0x20, 0xDC,
+                       0x95, 0x41}, 34, 0},
+    {0xD2, (uint8_t[]){0x42}, 1, 0},
+    {0xD6, (uint8_t[]){0x01, 0x01, 0x00, 0x04, 0x00, 0x5A, 0x00, 0x03}, 8, 0},
+    {0xDE, (uint8_t[]){0x04}, 1, 0},
+    {0xB0, (uint8_t[]){0x44, 0x01}, 2, 0},
+    {0xDE, (uint8_t[]){0x00}, 1, 0},
+    {0x11, NULL, 0, 120},
+    {0x29, NULL, 0, 20},
+};
 
-esp_err_t espp4_a_panel_create(esp_lcd_panel_handle_t *panel)
+static const espp4_a_panel_profile_t st7102 = {
+    .name = "ST7102", .width = 480, .height = 854, .density_dpi = 240, .lane_mbps = 440,
+};
+static const espp4_a_panel_profile_t jd9165t = {
+    .name = "JD9165T", .width = 1024, .height = 600, .density_dpi = 180,
+    .lane_mbps = 800, .jadard = true,
+};
+
+const espp4_a_panel_profile_t *espp4_a_panel_profile(bool jadard)
 {
-    // Both display and touch are in one TDDI. Never pulse touch reset after
-    // display initialization, including when constructing the touch driver.
-    gpio_config_t pins = {.pin_bit_mask = (1ULL << 46) | (1ULL << 47),
-        .mode = GPIO_MODE_OUTPUT};
+    return jadard ? &jd9165t : &st7102;
+}
+
+esp_err_t espp4_a_panel_reset(void)
+{
+    // Pulse both TDDI resets before programming the LCD. The existing
+    // ST7123 driver must leave touch reset alone when attaching later.
+    const gpio_config_t pins = {
+        .pin_bit_mask = (1ULL << PXA_ESPP4_LCD_RESET_GPIO) | (1ULL << PXA_ESPP4_TOUCH_RESET_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+    };
     ESP_RETURN_ON_ERROR(gpio_config(&pins), "espp4_panel", "reset GPIO");
-    ESP_RETURN_ON_ERROR(gpio_set_level(47, 1), "espp4_panel", "touch reset");
-    gpio_set_level(46, 1); vTaskDelay(pdMS_TO_TICKS(100));
-    gpio_set_level(46, 0); vTaskDelay(pdMS_TO_TICKS(100));
-    gpio_set_level(46, 1); vTaskDelay(pdMS_TO_TICKS(120));
+    gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 1);
+    gpio_set_level(PXA_ESPP4_LCD_RESET_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(PXA_ESPP4_LCD_RESET_GPIO, 0);
+    gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(PXA_ESPP4_LCD_RESET_GPIO, 1);
+    gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    return ESP_OK;
+}
+
+esp_err_t espp4_a_panel_create(const espp4_a_panel_profile_t *profile,
+                               esp_lcd_panel_handle_t *panel)
+{
     static esp_ldo_channel_handle_t ldo;
     const esp_ldo_channel_config_t power = {.chan_id = 3, .voltage_mv = 2500};
     ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&power, &ldo), "espp4_panel", "DSI power");
-    const esp_lcd_dsi_bus_config_t bus_config = {.bus_id = 0,
-        .num_data_lanes = 2, .lane_bit_rate_mbps = 440};
-    esp_lcd_dsi_bus_handle_t bus;
-    ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bus_config, &bus), "espp4_panel", "DSI bus");
-    const esp_lcd_dbi_io_config_t command_config = {.virtual_channel = 0,
-        .lcd_cmd_bits = 8, .lcd_param_bits = 8};
-    esp_lcd_panel_io_handle_t io;
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &command_config, &io), "espp4_panel", "DBI");
-    for (unsigned i = 0; i < sizeof(init_cmds) / sizeof(init_cmds[0]); ++i) {
-        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, init_cmds[i].cmd,
-            init_cmds[i].data, init_cmds[i].len), "espp4_panel", "ST7102 command");
-        if (init_cmds[i].delay_ms) vTaskDelay(pdMS_TO_TICKS(init_cmds[i].delay_ms));
+    const esp_lcd_dsi_bus_config_t bus_config = {
+        .bus_id = 0, .num_data_lanes = 2, .lane_bit_rate_mbps = profile->lane_mbps,
+    };
+    esp_lcd_dsi_bus_handle_t bus = NULL;
+    esp_lcd_panel_io_handle_t io = NULL;
+    esp_err_t ret;
+    ESP_GOTO_ON_ERROR(esp_lcd_new_dsi_bus(&bus_config, &bus), fail, "espp4_panel", "DSI bus");
+    const esp_lcd_dbi_io_config_t command_config = {
+        .virtual_channel = 0, .lcd_cmd_bits = 8, .lcd_param_bits = 8,
+    };
+    ESP_GOTO_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &command_config, &io), fail, "espp4_panel", "DBI");
+
+    const bool jadard = profile->jadard;
+    if (jadard) {
+        gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
+        // RDDIDIF contains module OTP values. The read-only Jadard touch
+        // chip ID selects the profile; log the LCD ID for panel bring-up.
+        uint8_t id[3] = {0};
+        esp_err_t status = esp_lcd_panel_io_rx_param(io, 0x04, id, sizeof(id));
+        if (status == ESP_OK) {
+            ESP_LOGI("espp4_panel", "JD9165T DCS 04h: %02x %02x %02x", id[0], id[1], id[2]);
+        } else {
+            ESP_LOGW("espp4_panel", "JD9165T DCS ID unavailable: %s", esp_err_to_name(status));
+        }
+    }
+    const lcd_init_cmd_t *init = jadard ? jd9165t_init : st7102_init;
+    const size_t count = jadard ? sizeof(jd9165t_init) / sizeof(jd9165t_init[0])
+                                : sizeof(st7102_init) / sizeof(st7102_init[0]);
+    for (size_t i = 0; i < count; ++i) {
+        ESP_GOTO_ON_ERROR(esp_lcd_panel_io_tx_param(io, init[i].cmd, init[i].data, init[i].len),
+                          fail, "espp4_panel", "panel initialization command");
+        if (init[i].delay_ms) vTaskDelay(pdMS_TO_TICKS(init[i].delay_ms));
+    }
+    if (jadard) {
+        gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(120));
     }
     const esp_lcd_dpi_panel_config_t dpi = {
         .virtual_channel = 0, .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
-        .dpi_clock_freq_mhz = 36, .in_color_format = LCD_COLOR_FMT_RGB565,
-        .out_color_format = LCD_COLOR_FMT_RGB565, .num_fbs = 2,
-        .video_timing = {.h_size = 480, .v_size = 854,
-            .hsync_pulse_width = 5, .hsync_back_porch = 20, .hsync_front_porch = 60,
-            .vsync_pulse_width = 5, .vsync_back_porch = 6, .vsync_front_porch = 195},
+        // With the vendor's 1226 x 709 totals, 52.154 MHz targets 60 Hz.
+        .dpi_clock_freq_mhz = jadard ? 52.15404f : 36.0f,
+        .in_color_format = LCD_COLOR_FMT_RGB565,
+        .out_color_format = jadard ? LCD_COLOR_FMT_RGB888 : LCD_COLOR_FMT_RGB565,
+        .num_fbs = 2,
+        .video_timing = {
+            .h_size = profile->width, .v_size = profile->height,
+            .hsync_pulse_width = jadard ? 2 : 5,
+            .hsync_back_porch = jadard ? 100 : 20,
+            .hsync_front_porch = jadard ? 100 : 60,
+            .vsync_pulse_width = jadard ? 2 : 5,
+            .vsync_back_porch = jadard ? 12 : 6,
+            .vsync_front_porch = jadard ? 95 : 195,
+        },
     };
-    return esp_lcd_new_panel_dpi(bus, &dpi, panel);
+    ESP_GOTO_ON_ERROR(esp_lcd_new_panel_dpi(bus, &dpi, panel), fail, "espp4_panel", "DPI panel");
+    esp_lcd_panel_io_del(io);
+    return ESP_OK;
+
+fail:
+    if (io) esp_lcd_panel_io_del(io);
+    if (bus) esp_lcd_del_dsi_bus(bus);
+    esp_ldo_release_channel(ldo);
+    ldo = NULL;
+    return ret;
 }

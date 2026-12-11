@@ -5,7 +5,7 @@
 #include "nimble/transport.h"
 #include "os/os_mbuf.h"
 
-enum { H4_EVENT_PACKET = 0x04 };
+enum { H4_ACL_PACKET = 0x02, H4_EVENT_PACKET = 0x04 };
 
 static portMUX_TYPE rx_lock = portMUX_INITIALIZER_UNLOCKED;
 static p4_wireless_hci_rx_cb_t nimble_rx;
@@ -14,10 +14,16 @@ static esp_err_t open_result = ESP_ERR_INVALID_STATE;
 
 static void receive(uint8_t type, uint8_t *data, uint16_t length)
 {
-    /* Only this observer's HCI events belong to the host. The supplier
-     * callback reads the LE Meta subevent byte without checking length. */
-    if (type != H4_EVENT_PACKET || !data || length < 2 || length != 2u + data[1] ||
-        (data[0] == BLE_HCI_EVCODE_LE_META && length < 3)) return;
+    if (!data) return;
+    if (type == H4_EVENT_PACKET) {
+        /* The supplier callback reads the LE Meta subevent byte. */
+        if (length < 2 || length != 2u + data[1] ||
+            (data[0] == BLE_HCI_EVCODE_LE_META && length < 3)) return;
+    } else if (type == H4_ACL_PACKET) {
+        if (length < 4 || length != 4u + data[2] + ((unsigned)data[3] << 8)) return;
+    } else {
+        return;
+    }
 
     portENTER_CRITICAL(&rx_lock);
     p4_wireless_hci_rx_cb_t callback = nimble_rx;
@@ -61,6 +67,7 @@ void ble_transport_ll_deinit(void)
     open_result = ESP_ERR_INVALID_STATE;
 }
 
+#if !MYNEWT_VAL(BLE_ROLE_CENTRAL) && !MYNEWT_VAL(BLE_ROLE_PERIPHERAL)
 /* The supplier shim references the ACL entry point even in observer builds.
  * NimBLE omits its ACL implementation when all connection roles are off. */
 int ble_transport_to_hs_acl_impl(struct os_mbuf *packet)
@@ -68,3 +75,4 @@ int ble_transport_to_hs_acl_impl(struct os_mbuf *packet)
     os_mbuf_free_chain(packet);
     return 0;
 }
+#endif

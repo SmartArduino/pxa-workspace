@@ -18,6 +18,8 @@ extern void PXA_SURFACE_COPY_PIXELS(void *out, const void *in, size_t bytes);
 #if CONFIG_PXA_PARALLEL_RASTER
 #include "esp_attr.h"
 #include "freertos/semphr.h"
+#endif
+#if CONFIG_PXA_PARALLEL_RASTER || defined(PXA_HOST_SURFACE_ZERO_SLICE_BYTES)
 #include "freertos/task.h"
 #endif
 #include "pxa/wire.h"
@@ -41,6 +43,28 @@ extern void PXA_SURFACE_COPY_PIXELS(void *out, const void *in, size_t bytes);
 #define PXA_HOST_FRAME_ALIGNMENT (PXA_ESP_SURFACE_CACHE_ALIGNMENT > 128u ? PXA_ESP_SURFACE_CACHE_ALIGNMENT : 128u)
 static size_t host_frame_capacity(size_t bytes) {
     return (bytes + PXA_HOST_FRAME_ALIGNMENT - 1u) & ~(size_t)(PXA_HOST_FRAME_ALIGNMENT - 1u);
+}
+
+static void *alloc_raster_or_host_frame(uint32_t frame_bytes, bool host) {
+    const size_t alignment = host ? PXA_HOST_FRAME_ALIGNMENT : PXA_ESP_SURFACE_CACHE_ALIGNMENT;
+    const size_t bytes = ((size_t)frame_bytes + alignment - 1u) & ~(alignment - 1u);
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#ifdef PXA_HOST_SURFACE_ZERO_SLICE_BYTES
+    const size_t slice_bytes = PXA_HOST_SURFACE_ZERO_SLICE_BYTES;
+    if (host && bytes >= 4 * slice_bytes) {
+        uint8_t *frame = heap_caps_aligned_alloc(alignment, bytes, caps);
+        if (!frame) return NULL;
+        /* Limit sustained PSRAM writes while RGB DMA is scanning. Keep the
+         * surface private until its entire buffer and padding are zeroed. */
+        for (size_t offset = 0; offset < bytes; offset += slice_bytes) {
+            const size_t remaining = bytes - offset;
+            memset(frame + offset, 0, remaining < slice_bytes ? remaining : slice_bytes);
+            if (remaining > slice_bytes) vTaskDelay(1);
+        }
+        return frame;
+    }
+#endif
+    return heap_caps_aligned_calloc(alignment, 1, bytes, caps);
 }
 /* Three slots let the Guest queue one frame while the presenter renders the
  * previous one; a fourth submission replaces the pending list instead, which
@@ -77,6 +101,8 @@ typedef struct {
     void *storage;
     size_t capacity;
     pxa_esp_surface_native_draw_fn draw;
+    const void *reference;
+    pxa_esp_surface_native_release_fn release;
     void *inline_payload;
     size_t inline_size;
     bool allow_inline;
@@ -116,6 +142,8 @@ typedef struct {
     int8_t current;
     int8_t acquired;
     uint32_t acquire_generation;
+    uint16_t pending_damage_row_begin;
+    uint16_t pending_damage_row_end;
     uint64_t pending_frame_id;
     uint64_t current_frame_id;
     uint64_t acquired_frame_id;
@@ -662,11 +690,18 @@ static void notify_release_ready(void) {
     if (callback != NULL) callback(context);
 }
 
+static void release_native_reference(surface_native_slot_t *slot) {
+    if (slot->reference) slot->release(slot->reference);
+    slot->reference = NULL;
+    slot->release = NULL;
+}
+
 static void destroy_surface(pxa_esp_surface_t *surface) {
     uint8_t index;
     if (surface == NULL) return;
     surface->magic = 0;
     for (index = 0; index < surface->buffer_count; ++index) {
+        release_native_reference(&surface->native[index]);
         pxa_memory_release(surface->native[index].storage);
     }
     surface_native_release(PXA_SURFACE_NATIVE_FRAME, surface->readback);
@@ -833,10 +868,7 @@ static pxa_status_t create_surface_with_raster_capacity(
                  * through a DMA that the writer flushes with esp_cache_msync
                  * before handing the frame over. */
                 const bool host = (desc->flags & PXA_SURFACE_FLAG_HOST_PRODUCED) != 0;
-                const size_t alignment = host ? PXA_HOST_FRAME_ALIGNMENT : PXA_ESP_SURFACE_CACHE_ALIGNMENT;
-                surface->buffers[index] = heap_caps_aligned_calloc(
-                    alignment, 1, ((size_t)frame_bytes + alignment - 1u) & ~(alignment - 1u),
-                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                surface->buffers[index] = alloc_raster_or_host_frame(frame_bytes, host);
             } else {
                 surface->buffers[index] = heap_caps_calloc(
                     1, frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1148,8 +1180,9 @@ size_t pxa_esp_surface_staging_capacity(const uint8_t *pixels, size_t bytes) {
     return capacity;
 }
 
-bool pxa_esp_surface_stage_native(uint8_t *staging_rgb, size_t bytes,
-                                  pxa_esp_surface_native_draw_fn draw, void **payload) {
+static bool stage_native(uint8_t *staging_rgb, size_t bytes,
+    pxa_esp_surface_native_draw_fn draw, const void *reference,
+    pxa_esp_surface_native_release_fn release, void **payload) {
     if (!payload) return false;
     *payload = NULL;
     if (!bytes || bytes > SIZE_MAX - 254u || !draw) return false;
@@ -1157,7 +1190,7 @@ bool pxa_esp_surface_stage_native(uint8_t *staging_rgb, size_t bytes,
     size_t inline_capacity;
     surface_native_slot_t *slot = native_writer(staging_rgb, &allocator, &inline_capacity);
     if (!slot || slot->draw) return false;
-    if (slot->allow_inline && bytes <= inline_capacity) {
+    if (!reference && slot->allow_inline && bytes <= inline_capacity) {
         slot->inline_payload = staging_rgb;
         slot->inline_size = bytes;
         slot->base_contains_packed = true;
@@ -1174,14 +1207,29 @@ bool pxa_esp_surface_stage_native(uint8_t *staging_rgb, size_t bytes,
         if (!slot->storage) return false;
     }
     slot->draw = draw;
+    slot->reference = reference;
+    slot->release = release;
     slot->materialized = false;
     *payload = native_payload(slot);
     return true;
 }
 
+bool pxa_esp_surface_stage_native(uint8_t *staging_rgb, size_t bytes,
+                                  pxa_esp_surface_native_draw_fn draw, void **payload) {
+    return stage_native(staging_rgb, bytes, draw, NULL, NULL, payload);
+}
+
+bool pxa_esp_surface_stage_native_reference(uint8_t *staging_rgb, size_t bytes,
+    pxa_esp_surface_native_draw_fn draw, const void *reference,
+    pxa_esp_surface_native_release_fn release, void **payload) {
+    if (!reference || !release) return false;
+    return stage_native(staging_rgb, bytes, draw, reference, release, payload);
+}
+
 void pxa_esp_surface_cancel_native(uint8_t *staging_rgb) {
     surface_native_slot_t *slot = native_writer(staging_rgb, NULL, NULL);
     if (slot) {
+        release_native_reference(slot);
         slot->draw = NULL;
         slot->inline_payload = NULL;
     }
@@ -1277,12 +1325,13 @@ static pxa_status_t fill_host_slot(pxa_esp_surface_t *surface, int index,
             (uint32_t)region->region.x + region->region.width > surface->width ||
             (uint32_t)region->region.y + region->region.height > surface->height)
             return PXA_STATUS_INVALID_ARGUMENT;
-    } else if (slot->base_contains_packed) {
+    } else if (slot->base_contains_packed || (slot->reference && !slot->materialized)) {
         /* An ordinary fill can read or update only part of the old RGB. */
         const pxa_status_t status = restore_partial_writer(surface, index);
         if (status) return status;
     }
 
+    release_native_reference(slot);
     slot->draw = NULL;
     slot->inline_payload = NULL;
     slot->allow_inline = region != NULL;
@@ -1296,6 +1345,7 @@ static pxa_status_t fill_host_slot(pxa_esp_surface_t *surface, int index,
                                   ESP_CACHE_MSYNC_FLAG_DIR_C2M);
         }
         slot->base_contains_packed = false;
+        release_native_reference(slot);
         slot->draw = NULL;
         slot->inline_payload = NULL;
     } else if (!slot->draw) {
@@ -1391,9 +1441,16 @@ static pxa_status_t queue_frame(
     pxa_esp_surface_t *surface =
         (pxa_esp_surface_t *)(uintptr_t)provider_surface;
     (void)context;
-    (void)damage;
-    (void)damage_count;
     if (surface == NULL || frame_id == 0) return PXA_STATUS_INVALID_ARGUMENT;
+    uint16_t first = UINT16_MAX;
+    uint32_t end = 0;
+    if (damage && damage_count <= PXA_SURFACE_MAX_DAMAGE_RECTS) {
+        for (uint8_t i = 0; i < damage_count; ++i) {
+            const uint32_t bottom = (uint32_t)damage[i].y + damage[i].height;
+            if (damage[i].y < first) first = damage[i].y;
+            if (bottom > end) end = bottom;
+        }
+    }
     taskENTER_CRITICAL(&g_surface_lock);
     if (surface->magic != PXA_ESP_SURFACE_MAGIC || surface->closing ||
         (surface->flags & (PXA_SURFACE_FLAG_GUEST_MAPPED |
@@ -1411,11 +1468,20 @@ static pxa_status_t queue_frame(
             taskEXIT_CRITICAL(&g_surface_lock);
             return PXA_STATUS_WOULD_BLOCK;
         }
+        if (!surface->pending_damage_row_end || !end) {
+            end = 0;
+        } else {
+            if (surface->pending_damage_row_begin < first) first = surface->pending_damage_row_begin;
+            if (surface->pending_damage_row_end > end) end = surface->pending_damage_row_end;
+        }
         ++surface->dropped_frames;
     }
     surface->last_frame_id = frame_id;
     surface->pending = surface->staged;
     surface->staged = PXA_ESP_SURFACE_NONE;
+    if (end > surface->height) end = 0;
+    surface->pending_damage_row_begin = end ? first : 0;
+    surface->pending_damage_row_end = (uint16_t)end;
     surface->pending_frame_id = frame_id;
     ++surface->submitted_frames;
     taskEXIT_CRITICAL(&g_surface_lock);
@@ -2816,6 +2882,8 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
         }
         index = surface->pending;
         surface->pending = PXA_ESP_SURFACE_NONE;
+        frame->damage_row_begin = surface->pending_damage_row_begin;
+        frame->damage_row_end = surface->pending_damage_row_end;
         surface->acquired_frame_id = surface->pending_frame_id;
         surface->acquired_input_timestamp_us =
             surface->pending_input_timestamp_us;
@@ -2946,6 +3014,10 @@ bool pxa_esp_surface_acquire_latest_native_for_direct(pxa_esp_surface_frame_t *f
     return acquire_latest(frame, true, false, true, false, true);
 }
 
+bool pxa_esp_surface_acquire_latest_for_composition(pxa_esp_surface_frame_t *frame) {
+    return acquire_latest(frame, false, false, true, false, true);
+}
+
 bool pxa_esp_surface_acquire_latest(pxa_esp_surface_frame_t *frame) {
     return acquire_latest(frame, false, false, true, false, false);
 }
@@ -3027,6 +3099,8 @@ bool pxa_esp_surface_get_present_info(
     info->x = surface->layer.x;
     info->y = surface->layer.y;
     info->format = surface->format;
+    info->unobstructed = !surface->opaque_ui_region_count && !g_system_overlay_visible &&
+                         !g_power_overlay_visible && !g_runtime_modal_count;
     info->visible = surface->layer.visible && g_host_visible &&
                     g_display_unlocked && g_presentation_visible && !g_debug_install_hidden;
     taskEXIT_CRITICAL(&g_surface_lock);
@@ -3095,8 +3169,17 @@ bool pxa_esp_surface_stage_native(uint8_t *staging_rgb, size_t bytes,
     if (payload) *payload = NULL;
     return false;
 }
+bool pxa_esp_surface_stage_native_reference(uint8_t *staging_rgb, size_t bytes,
+    pxa_esp_surface_native_draw_fn draw, const void *reference,
+    pxa_esp_surface_native_release_fn release, void **payload) {
+    (void)reference; (void)release;
+    return pxa_esp_surface_stage_native(staging_rgb, bytes, draw, payload);
+}
 void pxa_esp_surface_cancel_native(uint8_t *staging_rgb) { (void)staging_rgb; }
 bool pxa_esp_surface_acquire_latest_native_for_direct(pxa_esp_surface_frame_t *frame) {
+    (void)frame; return false;
+}
+bool pxa_esp_surface_acquire_latest_for_composition(pxa_esp_surface_frame_t *frame) {
     (void)frame; return false;
 }
 bool pxa_esp_surface_acquire_prepared_native(pxa_esp_surface_frame_t *frame) {

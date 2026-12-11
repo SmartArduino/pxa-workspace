@@ -62,6 +62,10 @@ target_link_options(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset"
     "-Wl,--undefined=mosaico_video_copy_rows")
 
+if(CONFIG_PXA_RENDER_ACCEL)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore")
+endif()
+
 if(TARGET lvgl_docoder_lib)
     target_compile_definitions(lvgl_docoder_lib PRIVATE ESP_LV_ENABLE_HW_JPEG=0)
 endif()
@@ -74,8 +78,16 @@ if(CONFIG_LV_USE_FREETYPE)
     endif()
 endif()
 
+idf_component_get_property(mosaico_lvgl_dir lvgl__lvgl COMPONENT_DIR)
+idf_component_get_property(mosaico_lvgl_lib lvgl__lvgl COMPONENT_LIB)
+# Keep the large Bluetooth firmware size-optimized outside the GUI hot paths.
+foreach(source IN ITEMS core/lv_refr.c draw/sw/blend/lv_draw_sw_blend_to_rgb565.c
+                        draw/sw/lv_draw_sw_fill.c draw/sw/lv_draw_sw_letter.c)
+    set_property(SOURCE "${mosaico_lvgl_dir}/src/${source}"
+        TARGET_DIRECTORY ${mosaico_lvgl_lib} APPEND PROPERTY COMPILE_OPTIONS "-O2")
+endforeach()
+
 # Resolve the custom PSRAM allocator after LVGL's archive, as on Watcher.
 if(CONFIG_LV_USE_CUSTOM_MALLOC)
-    idf_component_get_property(MOSAICO_LVGL_LIB lvgl__lvgl COMPONENT_LIB)
-    target_link_libraries(${MOSAICO_LVGL_LIB} PUBLIC idf::pxa_lvgl_memory)
+    target_link_libraries(${mosaico_lvgl_lib} PUBLIC idf::pxa_lvgl_memory)
 endif()

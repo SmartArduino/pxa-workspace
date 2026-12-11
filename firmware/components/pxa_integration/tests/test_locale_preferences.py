@@ -13,6 +13,7 @@ from test_startup import function
 
 FIXTURE = r'''
 #include "pxsys/locale.h"
+#include "pxsys/theme.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -21,7 +22,6 @@ FIXTURE = r'''
 #include <string>
 #define ESP_LOGW(...) ((void)0)
 constexpr int ESP_OK=0,NVS_READONLY=0,NVS_READWRITE=1;
-constexpr int PXSYS_COLOR_SCHEME_DARK=1,PXSYS_THEME_PALETTE_COUNT=8;
 using nvs_handle_t=int;using esp_err_t=int;
 struct pxsys_reference_idle_policy_t {uint16_t dim_after_seconds,lock_after_seconds;uint8_t dim_percent;};
 static std::map<std::string,std::string> durable,staged;

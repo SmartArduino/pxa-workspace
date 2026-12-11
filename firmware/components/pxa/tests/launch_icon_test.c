@@ -4,7 +4,7 @@
 #define ESP_PLATFORM 1
 #include "../src/ui/pxa_esp_standalone.c"
 
-static const uint32_t tile = 0x365b74ff, ink = 0xf3d24eff;
+static uint32_t tile = 0xdae7ffff, ink = 0x355a9fff;
 static const uint32_t pixels[] = {0xffc08040};
 static const lv_image_dsc_t artwork = {
     .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
@@ -15,8 +15,8 @@ static unsigned releases;
 static bool opaque;
 
 uint32_t pxa_esp_host_ui_color(uint8_t index) {
-    if (index == PXA_UI_THEME_TERTIARY_CONTAINER) return tile;
-    if (index == PXA_UI_THEME_ON_TERTIARY_CONTAINER) return ink;
+    if (index == PXA_UI_THEME_PRIMARY_CONTAINER) return tile;
+    if (index == PXA_UI_THEME_PRIMARY) return ink;
     return 0x121212ff;
 }
 
@@ -56,6 +56,15 @@ static void check_fallback(const char *id, int32_t size) {
     for (int32_t y = 0; y < size; ++y)
         assert(!memcmp(lv_draw_buf_goto_xy(desktop, 0, y), lv_draw_buf_goto_xy(cover, 0, y),
                        (size_t)size * 4));
+    /* The original artwork has a solid window, a cutout dot and caption,
+     * and a two-tone content block. Check the same landmarks in both palettes. */
+    const uint8_t *surface = lv_draw_buf_goto_xy(cover, size / 2, size / 8);
+    const uint8_t *window = lv_draw_buf_goto_xy(cover, size / 2, size * 3 / 4);
+    const uint8_t *content = lv_draw_buf_goto_xy(cover, size / 2, size / 2);
+    assert(memcmp(window, surface, 4));
+    assert(memcmp(content, window, 4) && memcmp(content, surface, 4));
+    assert(!memcmp(surface, lv_draw_buf_goto_xy(cover, size * 3 / 8, size * 3 / 10), 4));
+    assert(!memcmp(surface, lv_draw_buf_goto_xy(cover, size * 2 / 5, size * 68 / 100), 4));
     lv_draw_buf_destroy(cover);
     lv_draw_buf_destroy(desktop);
     lv_obj_delete(expected);
@@ -74,6 +83,8 @@ int main(void) {
     lv_display_set_buffers(display, buffer, NULL, sizeof(buffer), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     check_fallback("missing", 48);
+    tile = 0x293f68ff;
+    ink = 0xadc8ffff;
     lv_display_set_resolution(display, 480, 854);
     check_fallback("unreadable", 80);
     lv_obj_t *custom = launch("custom");

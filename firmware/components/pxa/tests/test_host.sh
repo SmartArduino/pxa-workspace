@@ -22,6 +22,7 @@ python3 "$tests_dir/test_store_self_update.py"
 python3 "$tests_dir/test_runtime_info.py"
 python3 "$tests_dir/test_littlefs_usage.py"
 python3 "$project_dir/firmware/components/pxa_system_esp/tests/test_launch_queue.py"
+python3 "$project_dir/firmware/components/pxa_system_esp/tests/test_catalog_sync.py"
 bash "$tests_dir/test_storage_worker.sh"
 
 cc_flags=(-std=c99 -Wall -Wextra -Wpedantic -Werror)
@@ -74,7 +75,7 @@ build_and_run container_fetch \
 
 for target in ESP32S3 ESP32S31 ESP32P4 UNKNOWN; do
   reuse_flags=()
-  if [[ $target == ESP32P4 ]]; then reuse_flags=(-DPXA_ESP_HTTP_REUSE=1); fi
+  if [[ $target == ESP32P4 || $target == ESP32S31 ]]; then reuse_flags=(-DPXA_ESP_HTTP_REUSE=1); fi
   build_and_run "net_backend_$target" "${reuse_flags[@]}" "-DCONFIG_IDF_TARGET_$target=1" -DCONFIG_SPIRAM=1 \
     "${adapter_includes[@]}" "$tests_dir/pxa_esp_net_backend_test.c" \
     "$component_dir/src/services/pxa_esp_wifi_transfer.c" -pthread \
@@ -215,6 +216,17 @@ build_and_run fs_roots -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \
   "$pxa_system_dir/libpxa/adapters/posix/pxa_scoped_fs.c" \
   "$pxa_system_dir/libpxa/adapters/posix/pxa_file_browser.c" \
   "$libpxa_build/libpxa.a" -lcrypto -lmbedcrypto -lm
+build_and_run card_restore -std=c11 -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  "${adapter_includes[@]}" "$tests_dir/pxa_esp_card_restore_test.c" -lpthread
+build_and_run card_home -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests" \
+  "$tests_dir/pxa_esp_card_home_test.c" "$component_dir/src/package/pxa_esp_card_home.c" \
+  "$component_dir/src/package/pxa_esp_installations.c" \
+  "$pxa_system_dir/libpxa/adapters/esp/pxa_esp_posix_shim.c" \
+  "$pxa_system_dir/libpxa/adapters/posix/pxa_posix_install_record.c" \
+  "$libpxa_build/libpxa.a" -lcrypto -lpthread -lm
 build_and_run publisher_directory "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests" \
   "$tests_dir/pxa_esp_publisher_directory_test.c" "$component_dir/src/package/pxa_esp_publisher_directory.c" \
   "$libpxa_build/libpxa.a" -lcrypto
@@ -316,6 +328,8 @@ build_and_run surface_cache128 \
 for fs_handles in 1 8; do
   build_and_run "lazy_storage_$fs_handles" \
     -DCONFIG_PXA_PRIVATE_FS_MAX_OPEN_HANDLES="$fs_handles" \
+    -I"$project_dir/firmware/components/pxa_bluetooth/include" \
+    -I"$pxa_system_dir/system/core/include" \
     "${adapter_includes[@]}" -pthread \
     "$tests_dir/pxa_esp_lazy_storage_test.c" \
     "$pxa_system_dir/libpxa/adapters/posix/pxa_posix_fs.c" \

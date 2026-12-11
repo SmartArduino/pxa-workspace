@@ -2,6 +2,9 @@
 #include "pxa_render_accel.h"
 #include "lvgl.h"
 #include "sdkconfig.h"
+#ifdef PXA_LVGL_LARGE_PPA_FILL
+#include "esp_memory_utils.h"
+#endif
 #if CONFIG_PXA_RENDER_ACCEL_SELF_TEST
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -31,6 +34,18 @@ int pxa_render_lvgl_fill(void *opaque) {
             for (int y = 0; y < dsc->dest_h; ++y, row += dsc->dest_stride)
                 pxa_render_mix_rgb565((uint16_t *)row, dsc->dest_w, color, dsc->opa);
     } else if (dsc->dest_stride == dsc->dest_w * 2) {
+#ifdef PXA_LVGL_LARGE_PPA_FILL
+        /* Scrollable screens clear large contiguous strips in external RAM.
+         * DMA may invalidate the destination only when it owns whole lines. */
+        if (dsc->dest_w <= 4095 && dsc->dest_h <= 4095 &&
+            dsc->dest_w * dsc->dest_h >= 65536 && esp_ptr_external_ram(row) &&
+            !((uintptr_t)row & 63u) && !(dsc->dest_stride & 63u)) {
+            const uint16_t top = 0, bottom = (uint16_t)dsc->dest_h;
+            if (pxa_render_fill_bands(NULL, (uint16_t *)row, dsc->dest_w, dsc->dest_w,
+                                      bottom, &top, &bottom, &color, 1))
+                return LV_RESULT_OK;
+        }
+#endif
         pxa_render_fill_rgb565((uint16_t *)row, dsc->dest_w * dsc->dest_h, color);
     } else {
         for (int y = 0; y < dsc->dest_h; ++y, row += dsc->dest_stride)

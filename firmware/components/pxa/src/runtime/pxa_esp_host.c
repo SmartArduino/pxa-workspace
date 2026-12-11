@@ -72,6 +72,7 @@
 #include "pxa_board_api.h"
 #include "pxa/wire.h"
 #include "pxa_esp_package_store.h"
+#include "pxa_esp_card_apps.h"
 #include "pxa_esp_store_download.h"
 #include "pxa_esp_store_cache.h"
 #include "pxa_esp_permission_store.h"
@@ -295,6 +296,7 @@ typedef struct {
     uint8_t shutdown_complete;       /* guarded by g_process_state_lock */
     uint8_t lifecycle_effective;     /* runtime task only */
     uint8_t window_orientation_foreground; /* runtime task only */
+    uint8_t window_orientation_restore_pending;
     uint8_t lifecycle_delivered;     /* 2 means not yet delivered */
     uint64_t shutdown_deadline_us;   /* runtime task only */
     uint8_t graceful_stop_active;    /* runtime task only */
@@ -322,6 +324,9 @@ typedef struct {
     pxa_host_clock_slots_t clock_slots;
     pxa_host_pointer_mailbox_t pointer_mailbox;
     pxa_host_controller_state_t controller_state;
+    uint32_t controller_axes_generation;
+    uint64_t controller_axes_instance;
+    uint8_t controller_axes[12];
     pxa_esp_host_public_state_t public_state;
     pxa_esp_host_activation_t activation;
     pxa_esp_app_storage_t *retired_storage;
@@ -2408,15 +2413,23 @@ static void drain_net_completions(void) {
 
 /* --- synchronous LVGL executor ----------------------------------------- */
 
-static pxa_status_t esp_lvgl_execute(
+static pxa_status_t esp_lvgl_execute_locked(
     pxa_lvgl_ui_execute_callback_fn callback, void *callback_data,
     void *user_data) {
     (void)user_data;
     lv_lock();
     callback(callback_data);
     lv_unlock();
-    pxa_esp_surface_require_composition();
     return PXA_STATUS_OK;
+}
+
+static pxa_status_t esp_lvgl_execute(
+    pxa_lvgl_ui_execute_callback_fn callback, void *callback_data,
+    void *user_data) {
+    const pxa_status_t status =
+        esp_lvgl_execute_locked(callback, callback_data, user_data);
+    pxa_esp_surface_require_composition();
+    return status;
 }
 
 static pxa_status_t esp_lvgl_execute_canvas(
@@ -2583,6 +2596,16 @@ static void split_display_insets(const pxa_window_insets_t *combined,
     );
 }
 
+static void release_window_orientation(void) {
+    if (!g_host.window_orientation_foreground && !g_host.window_orientation_restore_pending)
+        return;
+    g_host.window_orientation_foreground = 0;
+    /* A busy display can reject the switch. Retry from lifecycle maintenance
+     * even after the guest and its Window service have been destroyed. */
+    g_host.window_orientation_restore_pending =
+        !pxa_board_display_set_orientation(PXA_ORIENTATION_SYSTEM);
+}
+
 static pxa_status_t apply_guest_window_configuration(
     const pxa_window_configuration_t *configuration, uint8_t foreground) {
     pxa_host_window_changed_fn callback;
@@ -2591,6 +2614,8 @@ static pxa_status_t apply_guest_window_configuration(
     if (foreground) {
         if (!pxa_board_display_set_orientation(configuration->orientation_preference))
             return PXA_STATUS_UNSUPPORTED;
+        g_host.window_orientation_foreground = 1;
+        g_host.window_orientation_restore_pending = 0;
     } else {
         pxa_board_display_state_t state;
         uint8_t resolved;
@@ -3436,7 +3461,7 @@ static void stop_active(pxa_stop_reason_t reason) {
     g_host.ui_foreground_requested = 0;
     portEXIT_CRITICAL(&g_process_state_lock);
     g_host.lifecycle_effective = 0;
-    g_host.window_orientation_foreground = 0;
+    release_window_orientation();
     g_host.lifecycle_delivered = 2;
     dismiss_runtime_permission_prompt();
     dismiss_unresponsive_prompt();
@@ -3622,7 +3647,7 @@ static void host_service_capabilities(pxa_package_activation_profile_t *capabili
                     PXA_UI_FEATURE_CANVAS | PXA_UI_FEATURE_VIRTUAL_LIST |
         PXA_UI_FEATURE_GRID |
                     PXA_UI_FEATURE_RGB565_BITMAP |
-                    PXA_UI_FEATURE_CONTROLLER_INPUT |
+                    PXA_UI_FEATURE_CONTROLLER_INPUT | PXA_UI_FEATURE_CONTROLLER_AXES |
                     PXA_UI_FEATURE_CANVAS_STREAM_IO |
                     PXA_UI_FEATURE_TEXT_INPUT_CONTROL | PXA_UI_FEATURE_DYNAMIC_TEXT |
                     PXA_UI_FEATURE_PASSWORD_INPUT | PXA_UI_FEATURE_FONT_GLYPH | PXA_UI_FEATURE_IMAGE_SAMPLING;
@@ -3658,6 +3683,55 @@ bool pxa_esp_host_runtime_info(pxa_host_runtime_info_t *info) {
     return true;
 }
 
+static void launch_notice(const char *zh, const char *en) {
+    pxa_esp_ui_shell_post_toast(pxa_esp_host_locale_is_chinese() ? zh : en, 5000);
+}
+
+static void post_launch_failure(const char *stage, pxa_status_t status,
+                                const pxa_wamr_memory_failure_t *memory) {
+    char message[160];
+    const bool zh = pxa_esp_host_locale_is_chinese();
+    if (memory != NULL && memory->requested_bytes != 0 &&
+        status == PXA_STATUS_RESOURCE_LIMIT) {
+        size_t needed = memory->requested_bytes;
+        size_t largest = memory->largest_block_bytes;
+        const char *reason = largest < needed
+            ? (zh ? "连续内存不足" : "Not enough contiguous memory")
+            : (zh ? "连续内存分配失败" : "Contiguous allocation failed");
+        snprintf(message, sizeof(message),
+                 zh ? "%s\n需要 %zu KiB，最大连续块 %zu KiB"
+                    : "%s\nNeed %zu KiB, largest block %zu KiB",
+                 reason, needed / 1024 + (needed % 1024 != 0), largest / 1024);
+    } else {
+        const char *reason;
+        switch (status) {
+        case PXA_STATUS_RESOURCE_LIMIT:
+            reason = zh ? "启动资源不足" : "Insufficient startup resources";
+            break;
+        case PXA_STATUS_UNSUPPORTED:
+            reason = zh ? "设备不支持此应用" : "App unsupported on this device";
+            break;
+        case PXA_STATUS_DENIED:
+            reason = zh ? "应用访问被拒绝" : "App access denied";
+            break;
+        case PXA_STATUS_NOT_FOUND:
+            reason = zh ? "找不到应用所需文件或组件" : "Required file or component missing";
+            break;
+        case PXA_STATUS_IO_ERROR:
+            reason = zh ? "应用存储读写失败" : "App storage read/write failed";
+            break;
+        case PXA_STATUS_BUSY:
+            reason = zh ? "启动资源正忙" : "Startup resources are busy";
+            break;
+        default:
+            reason = zh ? "应用启动失败" : "App launch failed";
+            break;
+        }
+        snprintf(message, sizeof(message), "%s\n%s (%ld)", reason, stage, (long)status);
+    }
+    pxa_esp_ui_shell_post_toast(message, 5000);
+}
+
 static int start_verified(const char *identity) {
     uint64_t launch_phase[7] = {host_now_us(NULL)};
     if(g_store_install && g_store_install->self_update &&
@@ -3684,24 +3758,29 @@ static int start_verified(const char *identity) {
     uint64_t main_instance;
     pxa_status_t status = PXA_STATUS_INTERNAL;
     const char *failed_stage;
+    pxa_wamr_memory_failure_t memory_failure = {0};
     int toast_posted = 0;
     pxa_esp_app_storage_t *app_storage=NULL;
     uint64_t media_mount_epoch=0;
     char private_root[PXA_ESP_PACKAGE_ROOT_BYTES],media_relative[256];
     if(g_host.retired_storage) {
         (void)pxa_esp_app_storage_close(&g_host.retired_storage);
-        if(g_host.retired_storage)return 0;
+        if (g_host.retired_storage) {
+            launch_notice("上一个应用的存储仍在使用中", "Previous app storage is still in use");
+            return 0;
+        }
     }
     if (!pxa_esp_package_store_is_enabled(identity)) {
         ESP_LOGW(PXA_ESP_HOST_TAG, "Launch denied for disabled Package %s",
                  identity);
+        launch_notice("应用已停用或当前不可用", "App is disabled or unavailable");
         return 0;
     }
     pxa_posix_installer_result_t verification = {
         .struct_size = sizeof(verification), .manifest = &manifest,
         .root = root, .root_capacity = sizeof(root)};
     if (!pxa_esp_package_store_prepare_launch(identity, &verification)) {
-        pxa_esp_ui_shell_post_toast("应用信息读取失败", 1800);
+        launch_notice("应用信息读取失败", "Unable to read app information");
         return 0;
     }
     encoded = verification.encoded;
@@ -3711,7 +3790,12 @@ static int start_verified(const char *identity) {
     launch_phase[1] = host_now_us(NULL);
     stop_active(PXA_STOP_REPLACED);
     launch_phase[2] = host_now_us(NULL);
-    if(g_host.retired_storage) {free(manifest_workspace);free(encoded);return 0;}
+    if (g_host.retired_storage) {
+        free(manifest_workspace);
+        free(encoded);
+        launch_notice("上一个应用的存储仍在使用中", "Previous app storage is still in use");
+        return 0;
+    }
     const char *storage_stage="open";
     status=pxa_esp_package_store_open_storage(identity,&app_storage,&media_mount_epoch,
         media_relative,sizeof(media_relative),&verification);
@@ -3723,7 +3807,10 @@ static int start_verified(const char *identity) {
         ESP_LOGE(PXA_ESP_HOST_TAG,"Storage activation failed for %s: %ld (stage=%s)",identity,(long)status,storage_stage);
         (void)pxa_esp_app_storage_close(&app_storage);
         if(app_storage)g_host.retired_storage=app_storage;
-        free(manifest_workspace);free(encoded);return 0;
+        free(manifest_workspace);
+        free(encoded);
+        post_launch_failure(storage_stage, status, NULL);
+        return 0;
     }
     launch_phase[3] = host_now_us(NULL);
     host_log_heap_usage("launch-begin");
@@ -3736,6 +3823,7 @@ static int start_verified(const char *identity) {
         free(encoded);
         (void)pxa_esp_app_storage_close(&app_storage);
         if(app_storage)g_host.retired_storage=app_storage;
+        launch_notice("应用启动内存初始化失败", "Unable to initialize app memory");
         return 0;
     }
     /* Manifest views reference encoded + manifest_workspace; keep both
@@ -3751,14 +3839,17 @@ static int start_verified(const char *identity) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Active component table allocation failed for %s", identity);
         stop_active(PXA_STOP_FAULT);
+        launch_notice("内存不足，无法加载应用组件", "Not enough memory to load app components");
         return 0;
     }
     g_host.activation.active_component_capacity = manifest->component_count;
     snprintf(g_host.activation.active_package_root, sizeof(g_host.activation.active_package_root),
              "%s", root);
-    if (pxa_esp_resource_memory_begin() != PXA_STATUS_OK) {
+    status = pxa_esp_resource_memory_begin();
+    if (status != PXA_STATUS_OK) {
         ESP_LOGE(PXA_ESP_HOST_TAG, "Resource budget initialization failed for %s", identity);
         stop_active(PXA_STOP_FAULT);
+        post_launch_failure("resource-budget", status, NULL);
         return 0;
     }
     if (!pxa_esp_ui_assets_begin(manifest,
@@ -3766,6 +3857,7 @@ static int start_verified(const char *identity) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "UI asset cache initialization failed for %s", identity);
         stop_active(PXA_STOP_FAULT);
+        launch_notice("应用界面资源初始化失败", "Unable to initialize app UI assets");
         return 0;
     }
     if (!pxa_esp_audio_bind_package(
@@ -3773,6 +3865,7 @@ static int start_verified(const char *identity) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Audio asset binding failed for %s", identity);
         stop_active(PXA_STOP_FAULT);
+        launch_notice("应用音频资源初始化失败", "Unable to initialize app audio assets");
         return 0;
     }
 
@@ -3971,14 +4064,14 @@ static int start_verified(const char *identity) {
     }
     pxa_esp_audio_set_suspended(true);
     main_instance = allocate_instance_id();
+    (void)pxa_wamr_engine_take_memory_failure(g_host.engine);
     launch_phase[4] = host_now_us(NULL);
     status = activate_component_profiled(
         (pxa_bytes_t){(const uint8_t *)"main", 4}, main_instance,
         &g_host.activation.active_component);
     launch_phase[5] = host_now_us(NULL);
     if (status != PXA_STATUS_OK) {
-        pxa_esp_ui_shell_post_toast("应用启动失败", 1800);
-        toast_posted = 1;
+        memory_failure = pxa_wamr_engine_take_memory_failure(g_host.engine);
         PXA_ESP_START_FAIL("activate-main-component", status);
     }
     if (!track_active_component(g_host.activation.active_component)) {
@@ -3994,7 +4087,6 @@ static int start_verified(const char *identity) {
     portEXIT_CRITICAL(&g_clock_slots_lock);
     rearm_clock_timer();
     g_host.lifecycle_effective = 0;
-    g_host.window_orientation_foreground = 0;
     /* Startup is suspended until System foregrounds this instance. There is
      * no background transition to report before its first foreground. */
     g_host.lifecycle_delivered = PXA_HOST_SYSTEM_LIFECYCLE_BACKGROUND;
@@ -4032,7 +4124,7 @@ failed:
     stop_active(PXA_STOP_FAULT);
     host_log_heap_usage("launch-cleanup");
     if (!toast_posted) {
-        pxa_esp_ui_shell_post_toast("应用启动失败", 1800);
+        post_launch_failure(failed_stage, status, &memory_failure);
     }
     return 0;
 }
@@ -4268,29 +4360,47 @@ static int prepare_controller(const pxa_esp_host_command_t *command) {
         event->instance_id == 0 ||
         event->instance_id != g_host.activation.active_instance_id)
         return 1;
+    pxa_ui_service_t *ui = g_host.activation.services.ui;
+    const pxa_component_t component = g_host.activation.ui_component;
+    const uint32_t axes_generation = pxa_ui_event_target_generation(
+        ui, component, PXA_UI_PRIMARY_SURFACE, 1u, PXA_UI_EVENT_CONTROLLER_AXES);
     const uint32_t generation = pxa_ui_event_target_generation(
-        g_host.activation.services.ui, g_host.activation.ui_component,
-        PXA_UI_PRIMARY_SURFACE, 1u, PXA_UI_EVENT_CONTROLLER_STATE);
-    if (!generation) {
-        g_host.controller_state.valid = 0;
-        return 1;
+        ui, component, PXA_UI_PRIMARY_SURFACE, 1u, PXA_UI_EVENT_CONTROLLER_STATE);
+    const uint32_t buttons = event->buttons | (axes_generation ? 0 : event->stick_buttons);
+    if (!generation) g_host.controller_state.valid = 0;
+    else if (!pxa_host_controller_state_matches(&g_host.controller_state,
+                 event->instance_id, generation, event->controller, event->connected, buttons)) {
+        value[0] = event->controller;
+        value[1] = event->connected;
+        pxa_write_u32(value + 4, buttons);
+        const pxa_status_t status = pxa_ui_queue_event(ui, component,
+            PXA_UI_PRIMARY_SURFACE, 1u, PXA_UI_EVENT_CONTROLLER_STATE,
+            PXA_UI_EVENT_FLAG_RELIABLE, event->timestamp_us, value, sizeof(value));
+        if (status == PXA_STATUS_OK)
+            pxa_host_controller_state_accept(&g_host.controller_state,
+                event->instance_id, generation, event->controller, event->connected, buttons);
+        if (status == PXA_STATUS_BUSY || status == PXA_STATUS_RESOURCE_LIMIT) return 0;
     }
-    if (pxa_host_controller_state_matches(&g_host.controller_state,
-            event->instance_id, generation, event->controller,
-            event->connected, event->buttons)) return 1;
-    value[0] = event->controller;
-    value[1] = event->connected;
-    pxa_write_u32(value + 4, event->buttons);
-    const pxa_status_t status = pxa_ui_queue_event(
-        g_host.activation.services.ui, g_host.activation.ui_component,
-        PXA_UI_PRIMARY_SURFACE, 1u, PXA_UI_EVENT_CONTROLLER_STATE,
-        PXA_UI_EVENT_FLAG_RELIABLE, event->timestamp_us, value,
-        sizeof(value));
-    if (status == PXA_STATUS_OK)
-        pxa_host_controller_state_accept(&g_host.controller_state,
-            event->instance_id, generation, event->controller,
-            event->connected, event->buttons);
-    return status != PXA_STATUS_BUSY && status != PXA_STATUS_RESOURCE_LIMIT;
+    if (axes_generation) {
+        uint8_t axes[12] = {event->controller, event->sticks};
+        for (unsigned j = 0; j < 4; ++j)
+            if (event->sticks & (1u << (j / 2)))
+                pxa_write_u16(axes + 4 + j * 2, (uint16_t)event->axes[j]);
+        if (g_host.controller_axes_generation != axes_generation ||
+            g_host.controller_axes_instance != event->instance_id ||
+            memcmp(g_host.controller_axes, axes, sizeof(axes))) {
+            const pxa_status_t status = pxa_ui_queue_event(ui, component,
+                PXA_UI_PRIMARY_SURFACE, 1u, PXA_UI_EVENT_CONTROLLER_AXES,
+                PXA_UI_EVENT_FLAG_COALESCIBLE, event->timestamp_us, axes, sizeof(axes));
+            if (status == PXA_STATUS_OK) {
+                g_host.controller_axes_generation = axes_generation;
+                g_host.controller_axes_instance = event->instance_id;
+                memcpy(g_host.controller_axes, axes, sizeof(axes));
+            }
+            if (status == PXA_STATUS_BUSY || status == PXA_STATUS_RESOURCE_LIMIT) return 0;
+        }
+    } else g_host.controller_axes_generation = 0;
+    return 1;
 }
 
 static void apply_color_scheme(pxa_ui_color_scheme_t color_scheme) {
@@ -4464,6 +4574,7 @@ static void stop_active_after_back(void) {
             PXA_STOP_NORMAL);
         clear_component_timer_slots(main_component);
         untrack_active_component(main_component);
+        release_window_orientation();
         pxa_lvgl_ui_reset(g_host.ui_adapter);
         g_host.activation.active_component = PXA_COMPONENT_INVALID;
         g_host.activation.active_instance_id = 0;
@@ -4665,13 +4776,12 @@ static void complete_runtime_permission_prompt(uint32_t prompt_id,
                 status = pxa_request_commit(g_host.activation.runtime,
                                             component, request_token);
                 if (status == PXA_STATUS_OK)
-                    status = pxa_esp_package_store_uninstall(identity) ?
+                    status = pxa_host_manage_app(PXA_HOST_APP_ACTION_UNINSTALL, identity) ?
                              PXA_STATUS_OK : PXA_STATUS_IO_ERROR;
             }
             (void)pxa_request_complete(g_host.activation.runtime, component,
                                        request_token, status, NULL, 0);
             if (status == PXA_STATUS_OK) {
-                pxa_esp_ui_shell_refresh_apps();
                 show_store_result(true, name, identity);
             }
         }
@@ -4946,8 +5056,10 @@ static void sync_ui_lifecycle(void) {
     uint8_t payload;
     pxa_status_t status;
     pxa_component_t component = g_host.activation.active_component;
-    if (component == PXA_COMPONENT_INVALID || g_host.activation.runtime == NULL)
+    if (component == PXA_COMPONENT_INVALID || g_host.activation.runtime == NULL) {
+        release_window_orientation();
         return;
+    }
     portENTER_CRITICAL(&g_process_state_lock);
     requested = g_host.ui_foreground_requested;
     interactive = g_host.display_interactive;
@@ -4955,15 +5067,13 @@ static void sync_ui_lifecycle(void) {
     effective = requested && interactive;
     /* Home restores the system direction; resuming the task reapplies its
      * retained preference. Display sleep alone must not change direction. */
-    if (!requested && g_host.window_orientation_foreground) {
-        if (pxa_board_display_set_orientation(PXA_ORIENTATION_SYSTEM))
-            g_host.window_orientation_foreground = 0;
-    } else if (requested && !g_host.window_orientation_foreground) {
+    if (!requested) {
+        release_window_orientation();
+    } else if (!g_host.window_orientation_foreground) {
         pxa_window_configuration_t configuration;
         if (pxa_window_get_configuration(g_host.activation.services.window,
-                component, &configuration) == PXA_STATUS_OK &&
-            apply_guest_window_configuration(&configuration, 1) == PXA_STATUS_OK)
-            g_host.window_orientation_foreground = 1;
+                component, &configuration) == PXA_STATUS_OK)
+            (void)apply_guest_window_configuration(&configuration, 1);
     }
     if (g_host.lifecycle_effective != effective) {
         const pxa_component_t foreground = effective ? component : PXA_COMPONENT_INVALID;
@@ -5462,7 +5572,7 @@ static void run(void) {
                 pxa_vt_service_active(g_host.activation.services.voice_trigger)
                     ? pdMS_TO_TICKS(20) :
 #endif
-                g_host.graceful_stop_active ||
+                g_host.graceful_stop_active || g_host.window_orientation_restore_pending ||
                     (g_host.activation.active_component !=
                          PXA_COMPONENT_INVALID &&
                      g_host.lifecycle_delivered !=
@@ -5485,20 +5595,25 @@ static void *thread_main(void *arg) {
              (int)xPortGetCoreID(), (int)CONFIG_PXA_RUNTIME_TASK_AFFINITY,
              (int)CONFIG_PXA_RUNTIME_TASK_PRIORITY,
              (unsigned)runtime_task_stack_size());
-    /* The catalog scan reads flash and therefore needs an internal-RAM stack.
-     * Reuse the runtime task's stack during bootstrap instead of allocating a
-     * second 10 KiB task after SRAM has already become fragmented. Launch
-     * requests may queue concurrently and are processed once this returns. */
-    {
+    /* Start after the shell's first frame and reuse the existing internal
+     * stack. Catalog readers stay out until discovery has authenticated the
+     * homes and resolved duplicate identities. */
+    const pxa_board_port_t *board = pxa_board_current();
+    if (board != NULL && board->prepare_catalog_storage != NULL)
+        board->prepare_catalog_storage(board->context);
+    const bool catalog_discovered = pxa_esp_package_store_discover();
+    if (catalog_discovered) {
         size_t recovered=0,pending=0;
         pxa_status_t status=pxa_esp_package_store_recover_transfers(&recovered,&pending);
         if(status!=PXA_STATUS_OK || recovered || pending)
             ESP_LOGI(PXA_ESP_HOST_TAG,"Transfer bootstrap: recovered=%u pending=%u status=%ld stack_free=%uB",
                 (unsigned)recovered,(unsigned)pending,(long)status,(unsigned)uxTaskGetStackHighWaterMark(NULL));
+        pxa_esp_package_store_sync_builtins();
     }
-    pxa_esp_package_store_sync_builtins();
+    pxa_host_catalog_bootstrapped(catalog_discovered);
+    if(catalog_discovered)pxa_esp_card_apps_start();
     ESP_LOGI(PXA_ESP_HOST_TAG,
-             "Built-in Package bootstrap stack: min_free=%u bytes",
+             "Package bootstrap stack: min_free=%u bytes",
              (unsigned)(uxTaskGetStackHighWaterMark(NULL) *
                         sizeof(StackType_t)));
     run();
@@ -5593,6 +5708,7 @@ static void runtime_retry_cb(void* arg) {
     if (s_runtime_retry_left == 0) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Runtime stack never fit internal RAM; runtime unavailable");
+        pxa_host_catalog_bootstrapped(false);
         return;
     }
     if (s_runtime_retry_left % 5 == 0) {
@@ -5829,6 +5945,7 @@ bool pxa_esp_host_initialize(void) {
     ui_config.release = esp_ui_free;
     ui_config.execute = esp_lvgl_execute;
     ui_config.execute_canvas = esp_lvgl_execute_canvas;
+    ui_config.execute_font_glyph = esp_lvgl_execute_locked;
 #ifdef PXA_NATIVE_ALPHA_CANVAS_REFRESH
     ui_config.alpha_canvas_compositor_refresh = true;
 #endif
@@ -5879,7 +5996,7 @@ bool pxa_esp_host_initialize(void) {
     ui_config.primary_environment.features =
         PXA_UI_FEATURE_CANVAS | PXA_UI_FEATURE_VIRTUAL_LIST |
         PXA_UI_FEATURE_GRID | PXA_UI_FEATURE_RGB565_BITMAP |
-        PXA_UI_FEATURE_CONTROLLER_INPUT | PXA_UI_FEATURE_TEXT_INPUT_CONTROL |
+        PXA_UI_FEATURE_CONTROLLER_INPUT | PXA_UI_FEATURE_CONTROLLER_AXES | PXA_UI_FEATURE_TEXT_INPUT_CONTROL |
         PXA_UI_FEATURE_DYNAMIC_TEXT | PXA_UI_FEATURE_PASSWORD_INPUT |
         PXA_UI_FEATURE_FONT_GLYPH | PXA_UI_FEATURE_IMAGE_SAMPLING;
 #if defined(CONFIG_LV_USE_FREETYPE) && CONFIG_LV_USE_FREETYPE
@@ -5952,7 +6069,7 @@ bool pxa_esp_host_initialize(void) {
     pxa_esp_ui_shell_bind();
     g_host.initialized = 1;
     ESP_LOGI(PXA_ESP_HOST_TAG,
-             "Host initialized; built-in sync waits for runtime start (stack=%u bytes)",
+             "Host initialized; package discovery waits for runtime start (stack=%u bytes)",
              (unsigned)runtime_task_stack_size());
     return true;
 
@@ -6023,6 +6140,7 @@ bool pxa_esp_host_launch(const char *identity) {
     if (!start_runtime_services()) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Unable to start runtime for Package %s", identity);
+        launch_notice("应用运行环境启动失败", "Unable to start the app runtime");
         return false;
     }
     memset(&command, 0, sizeof(command));
@@ -6035,6 +6153,7 @@ bool pxa_esp_host_launch(const char *identity) {
         ESP_LOGW(PXA_ESP_HOST_TAG,
                  "Launch queue full; request rejected: %s", identity);
         pxa_esp_ui_shell_dismiss_app_launch(command.payload.identity.identity);
+        launch_notice("启动队列已满，请稍后重试", "Launch queue full. Try again shortly.");
         return false;
     }
     return true;
@@ -6199,6 +6318,11 @@ bool pxa_esp_host_accepts_controller_input(void) {
 
 bool pxa_esp_host_post_controller_state(uint8_t controller, bool connected,
                                         uint32_t buttons) {
+    return pxa_esp_host_post_gamepad(controller, connected, buttons, 0, 0, NULL);
+}
+
+bool pxa_esp_host_post_gamepad(uint8_t controller, bool connected, uint32_t buttons,
+                              uint32_t stick_buttons, uint8_t sticks, const int16_t axes[4]) {
     pxa_esp_host_command_t command;
     if (!g_host.initialized || (!connected && buttons != 0) ||
         (buttons & ~PXA_UI_CONTROLLER_BUTTON_MASK) != 0)
@@ -6213,6 +6337,9 @@ bool pxa_esp_host_post_controller_state(uint8_t controller, bool connected,
     command.payload.controller.controller = controller;
     command.payload.controller.connected = connected ? 1u : 0u;
     command.payload.controller.buttons = buttons;
+    command.payload.controller.stick_buttons = stick_buttons;
+    command.payload.controller.sticks = sticks;
+    if (sticks) memcpy(command.payload.controller.axes, axes, sizeof(command.payload.controller.axes));
     return post_command(&command) != 0;
 }
 
@@ -6481,6 +6608,9 @@ typedef struct {
     size_t capacity;
     size_t count;
     bool input_methods_only;
+    const char *active_identity;
+    pxa_host_package_visitor_fn visit;
+    void *context;
 } pxa_esp_host_package_projection_t;
 
 static bool project_host_package(const pxa_esp_package_record_t *record,
@@ -6491,9 +6621,11 @@ static bool project_host_package(const pxa_esp_package_record_t *record,
         return false;
     }
     if (projection->input_methods_only && !record->input_method) return true;
-    if (projection->packages==NULL) { ++projection->count; return true; }
+    if (!projection->packages && !projection->visit) { ++projection->count; return true; }
     if (projection->count>=projection->capacity) return false;
-    package = &projection->packages[projection->count++];
+    pxa_host_package_info_t item;
+    package = projection->visit ? &item : &projection->packages[projection->count];
+    ++projection->count;
     memset(package, 0, sizeof(*package));
     snprintf(package->id, sizeof(package->id), "%s", record->id);
     snprintf(package->app_id, sizeof(package->app_id), "%s", record->app_id);
@@ -6517,8 +6649,12 @@ static bool project_host_package(const pxa_esp_package_record_t *record,
     package->ambiguous = record->ambiguous;
     package->mount_epoch = record->mount_epoch;
     package->file_view_types = record->file_view_types;
+    package->metadata_revision = record->metadata_revision;
+    package->package_bytes = record->package_bytes;
     package->permission_count = record->permission_count;
     package->granted_permission_count = record->granted_permission_count;
+    package->active = projection->active_identity && strcmp(projection->active_identity, record->id) == 0;
+    if (projection->visit) projection->visit(projection->context, package);
     return projection->count < projection->capacity;
 }
 
@@ -6528,24 +6664,24 @@ size_t pxa_esp_host_package_count(void) {
 }
 
 size_t pxa_esp_host_list_packages(pxa_host_package_info_t *packages,
-                                  size_t capacity, bool input_methods_only) {
+                                  size_t capacity, bool input_methods_only,
+                                  pxa_host_package_visitor_fn visit, void *context) {
     pxa_esp_host_public_state_t public_state;
     pxa_esp_host_package_projection_t projection;
-    size_t index;
-    if (!g_host.initialized || (packages != NULL && capacity == 0)) return 0;
+    if (!g_host.initialized || ((packages || visit) && !capacity)) return 0;
     projection.packages = packages;
     projection.capacity = capacity;
     projection.count = 0;
     projection.input_methods_only = input_methods_only;
+    projection.visit = visit;
+    projection.context = context;
+    projection.active_identity = NULL;
+    if (packages || visit) {
+        public_state_snapshot(&public_state);
+        if (public_state.package_active) projection.active_identity = public_state.identity;
+    }
     (void)pxa_esp_package_store_visit(PXA_ESP_PACKAGE_VIEW_MANAGED,
                                       project_host_package, &projection);
-    if (packages==NULL) return projection.count;
-    public_state_snapshot(&public_state);
-    for (index = 0; index < projection.count; ++index) {
-        packages[index].active =
-            public_state.package_active &&
-            strcmp(public_state.identity, packages[index].id) == 0;
-    }
     return projection.count;
 }
 
@@ -6578,7 +6714,7 @@ bool pxa_esp_host_resolve_package_metadata(
     memset(metadata, 0, sizeof(*metadata));
     /* Catalog localization uses the same single-read manifest snapshot as
      * launch preparation. Measure and parse under one installation lease. */
-    if (!pxa_esp_package_store_prepare_launch(identity, &loaded) ||
+    if (!pxa_esp_package_store_prepare_metadata(identity, &loaded) ||
         pxa_package_metadata_resolve(
             manifest,
             (pxa_bytes_t){(const uint8_t *)locale, strlen(locale)},

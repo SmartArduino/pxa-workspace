@@ -44,6 +44,11 @@ public:
     bool SetBrightness(uint8_t percent);
     void SetIdleDim(bool enabled, uint8_t percent);
     void IdleScreenOff();
+    bool WakeForGamepad() {
+        if (panel_on_) return false;
+        wake_pending_ = true;
+        return true;
+    }
     bool CaptureDisplayedRgb565(uint16_t* pixels, size_t pixel_count);
     bool ConfigurePxadbControls();
     bool SetDisplayRotation(uint8_t rotation);
@@ -58,7 +63,7 @@ private:
     void ShowBootFrame();
     void WakePanel();
     bool InitializeTe();
-    void WaitForTe(lv_area_t* area, bool packed, bool direct_ui_rows);
+    bool WaitForTe(lv_area_t* area, bool packed, bool direct_ui_rows);
     static void OnTe(void* context);
     bool InitializeTouch();
     bool InitializeButton();
@@ -88,7 +93,7 @@ private:
     lv_area_t retained_region_{};
     bool TransferArea(const lv_area_t& area, const uint8_t* pixels,
                        uint32_t stride_bytes, bool last,
-                       const char* source, uint64_t frame_id, bool ui_snapshot);
+                       const char* source, uint64_t frame_id, bool ui_refresh);
     bool RouteInjectedPointerDown();
     bool InjectPointer(uint8_t id, uint16_t x, uint16_t y, bool pressed);
     bool CancelInjectedPointer(uint8_t id);
@@ -138,9 +143,10 @@ private:
     button_handle_t boot_button_ = nullptr;
     lv_display_t* display_ = nullptr;
     lv_draw_buf_t* compact_ui_buffers_[2] = {};
-    lv_draw_buf_t system_draw_buffer_ = {};
-    uint8_t* system_draw_pixels_ = nullptr;
-    bool system_buffer_attempted_ = false;
+    lv_draw_buf_t retained_ui_buffer_ = {};
+    std::atomic<uint8_t*> retained_ui_pixels_{nullptr}; // Also sampled by board diagnostics.
+    bool retained_ui_attempted_ = false;
+    int64_t scroll_buffer_until_us_ = 0; // Accessed under the LVGL lock.
     bool compact_ui_auto_stride_ = false;
     std::atomic<uint8_t> display_rotation_{0};
     uint16_t* rotation_pixels_ = nullptr;
@@ -164,6 +170,7 @@ private:
     std::atomic<uint32_t> te_queued_edges_{0};
     uint32_t te_consumed_us_ = 0; // Serialized by panel_mutex_.
     uint8_t queued_row_recovery_ = 0; // Owned by the transfer worker.
+    std::atomic<uint32_t> te_late_starts_{0};
     int64_t te_retry_us_ = 0;
     int64_t scan_deadline_us_ = 0; // Serialized by panel_mutex_.
     SemaphoreHandle_t present_available_ = nullptr;

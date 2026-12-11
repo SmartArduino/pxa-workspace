@@ -69,6 +69,14 @@ menu "PXA Development Apps"
                 partition for pxadb installation. Disable it when corrupted
                 storage must never be reformatted automatically.
 
+        config PXA_STORAGE_GROW_ON_MOUNT
+            bool "Grow LittleFS to fill the PXA storage partition"
+            default n
+            help
+                Expand an existing internal LittleFS volume when the
+                partition grows without changing its start address. When
+                formatting is enabled, initialize only a fully erased partition.
+
         config PXA_TRUST_BUNDLED_DEVELOPMENT_KEY
             bool "Trust the bundled PXA development signing key"
             default n

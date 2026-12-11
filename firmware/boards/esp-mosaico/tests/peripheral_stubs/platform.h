@@ -187,8 +187,8 @@ inline int esp_efuse_mac_get_default(uint8_t* out) {
 #define FF_MAX_SS 4096
 using DWORD=uint32_t;
 using BYTE=unsigned char;
-struct FATFS { uint32_t csize;uint32_t ssize; };
-inline FATFS test_fat{32,2048};
+struct FATFS { uint32_t csize, ssize, n_fatent, free_clst; };
+inline FATFS test_fat{32,2048,1602,1280};
 inline FATFS* test_probe_fs=nullptr;
 constexpr int FR_OK=0, FR_NO_FILESYSTEM=13, FR_DISK_ERR=1, FR_INT_ERR=2;
 inline int ff_diskio_get_drive(BYTE* out) {
@@ -216,6 +216,11 @@ inline int f_mount(FATFS* fs,const char* drive,BYTE immediate) {
     test_probe_fs=nullptr;return FR_OK;
 }
 inline unsigned char ff_diskio_get_pdrv_bdl(TestBdl*) { return 1; }
-inline int f_getfree(const char* drive,DWORD* free,FATFS** out) {
-    assert(!std::strcmp(drive,"1:"));*free=40;*out=&test_fat;return FR_OK;
+struct FF_DIR { struct { FATFS* fs; } obj; };
+inline int f_opendir(FF_DIR* dir,const char* path) {
+    assert(!std::strcmp(path,"1:/"));
+    if(test_fail_stage==22)return FR_DISK_ERR;
+    test_fat.free_clst=test_fail_stage==5?UINT32_MAX:1280;
+    dir->obj.fs=&test_fat;return FR_OK;
 }
+inline int f_closedir(FF_DIR* dir) { assert(dir->obj.fs==&test_fat);return FR_OK; }

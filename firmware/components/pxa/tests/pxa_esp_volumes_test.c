@@ -140,7 +140,11 @@ int main(void) {
     assert(flash_space.queries==queries+1 && sd_space.queries==sd_queries+1);
     flash_space.free_bytes=0;
     config=configuration(partition,"flash-chip",&part_space,0);
-    assert(!pxa_esp_storage_register_volume(&config,&part_epoch));assert(!pxa_esp_storage_volume(part_epoch,&part));
+    config.total_bytes=part_space.capacity;
+    config.space_known=PXA_VOLUME_TOTAL_KNOWN;
+    assert(!pxa_esp_storage_register_volume_cached(&config,&part_epoch));
+    assert(!part_space.queries && !pxa_esp_storage_volume(part_epoch,&part));
+    assert(part.space_known==PXA_VOLUME_TOTAL_KNOWN && part.total_bytes==part_space.capacity);
     assert(!memcmp(flash.device_id.bytes,part.device_id.bytes,16) && memcmp(flash.id.bytes,part.id.bytes,16));
     assert(!pxa_esp_storage_plan(&requirements,0,0,&plan) && plan.app_mount_epoch==part_epoch);
     part_space.fail=1;

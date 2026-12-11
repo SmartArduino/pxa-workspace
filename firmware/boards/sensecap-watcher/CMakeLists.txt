@@ -1,3 +1,9 @@
+if(IDF_VERSION_MAJOR LESS 6)
+    set(watcher_json_component json)
+else()
+    set(watcher_json_component espressif__cjson)
+endif()
+
 idf_component_register(
     SRCS
         "src/sensecap_watcher_board_port.cc"
@@ -29,7 +35,7 @@ idf_component_register(
         esp_driver_sdspi
         fatfs
         mbedtls
-        espressif__cjson
+        ${watcher_json_component}
         sdmmc
         esp_event
         esp_netif

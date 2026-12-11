@@ -195,13 +195,12 @@ void ComposeRgb565Scale1(const pxa_esp_surface_frame_t& frame,
     auto* destination = reinterpret_cast<uint16_t*>(pixels) +
         size_t(top - area->y1) * area_width + (left - area->x1);
     if (width == size_t(area_width) && frame.stride_bytes == width * 2) {
-        // Run the aligned swap across the band so SIMD tails are handled once.
-        SwapRgb565Pixels(source, destination, width * height);
+        std::memcpy(destination, source, width * height * sizeof(uint16_t));
         return;
     }
     for (size_t row = 0; row < height; ++row) {
-        SwapRgb565Pixels(source + row * frame.stride_bytes,
-                         destination + row * area_width, width);
+        std::memcpy(destination + row * area_width,
+                    source + row * frame.stride_bytes, width * sizeof(uint16_t));
     }
 }
 
@@ -231,13 +230,13 @@ void ComposeRgb565Scale2(const pxa_esp_surface_frame_t& frame,
         // A partial LVGL flush can begin at the second half of a scaled pixel.
         if (((x - origin_x) & 1) != 0) {
             const uint16_t value = source[source_x * 2] | source[source_x * 2 + 1] << 8;
-            *destination++ = SwapBytes(value);
+            *destination++ = value;
             ++x;
             ++source_x;
         }
         while (x + 1 < right) {
             const uint16_t value = source[source_x * 2] | source[source_x * 2 + 1] << 8;
-            const uint32_t doubled = static_cast<uint32_t>(SwapBytes(value)) *
+            const uint32_t doubled = static_cast<uint32_t>(value) *
                 0x00010001u;
             if ((reinterpret_cast<uintptr_t>(destination) & 3u) == 0)
                 *reinterpret_cast<PixelPair*>(destination) = doubled;
@@ -249,7 +248,7 @@ void ComposeRgb565Scale2(const pxa_esp_surface_frame_t& frame,
         }
         if (x < right) {
             const uint16_t value = source[source_x * 2] | source[source_x * 2 + 1] << 8;
-            *destination = SwapBytes(value);
+            *destination = value;
         }
     }
 }
@@ -273,8 +272,8 @@ void CompositeAlphaPlane(const pxa_esp_surface_ui_alpha_plane_t& plane,
             const auto coverage = alpha[x - plane.x];
             if (coverage == 0) continue;
             auto& destination = row[x - area->x1];
-            destination = SwapBytes(pxa_esp_surface_blend_alpha_pixel(
-                SwapBytes(destination), colors[x - plane.x], coverage, plane.opacity));
+            destination = pxa_esp_surface_blend_alpha_pixel(
+                destination, colors[x - plane.x], coverage, plane.opacity);
         }
     }
 }
@@ -316,7 +315,7 @@ void CompositePixels(const pxa_esp_surface_frame_t& frame,
         else
             ComposeRgb565Scale2(frame, area, pixels, origin_x, origin_y,
                                 drawn_width, drawn_height);
-        // Copy the opaque game with the pair kernel; blend only each overlay's
+        // Copy the opaque game first; blend only each overlay's
         // bounds. A small HUD must not make every panel pixel take the general
         // path with coordinate division, clipping and two overlay checks.
         for (uint8_t index = 0; index < 2; ++index)
@@ -364,7 +363,7 @@ void CompositePixels(const pxa_esp_surface_frame_t& frame,
         }
 
         for (int32_t x = area->x1; x <= area->x2; ++x) {
-            uint16_t value = SwapBytes(row[x - area->x1]);
+            uint16_t value = row[x - area->x1];
             if (surface_row != nullptr && x >= origin_x && x < surface_right) {
                 const int32_t surface_x = (x - origin_x) / scale;
                 bool use_lvgl = false;
@@ -399,7 +398,7 @@ void CompositePixels(const pxa_esp_surface_frame_t& frame,
                     value, plane_colors[index][x - plane.x],
                     plane_alpha[index][x - plane.x], plane.opacity);
             }
-            row[x - area->x1] = SwapBytes(value);
+            row[x - area->x1] = value;
         }
     }
 }

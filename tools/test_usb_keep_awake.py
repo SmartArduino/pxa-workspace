@@ -37,14 +37,20 @@ class GuardTest(unittest.TestCase):
             os.fstat(fd)
 
     def test_reenumeration_uses_new_node_at_same_physical_port(self):
-        guard = usb.UsbKeepAwake(self.device, self.usbfs)
-        self.addCleanup(guard.close_fd)
-        guard.update()
-        (self.device/'devnum').write_text('25')
-        (self.usbfs/'001/025').write_text('new device')
-        guard.update()
-        self.assertEqual(guard.token, (1, 25))
-        self.assertEqual(os.read(guard.fd, 30), b'new device')
+        for rom_product in ('0012', '0020'):
+            with self.subTest(rom_product=rom_product):
+                guard = usb.UsbKeepAwake(self.device, self.usbfs)
+                self.addCleanup(guard.close_fd)
+                (self.device/'idProduct').write_text('4001')
+                (self.device/'devnum').write_text('24')
+                guard.update()
+                self.assertEqual(guard.token, (1, 24))
+                (self.device/'idProduct').write_text(rom_product)
+                (self.device/'devnum').write_text('25')
+                (self.usbfs/'001/025').write_text('new device')
+                guard.update()
+                self.assertEqual(guard.token, (1, 25))
+                self.assertEqual(os.read(guard.fd, 30), b'new device')
 
     def test_temporary_missing_node_can_recover(self):
         guard = usb.UsbKeepAwake(self.device, self.usbfs)

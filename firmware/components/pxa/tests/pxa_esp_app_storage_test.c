@@ -207,6 +207,7 @@ int main(void) {
     snprintf(pending,sizeof(pending),"%s/private/private.pending.lfs",home.home);
     foreign=home;strcpy(foreign.home,"/different-volume/home");
     assert(pxa_esp_app_storage_create(&foreign,epoch,131072,NULL,&storage)==PXA_STATUS_DENIED);
+    assert(pxa_esp_app_storage_create_for_activation(&foreign,epoch,131072,home.home,&storage)==PXA_STATUS_DENIED && !storage);
     assert(!pxa_esp_app_storage_create(&home,epoch,131072,NULL,&storage));
     assert(pxa_esp_app_storage_create(&home,epoch,131072,NULL,&duplicate)==PXA_STATUS_BUSY && !duplicate);
     assert(!pxa_esp_app_storage_bind_media(storage,epoch));

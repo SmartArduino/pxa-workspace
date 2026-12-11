@@ -44,44 +44,66 @@
     "archive_pattern": "picolibc/[^/]+/lib/[^/]+/[^/]+/(?:no-rtti/)?lib(?:c|m)\\.a",
     "license": "share/licenses/picolibc/COPYING.picolibc",
     "license_sha256": "94549a6fa76f26bdaebf507bf7a336a870315ed9abfe8a215b9ff7278f8974b8",
+    "archive_license_sha256": {
+      "b893b6f90b5ac4acb5e61f25395114b0189005b9ac6831364f2af0a34b4de0d7": "80a8d14adb2548513e9e86803bbc4b3c97423533efcea8e04fe9814996fb2974",
+      "f2228d3db6616ebf403306fc78968c2be45e23252326325717562903e4c4af46": "80a8d14adb2548513e9e86803bbc4b3c97423533efcea8e04fe9814996fb2974"
+    },
     "selected": "BSD/MIT/ISC permissive bundle",
-    "evidence": "Picolibc license collection covers libc/libm; compiler build tools are not linked into firmware."
+    "evidence": "Picolibc license collection covers libc/libm. For Espressif 16.2 the reviewed no-RTTI RISC-V ilp32f archives are pinned to their updated notices. The AGPL cross-file generator and GPL printf test files are outside these runtime libraries."
   },
   {
     "root": "toolchain",
-    "archive_pattern": "picolibc/lib/gcc/xtensa\\-esp\\-elf/16\\.1\\.0/esp32s3/libgcc\\.a",
-    "archive_sha256": "c14eeac936f3904c97bc37fb46b0503e8d804018df43c6316649c0f60dd30b22",
+    "archive_pattern": "picolibc/lib/gcc/xtensa\\-esp\\-elf/16\\.[12]\\.0/esp32s3/libgcc\\.a",
+    "archive_sha256": [
+      "c14eeac936f3904c97bc37fb46b0503e8d804018df43c6316649c0f60dd30b22",
+      "27cd5d11f19e98cfbae858e1d876f7ec6dc0958af3fb111377fcebad5d63735f"
+    ],
     "license": "share/licenses/gcc/COPYING.RUNTIME",
     "license_sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
     "selected": "GPL-3.0-or-later WITH GCC-exception-3.1",
-    "evidence": "ESP32-S3 GCC16.1 runtime only; COPYING.RUNTIME3.1 verified and matches existing reviewed grant. Eligible ordinary GCC compilation; no IR plugins or LTO. This exact archive is pinned."
+    "evidence": "ESP32-S3 GCC16.1 runtime only; COPYING.RUNTIME3.1 verified and matches existing reviewed grant. Eligible ordinary GCC compilation; no IR plugins or LTO. This exact archive is pinned. ESP 16.2.0_20261109 has the same archive member names and COPYING.RUNTIME; the Watcher build uses ordinary GCC compilation."
   },
   {
     "root": "toolchain",
     "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/libstdc\\+\\+\\.a",
-    "archive_sha256": "47815cdb0679afe1b6514f53860e775552fffbd26267055888e0c8b51dea64cd",
+    "archive_sha256": [
+      "47815cdb0679afe1b6514f53860e775552fffbd26267055888e0c8b51dea64cd",
+      "045db9aed9225d1fd6525ca26fc77d95a7be2417fd1b331e47118ad78e0e6b5c"
+    ],
     "license": "share/licenses/gcc/COPYING.RUNTIME",
     "license_sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
     "selected": "GPL-3.0-or-later WITH GCC-exception-3.1",
-    "evidence": "ESP32-S3 GCC16.1 libstdc++ runtime only; installed C++ new header explicitly grants GCC Runtime Library Exception3.1. Ordinary eligible GCC compilation; exact archive pinned."
+    "evidence": "ESP32-S3 GCC16.1 libstdc++ runtime only; installed C++ new header explicitly grants GCC Runtime Library Exception3.1. Ordinary eligible GCC compilation; exact archive pinned. ESP 16.2.0_20261109 has the same archive member names and COPYING.RUNTIME; the Watcher build uses ordinary GCC compilation."
   },
   {
     "root": "toolchain",
     "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/libc\\.a",
-    "archive_sha256": "0863583f58c4c72daf75d057b4adf8ab750cdda2c324eeb42a4173930f84a07b",
+    "archive_sha256": [
+      "0863583f58c4c72daf75d057b4adf8ab750cdda2c324eeb42a4173930f84a07b",
+      "b2d56e8281775f123d2206c892e6a7bd2403a581f66c9265a8636d7fed5b952d"
+    ],
     "license": "share/licenses/picolibc/COPYING.picolibc",
     "license_sha256": "94549a6fa76f26bdaebf507bf7a336a870315ed9abfe8a215b9ff7278f8974b8",
     "selected": "BSD/MIT/ISC permissive bundle",
-    "evidence": "Same reviewed Picolibc license collection. Its AGPL entry is scripts/GeneratePicolibcCrossFile.sh and GPL2 entries are test/test-stdio fixtures; neither is linked into this runtime archive. Only this exact ESP32-S3 libc binary is admitted."
+    "evidence": "Same reviewed Picolibc license collection. Its AGPL entry is scripts/GeneratePicolibcCrossFile.sh and GPL2 entries are test/test-stdio fixtures; neither is linked into this runtime archive. Only this exact ESP32-S3 libc binary is admitted. ESP 16.2.0_20261109 adds POSIX and libos fallback runtime objects to libc. Its AGPL generator and GPL printf tests remain outside the ESP32-S3 archives.",
+    "archive_license_sha256": {
+      "b2d56e8281775f123d2206c892e6a7bd2403a581f66c9265a8636d7fed5b952d": "80a8d14adb2548513e9e86803bbc4b3c97423533efcea8e04fe9814996fb2974"
+    }
   },
   {
     "root": "toolchain",
     "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/libm\\.a",
-    "archive_sha256": "93900d0661461a187dedf37c7983605e6cb017aa15278745cfbd27e8f5bbff66",
+    "archive_sha256": [
+      "93900d0661461a187dedf37c7983605e6cb017aa15278745cfbd27e8f5bbff66",
+      "9d62b5f96f374c728644d4a82fd5cdcc637580552d8575d9cf3cdf06d18bc058"
+    ],
     "license": "share/licenses/picolibc/COPYING.picolibc",
     "license_sha256": "94549a6fa76f26bdaebf507bf7a336a870315ed9abfe8a215b9ff7278f8974b8",
     "selected": "BSD/MIT/ISC permissive bundle",
-    "evidence": "Same reviewed Picolibc runtime license collection; build scripts and test fixtures are excluded. Only this exact ESP32-S3 math runtime binary is admitted."
+    "evidence": "Same reviewed Picolibc runtime license collection; build scripts and test fixtures are excluded. Only this exact ESP32-S3 math runtime binary is admitted. ESP 16.2.0_20261109 adds POSIX and libos fallback runtime objects to libc. Its AGPL generator and GPL printf tests remain outside the ESP32-S3 archives.",
+    "archive_license_sha256": {
+      "9d62b5f96f374c728644d4a82fd5cdcc637580552d8575d9cf3cdf06d18bc058": "80a8d14adb2548513e9e86803bbc4b3c97423533efcea8e04fe9814996fb2974"
+    }
   },
   {
     "root": "idf",
@@ -95,20 +117,26 @@
   {
     "root": "toolchain",
     "archive_pattern": "riscv32\\-esp\\-elf/lib/rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf/ilp32f/no\\-rtti/libc\\.a",
-    "archive_sha256": "4b5adb79fb7615a9ac8ca4e71df11c046b5727bf8f14929955acea0fa256b6e0",
+    "archive_sha256": [
+      "4b5adb79fb7615a9ac8ca4e71df11c046b5727bf8f14929955acea0fa256b6e0",
+      "fa5ea4995f62a43adb6760135f24b0464832d353c7a9d5a9b2dcff3cb691189f"
+    ],
     "license": "share/licenses/newlib/COPYING.NEWLIB",
     "license_sha256": "f3afe48e4bc6ed8466a42e9dacb6be1d8f9cbf5aac15cb8e474a5ccde8b40ef6",
     "selected": "BSD/MIT/ISC permissive newlib runtime bundle",
-    "evidence": "ESP32-P4 GCC16.1 RISC-V bare-metal ilp32f runtime only, exact archive pinned. COPYING.NEWLIB LGPL sections (21) and (22) explicitly apply only to Linux targets; these are riscv32-esp-elf, not Linux. RISC-V machine implementations are BSD (SiFive/Michael Neilly). Compiler build tools, Linux syscalls and libgloss are not linked. Supplier radio requires the newlib ABI. Preserve the full newlib attribution bundle."
+    "evidence": "ESP32-P4 RISC-V bare-metal ilp32f newlib from Espressif esp-16.1.0_20260609 and esp-16.2.0_20261109. Verified unchanged archive member list and license notices across the releases. COPYING.NEWLIB LGPL sections (21) and (22) cover Linux targets only. RISC-V machine implementations are BSD (SiFive/Michael Neilly). Preserve the full newlib attribution bundle."
   },
   {
     "root": "toolchain",
     "archive_pattern": "riscv32\\-esp\\-elf/lib/rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf/ilp32f/no\\-rtti/libm\\.a",
-    "archive_sha256": "a32e219c4d3688d92604876c71d2be3a96e8e19f8f27f78f7b96d946234ca677",
+    "archive_sha256": [
+      "a32e219c4d3688d92604876c71d2be3a96e8e19f8f27f78f7b96d946234ca677",
+      "4f04232e04d2e2027fe0591765185c7eb3c7dfdd6594eea2d6909d223efe4e01"
+    ],
     "license": "share/licenses/newlib/COPYING.NEWLIB",
     "license_sha256": "f3afe48e4bc6ed8466a42e9dacb6be1d8f9cbf5aac15cb8e474a5ccde8b40ef6",
     "selected": "BSD/MIT/ISC permissive newlib runtime bundle",
-    "evidence": "ESP32-P4 GCC16.1 RISC-V bare-metal ilp32f runtime only, exact archive pinned. COPYING.NEWLIB LGPL sections (21) and (22) explicitly apply only to Linux targets; these are riscv32-esp-elf, not Linux. RISC-V machine implementations are BSD (SiFive/Michael Neilly). Compiler build tools, Linux syscalls and libgloss are not linked. Supplier radio requires the newlib ABI. Preserve the full newlib attribution bundle."
+    "evidence": "ESP32-P4 RISC-V bare-metal ilp32f newlib math runtime from Espressif esp-16.1.0_20260609 and esp-16.2.0_20261109. Verified unchanged archive member list and license notices across the releases. COPYING.NEWLIB LGPL sections (21) and (22) cover Linux targets only. Preserve the full newlib attribution bundle."
   },
   {
     "root": "firmware",
@@ -122,11 +150,14 @@
   {
     "root": "toolchain",
     "archive_pattern": "riscv32\\-esp\\-elf/lib/rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf/ilp32f/no\\-rtti/libnosys\\.a",
-    "archive_sha256": "a6b3ed7652ad096fcf37c1c68c04c508cc3bfb66f4ad3bd056c460495a69f102",
+    "archive_sha256": [
+      "a6b3ed7652ad096fcf37c1c68c04c508cc3bfb66f4ad3bd056c460495a69f102",
+      "6e6c5e1154a436a6fc4afcf890c74a47fb155ea555f1637b855c9281366cf63d"
+    ],
     "license": "share/licenses/newlib/COPYING.LIBGLOSS",
     "license_sha256": "4ef33c7bdd57f5fa8fbe3bdc0200245ab91c564c2ef530d95bbe7fd4070757cd",
     "selected": "BSD permissive libnosys stubs",
-    "evidence": "Exact RISC-V bare-metal no-RTTI multilib libnosys archive only. COPYING.LIBGLOSS Red Hat BSD grant applies to syscall stubs. Its GPL runtime exception section (16) is explicitly limited to sparc-leon/crx/cr16 and is not used by riscv32-esp-elf. No other libgloss library is admitted."
+    "evidence": "RISC-V bare-metal no-RTTI libnosys from Espressif esp-16.1.0_20260609 and esp-16.2.0_20261109. Verified unchanged member list and COPYING.LIBGLOSS. The Red Hat BSD grant applies to syscall stubs. Section (16) covers sparc-leon/crx/cr16 only. No members of the new archive are selected by the ESP32-P4 firmware link."
   },
   {
     "root": "esp_openh264",
@@ -203,29 +234,38 @@
   {
     "root": "idf",
     "archive_pattern": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/libble_app\\.a",
-    "archive_sha256": "e9f0b462e5deaca7da82d91d0cbeaca54d9b3f97e25b033a8597eca72a06ebc6",
+    "archive_sha256": [
+      "e9f0b462e5deaca7da82d91d0cbeaca54d9b3f97e25b033a8597eca72a06ebc6",
+      "bd547393dbac3e799ed1a52570039b386c393d32e6cc1cf27e2829ab38103165"
+    ],
     "license": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/LICENSE",
     "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "selected": "Apache-2.0",
-    "evidence": "Espressif esp32s31-bt-lib at 7a85006f explicitly grants Apache-2.0 for the controller objects. Its NOTICE attributes Apache Mynewt and Zephyr."
+    "evidence": "Espressif esp32s31-bt-lib releases 7a85006f and 4e2897b3 grant Apache-2.0 for these controller objects. Both ship the same LICENSE and NOTICE attributing Apache Mynewt and Zephyr."
   },
   {
     "root": "idf",
     "archive_pattern": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/libbredr_app\\.a",
-    "archive_sha256": "08301519c231a02a797c47a69b3eacec2be2f31080581d688a2f749da4f42c80",
+    "archive_sha256": [
+      "08301519c231a02a797c47a69b3eacec2be2f31080581d688a2f749da4f42c80",
+      "12a154c164fc56f719fcd2f504f8a018b43b700eefac980dda59a829dbb4c73f"
+    ],
     "license": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/LICENSE",
     "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "selected": "Apache-2.0",
-    "evidence": "Espressif esp32s31-bt-lib at 7a85006f explicitly grants Apache-2.0 for the controller objects. Its NOTICE attributes Apache Mynewt and Zephyr."
+    "evidence": "Espressif esp32s31-bt-lib releases 7a85006f and 4e2897b3 grant Apache-2.0 for these controller objects. Both ship the same LICENSE and NOTICE attributing Apache Mynewt and Zephyr."
   },
   {
     "root": "idf",
     "archive_pattern": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/libbtdm_common\\.a",
-    "archive_sha256": "838d19fe086c016d18729255716274b2df6145d01fffec8f6de1648194e7f6d0",
+    "archive_sha256": [
+      "838d19fe086c016d18729255716274b2df6145d01fffec8f6de1648194e7f6d0",
+      "016d0eedd01bc9b333ebf804a199786d65b6006bf5cc5f76030d853a8ebe6682"
+    ],
     "license": "components/bt/controller/lib_esp32s31/esp32s31-bt-lib/LICENSE",
     "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "selected": "Apache-2.0",
-    "evidence": "Espressif esp32s31-bt-lib at 7a85006f explicitly grants Apache-2.0 for the controller objects. Its NOTICE attributes Apache Mynewt and Zephyr."
+    "evidence": "Espressif esp32s31-bt-lib releases 7a85006f and 4e2897b3 grant Apache-2.0 for these controller objects. Both ship the same LICENSE and NOTICE attributing Apache Mynewt and Zephyr."
   },
   {
     "root": "idf",

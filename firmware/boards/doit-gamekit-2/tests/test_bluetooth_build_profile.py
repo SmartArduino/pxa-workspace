@@ -13,7 +13,9 @@ class GameKitBluetoothProfile(unittest.TestCase):
             probe = Path(work) / "probe.cmake"
             probe.write_text("\n".join([
                 "cmake_minimum_required(VERSION 3.16)",
-                f"set(PXA_BLUETOOTH_DISCOVERY {discovery})",
+                f"set(PXA_BLUETOOTH_DISCOVERY {discovery} CACHE STRING \"\")",
+                f'include("{BOARD / "board.cmake"}")',
+                f'include("{BOARD.parents[1] / "cmake/bluetooth/profile.cmake"}")',
                 f"set(PXA_GAMEKIT2_LARGE_APP {large})",
                 f"set(CONFIG_BT_STACK_NO_LOG {'ON' if no_stack_log else 'OFF'})",
                 f'set(CONFIG_PARTITION_TABLE_CUSTOM_FILENAME "boards/doit-gamekit-2/{layout}")',
@@ -43,16 +45,20 @@ class GameKitBluetoothProfile(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("fresh PXA_FIRMWARE_BUILD_ROOT", result.stderr)
 
-    def test_large_layout_and_stock_without_explicit_bluetooth_keep_board_optimization(self):
+    def test_auto_includes_dual_mode_radio_and_stock_size_profile(self):
+        result = self.configure("AUTO", "OFF", "partitions.csv", ("SIZE", "ASSERTIONS_SILENT", "CHECKS_SILENT"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("esp32s31.defaults", result.stderr)
+        self.assertIn("sdkconfig.stock-bluetooth.defaults", result.stderr)
+
+    def test_large_layout_and_bluetooth_disabled_keep_board_optimization(self):
         result = self.configure("ON", "ON", "partitions-large-app.csv")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("sdkconfig.large-app.defaults", result.stderr)
         self.assertNotIn("compact.defaults", result.stderr)
-        for discovery in ("OFF", "AUTO"):
-            with self.subTest(discovery=discovery):
-                result = self.configure(discovery, "OFF", "partitions.csv")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn(".defaults", result.stderr)
+        result = self.configure("OFF", "OFF", "partitions.csv")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(".defaults", result.stderr)
 
     def test_reusing_the_other_partition_layout_fails(self):
         for large, old in (("ON", "partitions.csv"), ("OFF", "partitions-large-app.csv")):

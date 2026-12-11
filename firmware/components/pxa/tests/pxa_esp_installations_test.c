@@ -66,6 +66,15 @@ pxa_status_t pxa_esp_app_storage_create(const pxa_posix_app_home_t *home,uint64_
     assert(!pxa_posix_app_home_path(home,PXA_POSIX_APP_HOME_PRIVATE,(*out)->root,sizeof((*out)->root)));
     (*out)->data_generation=home->record.data_generation;return PXA_STATUS_OK;
 }
+static unsigned resolved_activations;
+pxa_status_t pxa_esp_app_storage_create_for_activation(const pxa_posix_app_home_t *home,uint64_t epoch,
+    uint64_t bytes,const char *resolved_home,pxa_esp_app_storage_t **out) {
+    if(resolved_home) {
+        assert(!strcmp(resolved_home,home->home));
+        ++resolved_activations;
+    }
+    return pxa_esp_app_storage_create(home,epoch,bytes,NULL,out);
+}
 pxa_status_t pxa_esp_app_storage_root(pxa_esp_app_storage_t *storage,const char **root) {
     assert(storage);++prepare_calls;*root=NULL;
     if(fail_prepare)return PXA_STATUS_QUOTA_EXCEEDED;
@@ -174,6 +183,7 @@ int main(int argc,char **argv) {
     assert(discovered==1 && !invalid && !launch_owner->config.installer_workspace);
     assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
     assert(launch_storage && !launch_owner->config.installer_workspace && !signature_checks);
+    assert(resolved_activations==1);
     assert(!pxa_esp_app_storage_close(&launch_storage));
     /* A complete launch must authenticate the mapping again and quarantine
      * even malformed transfer receipts before reading the install record. */
@@ -220,6 +230,7 @@ int main(int argc,char **argv) {
     assert(write(file,"PXI",3)==3 && !close(file));
     assert(!pxa_esp_installations_load_activation(launch_owner,locator,&result,&home,&launch_storage));
     assert(launch_storage && launch_owner->config.installer_workspace && signature_checks>0 && prepare_calls==1);
+    assert(resolved_activations==1); /* Recovery resolves the home again. */
     assert(!pxa_esp_app_storage_close(&launch_storage));
     assert(!pxa_esp_installations_close(&launch_owner));
     assert(access(pending_install,F_OK)<0 && errno==ENOENT);

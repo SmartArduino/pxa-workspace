@@ -1,7 +1,7 @@
 # ESP-Mosaico
 
 This board profile implements `pxa_board_port_t` for the ESP32-S31-based
-ESP-Mosaico. It uses the local ESP-IDF main checkout with CMake version 6.2.
+ESP-Mosaico. It builds with ESP-IDF main, including 6.3-dev.
 
 Mosaico initializes its display before mounting product storage and shows a
 small boot screen before codec, Wi-Fi, catalog and font setup. System UI
@@ -12,9 +12,9 @@ consumed. A new upward swipe unlocks it. Unlock restarts the idle interval and
 restores the saved brightness without changing the saved level.
 
 LVGL lifecycle, display buffers, rounding and synchronization use
-`espressif/esp_lvgl_adapter ^0.7.2` (the lock resolves 0.7.2). Other boards
-continue to use their existing adapter. The shared integration acquires the
-selected board's display lock before creating the system UI.
+`espressif/esp_lvgl_adapter`. The board's lock file records the resolved version.
+The shared integration acquires the selected board's display lock before
+creating the system UI.
 
 TLS record and certificate allocations use PSRAM
 (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`). Store installation opens a separate
@@ -40,8 +40,8 @@ GPIOs are driven. No eFuse is written by this firmware.
   4-column / 2-row-aligned dirty areas. Its capacity equals the previous two
   240-row scratch buffers; it eliminates their copy into a separate producer.
   A dedicated flush task sends aligned, contiguous snapshot rows directly
-  from PSRAM using the same SPI DMA mode as DOIT GameKit 1. The LCD IO driver
-  splits large writes at the SPI transaction limit and signals the final chunk.
+  from PSRAM using the same SPI DMA mode as DOIT GameKit 1. The SPI bus
+  reserves enough DMA descriptors for a contiguous full-screen transaction.
   Narrow strided windows use two internal buffers. Set
   `CONFIG_PXA_MOSAICO_LCD_STAGING_ROWS` from 1 to 16. Each full-width row
   costs 1,920 bytes across both buffers. Direct mode defaults to 4 rows
@@ -429,12 +429,16 @@ lease until the final tile. An opaque video rectangle can overwrite a complete
 tile directly. Only complete video rectangles contribute a video frame ID
 when the panel transfer finishes.
 
-While an unlocked built-in system page is visible, the compact configuration
-can acquire a 450 KiB retained RGB565 draw buffer in PSRAM. This lets LVGL draw
-desktop swipes and vertical scrolling in one pass. The board returns to the
-32-row buffer on leaving system pages and waits for any in-flight snapshot
-copy before freeing the retained buffer. Allocation failure keeps the 32-row
-path available.
+The compact configuration can acquire a 450 KiB retained RGB565 draw buffer
+in PSRAM for unlocked built-in pages, native list scrolling and pointer drags
+handled by the app (for example, Canvas file lists) in the default display
+orientation. LVGL can then draw the scrolling region in one pass. App lists
+keep the buffer through successive drags and release it one second after
+scroll input ends. Rotation, display lock and an app's visible graphics
+Surface take precedence over the scroll buffer. The board waits for pending
+snapshot copies before releasing the buffer and uses the 32-row path if
+allocation fails. The `draw_rows` field in `ui_transfer` reports the active
+LVGL buffer height. The LCD driver can send multiple SPI transactions in either mode.
 
 With the retained draw buffer, the board keeps the
 460,800-byte (450 KiB) PSRAM saving versus the original two full-height buffers.
@@ -474,8 +478,10 @@ between scans. The worker prefers a window before the first row is scanned;
 otherwise it waits until the last row was scanned. Wire-time, per-band overhead
 and scheduling margins are budgeted, and a delayed worker rechecks admission.
 Tall/wide updates, unknown TE timing and missing pulses retain full-row
-scan-follow transfers. A compact transfer that misses its deadline disables
-compact mode until reboot; dirty snapshot copying still works. No extra frame
+scan-follow transfers. After a compact transfer misses its deadline, the worker
+resumes compact updates once 32 substantial full-width UI transfers meet their
+timing budgets. A queued TE edge can serve a UI patch while its entire transfer
+still fits in the scan window. No extra frame
 cache or pending-frame queue is allocated. One CASET/RASET window covers the refresh: RAMWR starts the first
 band and RAMWRC continues subsequent bands, avoiding window commands per band.
 The retained UI frame, direct-game producer and scanout snapshot each occupy
@@ -526,7 +532,11 @@ writing complete rows is slower than the approximately 60 Hz panel scan. The
 writer follows the current scan and must finish before the following scan
 reaches those rows. Starting this slow writer at TE rising can instead put new
 pixels at the top and old pixels at the bottom, producing a stable tear line.
-Missing pulses use a bounded timeout and reduced retry rate.
+The worker rechecks the scan window after waking for both fresh and queued
+edges. A late wake retries on a subsequent edge using full rows. If pulses
+continue but the worker cannot enter a window within 50 ms, it keeps the
+previous panel image and requests a full repaint. A missing signal uses a
+bounded timeout and reduced retry rate. A returning edge ends the backoff.
 
 Health logs include `te_blank_us`, `tx_us`, `tx_max_us`, and `scan_overruns`.
 A separate `frame_stats` line includes `ui_period_ms=16`, `pipeline=async`,
@@ -535,7 +545,8 @@ so profiling fields fit PXADB's 320-byte log payload. Rendering duration exclude
 waiting for the previous snapshot; transfer duration excludes TE waiting.
 `surface_stats` separates direct raster/acquire, compose and snapshot-copy
 time, and counts PPA/CPU direct frames and accelerated background fills.
-`ui_transfer` adds `compact_total`, `compact_enabled`, `draw_rows` and `queued_te`.
+`ui_transfer` adds `compact_total`, `compact_enabled`, `draw_rows`, `queued_te`
+and `late_starts_retried`, which counts expired windows rejected after waking.
 The compact counter is cumulative since boot (32-bit wrap); `fps` counts panel
 completions within the log interval.
 GameRender presentation telemetry is recorded at actual transfer completion,
@@ -599,9 +610,11 @@ partition table matches.
 
 ## Build and use
 
-The opt-in Bluetooth development profile uses the 6 MiB application layout.
+The default firmware includes Bluetooth discovery on the 6 MiB application layout.
 It retains the media decoders and fonts, uses `-Os`, and keeps assertions
-active with address-based diagnostics. Radio startup needs free contiguous
+active with address-based diagnostics. The Bluetooth build uses the minimal
+OpenH264 memory profile and runs Wi-Fi routines from flash to free internal
+SRAM for the radio while the display and Wi-Fi are active. Radio startup needs free contiguous
 internal DMA memory. On a running system below the controller's memory
 budget, Settings keeps Bluetooth off and reports insufficient memory.
 Media frame rates on this build require on-device measurement.
@@ -609,9 +622,9 @@ Media frame rates on this build require on-device measurement.
 ```sh
 run_dir="$PWD/local/artifacts/bluetooth/$(date +%Y%m%d-%H%M%S)"
 export PXA_FIRMWARE_BUILD_ROOT="$run_dir/build"
-tools/firmware.sh esp-mosaico build -DPXA_BLUETOOTH_DISCOVERY=ON
+tools/firmware.sh esp-mosaico build
 # After verifying the installed 6 MiB layout, update only the application.
-tools/firmware.sh esp-mosaico app-flash -DPXA_BLUETOOTH_DISCOVERY=ON --port /dev/ttyACM0
+tools/firmware.sh esp-mosaico app-flash --port /dev/ttyACM0
 ```
 
 Run from the workspace root:

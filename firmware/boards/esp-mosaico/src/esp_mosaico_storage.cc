@@ -3,6 +3,7 @@
 // NAND bootstrap adapted from ESP-Mosaico BSP onboard/nand_flash.c,
 // revision 7cbfb390638dcb93522fc3cde094b2d43cf907c2.
 #include "esp_mosaico_storage.h"
+#include "pxa_board_common/fat_geometry.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -142,8 +143,16 @@ esp_err_t ProbeFilesystem(bool* missing, bool* detached) {
     BYTE drive = 0;
     auto error = ff_diskio_get_drive(&drive);
     if (error != ESP_OK) return error;
-    auto* filesystem = static_cast<FATFS*>(std::calloc(1, sizeof(FATFS)));
+    size_t probe_bytes = sizeof(FATFS);
+#if FF_USE_DYN_BUFFER
+    probe_bytes += FF_MAX_SS;
+#endif
+    auto* filesystem = static_cast<FATFS*>(std::calloc(1, probe_bytes));
     if (!filesystem) return ESP_ERR_NO_MEM;
+#if FF_USE_DYN_BUFFER
+    // A raw mount needs the same sector window normally supplied by VFS.
+    filesystem->win = reinterpret_cast<BYTE*>(filesystem + 1);
+#endif
     error = ff_diskio_register_bdl(drive, g_wl);
     if (error != ESP_OK) { std::free(filesystem); return error; }
     char name[8];
@@ -221,35 +230,22 @@ bool EspMosaicoInitializeStorage() {
     uint8_t identity[32] = {};
     error = esp_efuse_mac_get_default(identity);
     std::memcpy(identity + 6, "mosaico-spi3-nand", 17);
-    uint64_t total = 0, free_bytes = 0;
-    const bool known = esp_vfs_fat_info(kMount, &total, &free_bytes) == ESP_OK;
-    char drive[8];
-    std::snprintf(drive, sizeof(drive), "%u:", unsigned(ff_diskio_get_pdrv_bdl(g_wl)));
-    DWORD free_clusters = 0;
-    FATFS* filesystem = nullptr;
-    uint32_t allocation_unit = 0;
-    if (f_getfree(drive, &free_clusters, &filesystem) == FR_OK && filesystem) {
-#if FF_MAX_SS != FF_MIN_SS
-        allocation_unit = uint32_t(filesystem->csize) * filesystem->ssize;
-#else
-        allocation_unit = uint32_t(filesystem->csize) * FF_MIN_SS;
-#endif
-    }
+    const auto geometry = pxa_board::ReadMountedFatGeometry(ff_diskio_get_pdrv_bdl(g_wl));
     pxa_esp_storage_volume_config_t config = {};
     config.struct_size = sizeof(config);
     config.mount_path = kMount; config.name = "NAND storage";
     config.device_identity = identity; config.device_identity_bytes = sizeof(identity);
     config.capabilities = PXA_VOLUME_READ | PXA_VOLUME_WRITE | PXA_VOLUME_RANDOM_READ |
         PXA_VOLUME_CASE_INSENSITIVE;
-    if (allocation_unit) config.capabilities |= PXA_VOLUME_INSTALLABLE;
-    config.allocation_unit = allocation_unit;
+    if (geometry.allocation_unit) config.capabilities |= PXA_VOLUME_INSTALLABLE;
+    config.allocation_unit = geometry.allocation_unit;
     config.max_file_bytes = sizeof(off_t) > 4 ? UINT32_MAX : INT32_MAX;
-    config.total_bytes = total; config.free_bytes = free_bytes;
-    config.space_known = known ? 3 : 0;
+    config.total_bytes = geometry.total_bytes; config.free_bytes = geometry.free_bytes;
+    config.space_known = geometry.known;
     config.link_free = 1; config.query_space = QuerySpace;
     uint64_t epoch = 0;
     const auto status = error == ESP_OK
-        ? pxa_esp_storage_register_volume(&config, &epoch) : PXA_STATUS_UNAVAILABLE;
+        ? pxa_esp_storage_register_volume_cached(&config, &epoch) : PXA_STATUS_UNAVAILABLE;
     if (status != PXA_STATUS_OK) {
         ESP_LOGW(kTag, "NAND volume registration: %ld", long(status));
         if (esp_vfs_fat_bdl_unmount(kMount, g_wl) != ESP_OK) {
@@ -263,6 +259,6 @@ bool EspMosaicoInitializeStorage() {
     const auto media = pxa_esp_storage_select_app_media(kMount);
     if (media != PXA_STATUS_OK) ESP_LOGW(kTag, "NAND media selection: %ld", long(media));
     ESP_LOGI(kTag, "NAND ready at %s: %llu MiB, SPI3 QIO 20 MHz, Dhara + FAT",
-             kMount, static_cast<unsigned long long>(total / (1024 * 1024)));
+             kMount, static_cast<unsigned long long>(geometry.total_bytes / (1024 * 1024)));
     return true;
 }

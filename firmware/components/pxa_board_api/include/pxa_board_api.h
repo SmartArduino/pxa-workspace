@@ -57,6 +57,11 @@ typedef struct {
      * and buffer handoff before returning. Zero mask means native-only. */
     uint8_t supported_rotations;
     bool (*set_display_rotation)(void* context, uint8_t rotation);
+    /* Optional one-time mount work on the PXA runtime task before discovery.
+     * The system shell has already presented its first frame. */
+    void (*prepare_catalog_storage)(void* context);
+    /* Wake a dark screen on the LVGL thread. True consumes this key sequence. */
+    bool (*wake_for_gamepad)(void* context);
 } pxa_board_port_t;
 
 typedef struct {

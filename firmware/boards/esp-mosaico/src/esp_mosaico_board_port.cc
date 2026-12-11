@@ -85,6 +85,7 @@ const pxa_board_port_t kPort = {
     .set_display_rotation = [](void*, uint8_t rotation) {
         return g_hardware.SetDisplayRotation(rotation);
     },
+    .wake_for_gamepad = [](void*) { return g_hardware.WakeForGamepad(); },
 };
 
 }

@@ -17,6 +17,34 @@ class BinaryPolicyTest(unittest.TestCase):
             selected,failures=audit.audit(map_path,vendor,root,root/'bin/gcc',[rule]);self.assertEqual(len(selected),1);self.assertFalse(failures)
             license.write_text('changed license');self.assertTrue(audit.audit(map_path,vendor,root,root/'bin/gcc',[rule])[1])
             map_path.write_text('LOAD '+str(vendor/'unreviewed.a')+'\n');self.assertTrue(audit.audit(map_path,vendor,root,root/'bin/gcc',[rule])[1])
+    def test_updated_notice_only_covers_its_reviewed_archive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            vendor = root / 'idf'
+            vendor.mkdir()
+            archive = vendor / 'runtime.a'
+            archive.write_bytes(b'reviewed new release')
+            notice = vendor / 'LICENSE'
+            notice.write_bytes(b'new notice')
+            rule = {
+                'root': 'idf', 'archive_pattern': r'runtime\.a', 'license': 'LICENSE',
+                'selected': 'MIT', 'license_sha256': hashlib.sha256(b'old notice').hexdigest(),
+                'archive_license_sha256': {
+                    hashlib.sha256(archive.read_bytes()).hexdigest(): hashlib.sha256(notice.read_bytes()).hexdigest()
+                }
+            }
+            build = root / 'build'
+            build.mkdir()
+            map_path = build / 'firmware.map'
+            map_path.write_text(f'LOAD {archive}\n')
+            def failures():
+                return audit.audit(map_path, vendor, root, root / 'bin/gcc', [rule])[1]
+            self.assertFalse(failures())
+            archive.write_bytes(b'unknown release')
+            self.assertTrue(failures())
+            notice.write_bytes(b'old notice')
+            self.assertFalse(failures())
+
     def test_pinned_archive_change_requires_review(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);build=root/'build';build.mkdir();vendor=root/'idf';vendor.mkdir()
@@ -28,6 +56,10 @@ class BinaryPolicyTest(unittest.TestCase):
             map_path=build/'firmware.map';map_path.write_text('LOAD '+str(archive)+'\n')
             self.assertFalse(audit.audit(map_path,vendor,root,root/'bin/gcc',[rule])[1])
             archive.write_bytes(b'changed binary, same license notice')
+            self.assertTrue(audit.audit(map_path,vendor,root,root/'bin/gcc',[rule])[1])
+            rule['archive_sha256'] = [rule['archive_sha256'], hashlib.sha256(archive.read_bytes()).hexdigest()]
+            self.assertFalse(audit.audit(map_path,vendor,root,root/'bin/gcc',[rule])[1])
+            archive.write_bytes(b'neither reviewed binary')
             self.assertTrue(audit.audit(map_path,vendor,root,root/'bin/gcc',[rule])[1])
 
     def test_xtensa_runtime_rules_are_narrow(self):

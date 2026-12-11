@@ -86,6 +86,13 @@ size_t pxa_esp_surface_staging_capacity(const uint8_t *pixels, size_t logical_by
  * (rotation 0), including when its hardware accelerator is unavailable. */
 bool pxa_esp_surface_stage_native(uint8_t *staging_rgb, size_t payload_bytes,
                                   pxa_esp_surface_native_draw_fn draw, void **payload);
+/* Like stage_native, with an immutable external resource retained by the
+ * slot. On success the caller transfers one reference to the Surface. The
+ * release callback may run on either the producer or the display thread. */
+typedef void (*pxa_esp_surface_native_release_fn)(const void *reference);
+bool pxa_esp_surface_stage_native_reference(uint8_t *staging_rgb, size_t payload_bytes,
+    pxa_esp_surface_native_draw_fn draw, const void *reference,
+    pxa_esp_surface_native_release_fn release, void **payload);
 void pxa_esp_surface_cancel_native(uint8_t *staging_rgb);
 
 typedef struct {
@@ -114,6 +121,10 @@ typedef struct {
     /* Available only to a native-aware presenter for the lifetime of lease. */
     const void *native_payload;
     pxa_esp_surface_native_draw_fn native_draw;
+    /* Advisory changed rows [begin, end) of a newly queued byte-stream
+     * frame. An empty interval gives the presenter no hint. */
+    uint16_t damage_row_begin;
+    uint16_t damage_row_end;
 } pxa_esp_surface_frame_t;
 
 /* Enforce padding reuse on the target ABI as well as the desktop ABI. */
@@ -133,6 +144,8 @@ typedef struct {
     int32_t y;
     uint16_t format;
     uint8_t visible;
+    /* Advisory producer hint. Presenters must still check their acquired lease. */
+    bool unobstructed;
 } pxa_esp_surface_present_info_t;
 
 typedef struct {
@@ -314,6 +327,9 @@ bool pxa_esp_surface_acquire_current_for_preview(
 /* Same composition, fresh-frame and pending-raster checks as the direct
  * acquisition below. The presenter may draw the lease into its scan buffer. */
 bool pxa_esp_surface_acquire_latest_native_for_direct(pxa_esp_surface_frame_t *frame);
+/* Like acquire_latest, but leave a native picture unconverted. The caller
+ * must respect all opaque/alpha regions and materialize for clipped draws. */
+bool pxa_esp_surface_acquire_latest_for_composition(pxa_esp_surface_frame_t *frame);
 bool pxa_esp_surface_acquire_latest_for_direct(
     pxa_esp_surface_frame_t *frame);
 /* Raster-only work: no LVGL calls or alpha providers. May run outside the UI

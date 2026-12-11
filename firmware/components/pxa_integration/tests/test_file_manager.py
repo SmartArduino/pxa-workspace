@@ -150,6 +150,10 @@ int main() {
     assert(ListFiles(nullptr, "//sdcard/", entries, capacity) == 1);
     assert(!entries[0].is_mount && !entries[0].is_directory && entries[0].size == 10);
     assert(!strcmp(entries[0].path, "/sdcard/photo.jpg"));
+    assert(mkdir((card + "/folder").c_str(), 0700) == 0);
+    assert(ListFiles(nullptr, "/sdcard", entries, capacity) == 2);
+    const auto& folder = entries[entries[0].is_directory ? 0 : 1];
+    assert(folder.is_directory && !folder.modified_unix_seconds && FileModified(nullptr, folder.path));
     assert(ListFiles(nullptr, "/sdcard/missing", entries, capacity) == PXSYS_REFERENCE_FILE_LIST_ERROR);
 
     assert(!ManageFile(nullptr, "//sdcard/", nullptr, PXSYS_REFERENCE_FILE_ACTION_DELETE));
@@ -189,6 +193,8 @@ int main() {
 def main():
     source = (ROOT / "firmware/components/pxa_integration/pxa_integration.cc").read_text()
     start = source.index("bool BuildAbsolutePath(")
+    private_usage = source.index("bool AppDataSize(", start)
+    file_actions = source.index("bool RequestFileInstall(", private_usage)
     end = source.index("#endif  // CONFIG_PXSYS_REFERENCE_UI_BUILTIN_SETTINGS", start)
     includes = [
         "firmware/components/pxa/include",
@@ -205,7 +211,7 @@ def main():
         mount.mkdir()
         test_source = output / "files.cc"
         test_source.write_text(
-            FIXTURE.replace("// PRODUCTION", source[start:end]), encoding="utf-8"
+            FIXTURE.replace("// PRODUCTION", source[start:private_usage] + source[file_actions:end]), encoding="utf-8"
         )
         binary = output / "files"
         subprocess.run([

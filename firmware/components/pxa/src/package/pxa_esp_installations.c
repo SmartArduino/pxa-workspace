@@ -597,26 +597,27 @@ pxa_status_t pxa_esp_installations_install(pxa_esp_installations_t *owner,const 
     owner->plan=NULL;owner->config.approved_manifest_sha256=NULL;
     owner->config.media_ready=NULL;owner->config.media_context=NULL;return status;
 }
-static pxa_status_t prepared_visibility(publisher_mapping_t *mapping,const char *locator) {
-    char physical[PXA_POSIX_APP_LOCATOR_BYTES],path[PXA_POSIX_APP_PATH_BYTES];
+static pxa_status_t prepared_visibility(publisher_mapping_t *mapping,const char *locator,
+    char path[PXA_POSIX_APP_PATH_BYTES]) {
+    char physical[PXA_POSIX_APP_LOCATOR_BYTES];
     if(!locator || !pxa_fs_scoped_path_is_valid((pxa_bytes_t){(const uint8_t *)locator,strlen(locator)}))
         return PXA_STATUS_INVALID_ARGUMENT;
     pxa_status_t status = map_cached_locator(mapping,locator,0,physical,sizeof(physical));
     if(status!=PXA_STATUS_OK)return status;
-    int length = snprintf(path,sizeof(path),"%s/apps/%s",mapping->owner->root,physical);
-    if(length<0 || (size_t)length>=sizeof(path))return PXA_STATUS_LIMIT_EXCEEDED;
+    int length = snprintf(path,PXA_POSIX_APP_PATH_BYTES,"%s/apps/%s",mapping->owner->root,physical);
+    if(length<0 || (size_t)length>=PXA_POSIX_APP_PATH_BYTES)return PXA_STATUS_LIMIT_EXCEEDED;
     return check_transfer_receipts(path);
 }
 
 static pxa_status_t load_installation(pxa_esp_installations_t *owner,const char *locator,
-    pxa_posix_media_ready_fn media,void *context,bool prepared,
+    pxa_posix_media_ready_fn media,void *context,char prepared_home[PXA_POSIX_APP_PATH_BYTES],
     pxa_posix_installer_result_t *result,pxa_posix_app_home_t *home) {
     pxa_status_t status=available(owner);if(status!=PXA_STATUS_OK)return status;
     publisher_mapping_t mapping={.owner=owner};
-    status=prepared ? prepared_visibility(&mapping,locator) : visible(owner,locator);
+    status=prepared_home ? prepared_visibility(&mapping,locator,prepared_home) : visible(owner,locator);
     if(status!=PXA_STATUS_OK)return status;
     owner->config.media_ready=media?media:load_media;owner->config.media_context=media?context:owner;
-    if(prepared) {
+    if(prepared_home) {
         /* Share one fully checked publisher mapping across the receipt,
          * path and record reads of this launch. Recovery resolves afresh. */
         pxa_posix_app_store_config_t config=owner->config;
@@ -624,7 +625,8 @@ static pxa_status_t load_installation(pxa_esp_installations_t *owner,const char 
         config.map_locator=map_cached_locator;
         status=pxa_posix_app_store_load_prepared(&config,locator,result,home);
     }
-    if(!prepared || status!=PXA_STATUS_OK) {
+    if(!prepared_home || status!=PXA_STATUS_OK) {
+        if(prepared_home)prepared_home[0]='\0';
         status=ensure_installer_workspace(owner);
         if(status==PXA_STATUS_OK)
             status=pxa_posix_app_store_load(&owner->config,locator,result,home);
@@ -641,18 +643,19 @@ static pxa_status_t load_installation(pxa_esp_installations_t *owner,const char 
 pxa_status_t pxa_esp_installations_load(pxa_esp_installations_t *owner,const char *locator,
     pxa_posix_media_ready_fn media,void *context,
     pxa_posix_installer_result_t *result,pxa_posix_app_home_t *home) {
-    return load_installation(owner,locator,media,context,false,result,home);
+    return load_installation(owner,locator,media,context,NULL,result,home);
 }
 
 pxa_status_t pxa_esp_installations_load_prepared(pxa_esp_installations_t *owner,const char *locator,
     pxa_posix_installer_result_t *result,pxa_posix_app_home_t *home) {
-    return load_installation(owner,locator,NULL,NULL,true,result,home);
+    char prepared_home[PXA_POSIX_APP_PATH_BYTES];
+    return load_installation(owner,locator,NULL,NULL,prepared_home,result,home);
 }
 
 static pxa_status_t storage_for_loaded_home(pxa_esp_installations_t *owner,
-    const pxa_posix_app_home_t *home,pxa_esp_app_storage_t **storage) {
-    pxa_status_t status=pxa_esp_app_storage_create(home,owner->volume.mount_epoch,
-        pxa_esp_installations_private_capacity(),NULL,storage);
+    const pxa_posix_app_home_t *home,const char *resolved_home,pxa_esp_app_storage_t **storage) {
+    pxa_status_t status=pxa_esp_app_storage_create_for_activation(home,owner->volume.mount_epoch,
+        pxa_esp_installations_private_capacity(),resolved_home,storage);
     if(status==PXA_STATUS_OK && (home->record.flags&PXA_INSTALL_RECORD_HAS_MEDIA)) {
         if(!owner->media_owner)status=PXA_STATUS_UNAVAILABLE;
         else status=pxa_esp_app_storage_bind_media(*storage,owner->media_owner->volume.mount_epoch);
@@ -664,12 +667,13 @@ pxa_status_t pxa_esp_installations_load_activation(pxa_esp_installations_t *owne
     pxa_posix_installer_result_t *result,pxa_posix_app_home_t *home,pxa_esp_app_storage_t **storage) {
     if (!storage) return PXA_STATUS_INVALID_ARGUMENT;
     *storage=NULL;
-    pxa_status_t status=pxa_esp_installations_load_prepared(owner,locator,result,home);
+    char prepared_home[PXA_POSIX_APP_PATH_BYTES];
+    pxa_status_t status=load_installation(owner,locator,NULL,NULL,prepared_home,result,home);
     if (status!=PXA_STATUS_OK || !(home->record.flags&PXA_INSTALL_RECORD_ENABLED) ||
         (home->record.flags&PXA_INSTALL_RECORD_ARCHIVED)) return status;
     /* The package transaction lock still excludes transfer/update operations.
      * Reuse the checked visibility and authenticated home from this load. */
-    return storage_for_loaded_home(owner,home,storage);
+    return storage_for_loaded_home(owner,home,prepared_home[0]?prepared_home:NULL,storage);
 }
 
 pxa_status_t pxa_esp_installations_storage(pxa_esp_installations_t *owner,
@@ -678,13 +682,20 @@ pxa_status_t pxa_esp_installations_storage(pxa_esp_installations_t *owner,
         return PXA_STATUS_DENIED;
     pxa_status_t status=available(owner);if(status!=PXA_STATUS_OK)return status;
     status=visible(owner,home->locator);if(status!=PXA_STATUS_OK)return status;
-    return storage_for_loaded_home(owner,home,storage);
+    return storage_for_loaded_home(owner,home,NULL,storage);
 }
 pxa_status_t pxa_esp_installations_lookup(pxa_esp_installations_t *owner,const char *locator,pxa_posix_app_home_t *home) {
     if(home)memset(home,0,sizeof(*home));
     pxa_status_t status=available(owner);
     if(status==PXA_STATUS_OK)status=visible(owner,locator);
     return status==PXA_STATUS_OK?pxa_posix_app_store_lookup(&owner->config,locator,home):status;
+}
+pxa_status_t pxa_esp_installations_card_permissions(pxa_esp_installations_t *owner,
+    const pxa_posix_app_home_t *home,pxa_permission_store_t *provider) {
+    if(!owner || owner->preparing_storage)return PXA_STATUS_BAD_STATE;
+    pxa_status_t status=pxa_esp_app_storage_create_for_activation(home,owner->volume.mount_epoch,
+        pxa_esp_installations_private_capacity(),home->home,&owner->preparing_storage);
+    return status==PXA_STATUS_OK?pxa_esp_app_storage_permissions(owner->preparing_storage,provider):status;
 }
 pxa_status_t pxa_esp_installations_permissions(pxa_esp_installations_t *owner,
     const pxa_posix_app_home_t *home,pxa_permission_store_t *permissions) {

@@ -25,11 +25,13 @@ int main(void) {
                 pxa_render_swap_rgb565(dst + output, dst + output, n);
                 assert(memcmp(dst + output, src + input, n*2) == 0);
                 uint32_t first = 987, last = 654;
+                assert(pxa_render_equal_rgb565(dst + output, src + input, n));
                 assert(!pxa_render_diff_rgb565(dst + output, src + input, n, &first, &last));
                 assert(first == 987 && last == 654);
                 if (n) {
                     dst[output + (n/3)*2] ^= 0x40;
                     dst[output + (n-1)*2+1] ^= 0x01;
+                    assert(!pxa_render_equal_rgb565(dst + output, src + input, n));
                     assert(pxa_render_diff_rgb565(dst + output, src + input, n, &first, &last));
                     assert(first == n/3 && last == n-1);
                 }

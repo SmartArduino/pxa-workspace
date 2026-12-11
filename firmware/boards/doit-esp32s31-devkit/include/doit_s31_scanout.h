@@ -12,11 +12,15 @@ public:
     struct Stats {
         uint32_t scans = 0, delayed = 0, max_interval_us = 0;
     };
+    struct Timing {
+        uint32_t frame, timestamp_us, period_us;
+    };
     explicit ScanoutClock(uint32_t epoch = 0) : epoch_(epoch) {}
     // This entire operation must stay in the cache-safe VSYNC callback.
     __attribute__((always_inline)) void Complete(uint32_t timestamp_low) {
         if (have_previous_) {
             const uint32_t interval = timestamp_low - previous_us_;
+            period_us_ = interval;
             if (interval > stats_.max_interval_us) stats_.max_interval_us = interval;
             if (interval > 20000) ++stats_.delayed;
         }
@@ -24,6 +28,7 @@ public:
         timestamps_[++epoch_ % timestamps_.size()] = timestamp_low;
     }
     Stats TakeStats() { const auto result = stats_; stats_ = {}; return result; }
+    Timing Latest() const { return {epoch_, previous_us_, period_us_}; }
     uint32_t Fence() const { return epoch_ + 2; }
     bool Timestamp(uint32_t fence, uint64_t observed_us, uint64_t& completed_us) const {
         if (int32_t(epoch_ - fence) < 0) return false;
@@ -37,6 +42,7 @@ public:
 private:
     uint32_t epoch_;
     uint32_t previous_us_ = 0;
+    uint32_t period_us_ = 0;
     bool have_previous_ = false;
     Stats stats_;
     std::array<uint32_t, 64> timestamps_{};

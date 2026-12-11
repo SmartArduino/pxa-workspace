@@ -22,7 +22,10 @@ def main():
     source=(board/'src/espp4_a_camera.cc').read_text()
     methods=body(source,'void* AllocateImageResource(size_t bytes)')+'\n'+body(source,'void ReleaseImageResource(void* pointer)')+'\n'
     start=source.index('const espp4_a::CameraImageAllocator kImageAllocators[]');end=source.index('};',start)+2
-    methods+=source[start:end]+'\n'+body(source,'pxa_status_t MakePreview(const uint16_t* source, pxa_raster_asset_t** output)')
+    methods+=source[start:end]+'\n'
+    for signature in ('pxa_status_t AllocatePreview(', 'uint8_t* PreviewScratch()',
+                      'pxa_status_t MakePreview(const uint16_t* source, pxa_raster_asset_t** output)'):
+        methods+=body(source,signature)+'\n'
     core=ROOT/'deps/pxa-system/libpxa';flags=['-g','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer']
     includes=['-I'+str(core/'include'),'-I'+str(board/'include')];commands=[]
     with tempfile.TemporaryDirectory(prefix='actual-preview-',dir=artifacts) as directory:

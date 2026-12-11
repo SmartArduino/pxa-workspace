@@ -1524,14 +1524,10 @@ def package_source(package: str, identity_override: str | None) -> tuple[pathlib
     identity = package_manifest_identity(source)
     if identity_override is not None and identity_override != identity:
         raise PxaDbError("--identity must match the signed package manifest ID")
-    if (
-        not identity.startswith("pxa-")
-        or len(identity) > 64
-        or any(not (character.isascii() and (character.islower() or character.isdigit() or character in ".-_"))
-               for character in identity)
-    ):
+    if not re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", identity):
         raise PxaDbError(
-            "package identity must start with pxa- and contain only lowercase ASCII letters, digits, '.', '_' or '-'"
+            "package identity must start with a lowercase ASCII letter and contain at most 64 "
+            "lowercase ASCII letters, digits, '.', '_' or '-'"
         )
     return source, identity
 

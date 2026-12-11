@@ -107,7 +107,7 @@ static esp_err_t scan(uint8_t transport, bool connect_after)
     memcpy(address, target.address, sizeof(address));
     portEXIT_CRITICAL(&lock);
     if (!found) return ESP_ERR_NOT_FOUND;
-    return connect_after ? pxa_bt_radio_connect(address, type) : ESP_OK;
+    return connect_after ? pxa_bt_radio_connect(address, type, false) : ESP_OK;
 }
 
 static esp_err_t command(char cmd)

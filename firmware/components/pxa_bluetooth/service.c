@@ -8,6 +8,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_log.h"
 
 /* No RTOS object or radio is created at boot. The short-lived command task
  * serializes IDF calls. GAP callbacks only update a bounded snapshot. */
@@ -20,6 +21,9 @@ static bool worker_running, power_pending, scan_pending, cancel_pending;
 /* Board status publishers need only one byte, independently of the result cache. */
 static atomic_bool powered;
 static bool target_on;
+static pxa_bt_preferences_t preferences;
+static bool preferences_dirty;
+static TickType_t reconnect_start, reconnect_delay;
 #ifndef PXA_BT_PRODUCT_NAME
 #define PXA_BT_PRODUCT_NAME "PXA"
 #endif
@@ -33,6 +37,7 @@ typedef struct {
     uint16_t seconds;
     uint8_t address[6], type;
     uint8_t previous_link;
+    bool background;
     char name[PXSYS_BT_NAME_MAX];
 } peer_command_t;
 static peer_command_t queued_peer;
@@ -133,7 +138,10 @@ static void run_peer(const peer_command_t *cmd)
         if (cmd->transports) err = pxa_bt_radio_set_name(identity.name);
         if (err == ESP_OK) err = pxa_bt_radio_set_visible(cmd->transports);
     } else if (cmd->op == CONNECT) {
-        err = pxa_bt_radio_connect(cmd->address, cmd->type);
+        portENTER_CRITICAL(&lock);
+        const bool ready = target_on && radio_token == 0;
+        portEXIT_CRITICAL(&lock);
+        err = ready ? pxa_bt_radio_connect(cmd->address, cmd->type, cmd->background) : ESP_ERR_INVALID_STATE;
     } else if (cmd->op == DISCONNECT) {
         err = pxa_bt_radio_disconnect();
     }
@@ -161,6 +169,10 @@ static void run_peer(const peer_command_t *cmd)
     if (err != ESP_OK || (cmd->op != CONNECT && cmd->op != DISCONNECT))
         identity.last_error = status_of(err != ESP_OK ? err : resume);
     identity.pending = queued_peer.op != NO_COMMAND;
+    if (cmd->op == CONNECT || cmd->op == DISCONNECT) {
+        reconnect_start = xTaskGetTickCount();
+        reconnect_delay = pdMS_TO_TICKS(15000);
+    }
     identity_changed();
     portEXIT_CRITICAL(&lock);
 }
@@ -178,6 +190,11 @@ void pxa_bt_radio_link_changed(const uint8_t address[6], uint8_t type, bool conn
                        identity.link_state == PXSYS_BT_LINK_DISCONNECTING &&
                        identity.last_error == PXSYS_STATUS_TIMEOUT;
         identity.link_state = connected ? PXSYS_BT_LINK_CONNECTED : PXSYS_BT_LINK_IDLE;
+        identity.input_state = PXSYS_BT_INPUT_UNKNOWN;
+        if (!connected) {
+            reconnect_start = xTaskGetTickCount();
+            reconnect_delay = pdMS_TO_TICKS(2000);
+        }
         if (!expired) identity.last_error = status_of(status);
         /* The radio ends advertising on a connection. Close Classic visibility
          * too, while keeping the established BLE link. */
@@ -188,6 +205,31 @@ void pxa_bt_radio_link_changed(const uint8_t address[6], uint8_t type, bool conn
         identity_changed();
     }
     portEXIT_CRITICAL(&lock);
+}
+
+void pxa_bt_radio_input_changed(pxsys_bt_input_state_t input)
+{
+    portENTER_CRITICAL(&lock);
+    if (identity.link_state == PXSYS_BT_LINK_CONNECTED && identity.input_state != input) {
+        identity.input_state = input;
+        identity_changed();
+    }
+    portEXIT_CRITICAL(&lock);
+}
+
+void pxa_bt_radio_remember_gamepad(const uint8_t address[6], uint8_t type)
+{
+    portENTER_CRITICAL(&lock);
+    if (target_on && identity.link_state == PXSYS_BT_LINK_CONNECTED &&
+        (!preferences.has_peer || preferences.type != type ||
+         memcmp(preferences.address, address, sizeof(preferences.address)))) {
+        preferences.has_peer = 1;
+        preferences.type = type;
+        memcpy(preferences.address, address, sizeof(preferences.address));
+        preferences_dirty = true;
+    }
+    portEXIT_CRITICAL(&lock);
+    /* The integration poll wakes the worker for NVS writes from radio callbacks. */
 }
 
 /* A released session can still have an IDF cancellation callback in flight.
@@ -303,7 +345,8 @@ static void worker(void *arg)
 {
     (void)arg;
     for (;;) {
-        enum { POWER, CANCEL, SCAN, PEER } op;
+        enum { POWER, CANCEL, SCAN, PEER, SAVE_PREFERENCES } op;
+        pxa_bt_preferences_t saved;
         peer_command_t peer;
         bool on = false, already_set = false;
         uint32_t token = 0;
@@ -328,6 +371,10 @@ static void worker(void *arg)
             op = PEER;
             peer = queued_peer;
             queued_peer.op = NO_COMMAND;
+        } else if (preferences_dirty) {
+            op = SAVE_PREFERENCES;
+            saved = preferences;
+            preferences_dirty = false;
         } else if (identity.discoverable_transports || identity.link_state == PXSYS_BT_LINK_CONNECTING) {
             bool visible = identity.discoverable_transports != 0;
             TickType_t remaining = visible ? window_remaining() :
@@ -377,6 +424,7 @@ static void worker(void *arg)
                 radio_token = 0;
                 identity.discoverable_transports = 0;
                 identity.link_state = PXSYS_BT_LINK_IDLE;
+                identity.input_state = PXSYS_BT_INPUT_UNKNOWN;
                 window_length = 0;
             }
             identity.last_error = status_of(name_error);
@@ -397,6 +445,9 @@ static void worker(void *arg)
         } else if (op == SCAN) {
             esp_err_t err = pxa_bt_radio_scan(transport, 8, token);
             if (err != ESP_OK) pxa_bt_radio_scan_done(token, err);
+        } else if (op == SAVE_PREFERENCES) {
+            esp_err_t err = pxa_bt_save_preferences(&saved);
+            if (err != ESP_OK) ESP_LOGW("pxa_bt", "Saving Bluetooth preferences failed: %d", (int)err);
         } else run_peer(&peer);
     }
     vTaskDelete(NULL);
@@ -405,7 +456,7 @@ static void worker(void *arg)
 static pxsys_status_t dispatch(void)
 {
     portENTER_CRITICAL(&lock);
-    bool launch = !worker_running && (power_pending || cancel_pending || scan_pending ||
+    bool launch = !worker_running && (power_pending || cancel_pending || scan_pending || preferences_dirty ||
                                       queued_peer.op != NO_COMMAND);
     if (launch) worker_running = true;
     else wake_worker();
@@ -437,15 +488,17 @@ static pxsys_status_t dispatch(void)
     return PXSYS_STATUS_NO_MEMORY;
 }
 
-pxsys_status_t pxa_bluetooth_set_toggle(void *context, pxsys_toggle_control_t control, uint8_t enabled)
+static pxsys_status_t set_power(bool enabled, bool remember)
 {
-    (void)context;
-    if (control != PXSYS_TOGGLE_BLUETOOTH) return PXSYS_STATUS_UNSUPPORTED;
-    if (enabled > 1) return PXSYS_STATUS_INVALID_ARGUMENT;
     pxsys_bt_device_t *released = NULL;
     portENTER_CRITICAL(&lock);
+    if (remember && preferences.enabled != enabled) {
+        preferences.enabled = enabled;
+        preferences_dirty = true;
+    }
     if (target_on != !!enabled) {
         target_on = enabled;
+        reconnect_delay = 0;
         if (!enabled) released = release_lease();
         state.power = enabled ? PXSYS_BT_STARTING : PXSYS_BT_STOPPING;
         state.last_error = PXSYS_STATUS_OK;
@@ -455,6 +508,51 @@ pxsys_status_t pxa_bluetooth_set_toggle(void *context, pxsys_toggle_control_t co
     portEXIT_CRITICAL(&lock);
     free(released);
     return dispatch();
+}
+
+pxsys_status_t pxa_bluetooth_set_toggle(void *context, pxsys_toggle_control_t control, uint8_t enabled)
+{
+    (void)context;
+    if (control != PXSYS_TOGGLE_BLUETOOTH) return PXSYS_STATUS_UNSUPPORTED;
+    if (enabled > 1) return PXSYS_STATUS_INVALID_ARGUMENT;
+    return set_power(enabled, true);
+}
+
+void pxa_bluetooth_restore(void)
+{
+    pxa_bt_preferences_t stored = {0};
+    if (pxa_bt_load_preferences(&stored) != ESP_OK) return;
+    portENTER_CRITICAL(&lock);
+    preferences = stored;
+    portEXIT_CRITICAL(&lock);
+    if (stored.enabled) (void)set_power(true, false);
+}
+
+void pxa_bluetooth_suspend(void)
+{
+    (void)set_power(false, false);
+}
+
+void pxa_bluetooth_poll(void)
+{
+    portENTER_CRITICAL(&lock);
+    if (target_on && preferences.has_peer && state.power == PXSYS_BT_ON &&
+        !state.scanning && !radio_token && !identity.pending && !identity.discoverable_transports &&
+        identity.link_state == PXSYS_BT_LINK_IDLE && !remaining_ticks(reconnect_start, reconnect_delay)) {
+        queued_peer = (peer_command_t){ .op = CONNECT, .type = preferences.type, .background = true };
+        memcpy(queued_peer.address, preferences.address, sizeof(preferences.address));
+        memcpy(identity.peer, preferences.address, sizeof(identity.peer));
+        identity.peer_type = preferences.type;
+        identity.link_state = PXSYS_BT_LINK_CONNECTING;
+        identity.pending = 1;
+        identity.last_error = PXSYS_STATUS_OK;
+        connect_start = reconnect_start = xTaskGetTickCount();
+        reconnect_delay = pdMS_TO_TICKS(15000);
+        identity_changed();
+    }
+    const bool work = preferences_dirty || queued_peer.op != NO_COMMAND;
+    portEXIT_CRITICAL(&lock);
+    if (work) (void)dispatch();
 }
 
 static pxsys_status_t scan_start(void *context, uint8_t transport, uint32_t *token)
@@ -590,13 +688,18 @@ static pxsys_status_t request_peer(peer_command_t *command)
         else {
             command->previous_link = identity.link_state;
             identity.link_state = PXSYS_BT_LINK_DISCONNECTING;
+            if (preferences.has_peer) {
+                preferences.has_peer = 0;
+                preferences_dirty = true;
+            }
         }
     } else if (command->op == VISIBILITY && !command->transports) {
         if (!identity.discoverable_transports) command->op = NO_COMMAND;
-    } else if (state.scanning || radio_token || identity.link_state != PXSYS_BT_LINK_IDLE)
+    } else if (identity.link_state != PXSYS_BT_LINK_IDLE)
         result = PXSYS_STATUS_BUSY;
     else if (command->op == CONNECT) {
-        if (identity.discoverable_transports) result = PXSYS_STATUS_BUSY;
+        if (identity.discoverable_transports || (state.scanning && scan_transport != PXSYS_BT_LE))
+            result = PXSYS_STATUS_BUSY;
         else {
             result = PXSYS_STATUS_NOT_FOUND;
             for (size_t i = 0; i < state.count; ++i) {
@@ -609,12 +712,14 @@ static pxsys_status_t request_peer(peer_command_t *command)
                     identity.peer_type = row->address_type;
                     identity.link_state = PXSYS_BT_LINK_CONNECTING;
                     connect_start = xTaskGetTickCount();
+                    /* Keep this page's results while stopping its current scan. */
+                    if (radio_token) cancel_pending = true;
                     result = PXSYS_STATUS_OK;
                 }
                 break;
             }
         }
-    }
+    } else if (state.scanning || radio_token) result = PXSYS_STATUS_BUSY;
     if (result == PXSYS_STATUS_OK && command->op != NO_COMMAND) {
         queued_peer = *command;
         identity.pending = 1;

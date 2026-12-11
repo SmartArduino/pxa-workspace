@@ -25,6 +25,10 @@ void pxa_debug_install_progress(uint32_t token, pxa_debug_install_phase_t phase,
                                 uint64_t received, uint64_t total);
 void pxa_debug_install_end(uint32_t token, int32_t status);
 bool pxa_debug_install_active(void);
+/* Manual card restore and a debug install share the exclusive input gate. */
+bool pxa_install_input_blocked(void);
+bool pxa_card_restore_input_begin(void);
+void pxa_card_restore_input_end(void);
 
 #ifdef __cplusplus
 }

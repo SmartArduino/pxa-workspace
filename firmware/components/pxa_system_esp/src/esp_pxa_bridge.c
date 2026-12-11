@@ -29,6 +29,10 @@ typedef struct {
     char app_id[PXA_HOST_APP_ID_MAX];
     char identity_key[PXA_HOST_PACKAGE_ID_MAX];
     char resource_namespace[PXA_HOST_APP_ID_MAX + 4u];
+    uint64_t metadata_revision;
+    uint32_t registered_flags;
+    bool metadata_valid;
+    pxa_host_package_metadata_t metadata;
 } tracked_app_t;
 
 typedef struct esp_pxa_instance {
@@ -118,6 +122,7 @@ struct pxsys_esp_pxa_bridge {
     size_t endpoint_capacity;
     size_t pending_call_capacity;
     size_t tracked_count;
+    uint64_t registry_generation;
     pxsys_allocator_t allocator;
     pxsys_standard_system_t* system;
     pxsys_pxa_runtime_t* pxa_runtime;
@@ -127,9 +132,6 @@ struct pxsys_esp_pxa_bridge {
     void (*task_destroyed)(pxsys_instance_ref_t instance);
     esp_pxa_instance_t* instances;
     tracked_app_t* tracked;
-    tracked_app_t* next;
-    pxa_host_package_metadata_t* metadata_cache;
-    uint8_t* metadata_valid;
     pxa_host_package_info_t* packages;
     pxa_subscription_t* subscriptions;
     pxa_endpoint_t* endpoints;
@@ -382,31 +384,21 @@ static uint8_t* encode_intent_event(pxsys_esp_pxa_bridge_t* bridge,
     return encoded;
 }
 
-static int identity_equal(const tracked_app_t* tracked, const pxa_host_package_info_t* package) {
-    return package->has_publisher_root &&
-           memcmp(tracked->identity.publisher_root, package->publisher_root,
-                  PXSYS_PUBLISHER_ROOT_BYTES) == 0 &&
-           strcmp(tracked->app_id, package->app_id) == 0;
+static bool registrable_package(const pxa_host_package_info_t* package) {
+    return package->installed && package->has_publisher_root && package->id[0] &&
+           package->name[0] && package->version[0];
 }
 
-static int package_in_snapshot(const tracked_app_t* tracked,
-                               const pxa_host_package_info_t* packages, size_t count) {
-    size_t index;
-    for (index = 0; index < count; ++index) {
-        if (packages[index].installed && identity_equal(tracked, &packages[index]))
-            return 1;
+static bool package_in_snapshot(const tracked_app_t* tracked,
+                                const pxa_host_package_info_t* packages, size_t count) {
+    for (size_t index = 0; index < count; ++index) {
+        if (registrable_package(&packages[index]) &&
+            memcmp(tracked->identity.publisher_root, packages[index].publisher_root,
+                   PXSYS_PUBLISHER_ROOT_BYTES) == 0 &&
+            strcmp(tracked->app_id, packages[index].app_id) == 0)
+            return true;
     }
-    return 0;
-}
-
-static int tracked_contains(const tracked_app_t* apps, size_t count,
-                            const tracked_app_t* candidate) {
-    size_t index;
-    for (index = 0; index < count; ++index) {
-        if (pxsys_app_identity_equal(&apps[index].identity, &candidate->identity))
-            return 1;
-    }
-    return 0;
+    return false;
 }
 
 static void track_package(tracked_app_t* target, const pxa_host_package_info_t* package) {
@@ -420,28 +412,21 @@ static void track_package(tracked_app_t* target, const pxa_host_package_info_t* 
     target->identity.app_id = pxsys_string_from_cstr(target->app_id);
 }
 
-static void copy_tracked(tracked_app_t* target, const tracked_app_t* source) {
-    *target = *source;
-    target->identity.app_id = pxsys_string_from_cstr(target->app_id);
-}
-
-static void resolve_tracked_metadata(pxsys_esp_pxa_bridge_t* bridge,
-                                     size_t index, const char* locale) {
-    tracked_app_t* tracked;
-    if (!bridge_valid(bridge) || index >= bridge->tracked_count) return;
-    tracked = &bridge->tracked[index];
-    bridge->metadata_valid[index] = pxa_host_resolve_package_metadata(
-        tracked->identity.publisher_root, tracked->app_id, locale,
-        &bridge->metadata_cache[index]);
+static void remove_tracked(pxsys_esp_pxa_bridge_t* bridge, size_t index) {
+    size_t last = --bridge->tracked_count;
+    if (index != last) {
+        tracked_app_t* moved = &bridge->tracked[index];
+        *moved = bridge->tracked[last];
+        moved->identity.app_id = pxsys_string_from_cstr(moved->app_id);
+    }
 }
 
 static size_t find_tracked_app(
-    pxsys_esp_pxa_bridge_t* bridge, const pxsys_app_descriptor_t* app) {
+    pxsys_esp_pxa_bridge_t* bridge, const pxsys_app_identity_t* identity) {
     size_t index;
-    if (!bridge_valid(bridge) || app == NULL) return SIZE_MAX;
     for (index = 0; index < bridge->tracked_count; ++index) {
         if (pxsys_app_identity_equal(&bridge->tracked[index].identity,
-                                     &app->identity)) {
+                                     identity)) {
             return index;
         }
     }
@@ -452,8 +437,14 @@ static void refresh_tracked_metadata(pxsys_esp_pxa_bridge_t* bridge,
                                      const char* locale) {
     size_t index;
     if (!bridge_valid(bridge) || locale == NULL) return;
-    for (index = 0; index < bridge->tracked_count; ++index)
-        resolve_tracked_metadata(bridge, index, locale);
+    const bool locale_changed = strcmp(bridge->metadata_locale, locale) != 0;
+    for (index = 0; index < bridge->tracked_count; ++index) {
+        tracked_app_t* tracked = &bridge->tracked[index];
+        if (locale_changed || !tracked->metadata_valid) {
+            tracked->metadata_valid = pxa_host_resolve_package_metadata(
+                tracked->identity.publisher_root, tracked->app_id, locale, &tracked->metadata);
+        }
+    }
     snprintf(bridge->metadata_locale, sizeof(bridge->metadata_locale), "%s",
              locale);
 }
@@ -462,7 +453,6 @@ pxsys_status_t pxsys_esp_pxa_bridge_sync(pxsys_esp_pxa_bridge_t* bridge) {
     pxsys_app_registry_t* apps;
     size_t available;
     size_t package_count;
-    size_t next_count = 0;
     size_t index;
     pxsys_locale_snapshot_t locale = {0};
     if (!bridge_valid(bridge))
@@ -478,29 +468,47 @@ pxsys_status_t pxsys_esp_pxa_bridge_sync(pxsys_esp_pxa_bridge_t* bridge) {
         return PXSYS_STATUS_UNAVAILABLE;
     available = pxa_host_package_count();
     package_count = pxa_host_list_packages(bridge->packages, bridge->capacity);
-    for (index = 0; index < bridge->tracked_count; ++index) {
-        if (!package_in_snapshot(&bridge->tracked[index], bridge->packages, package_count)) {
-            pxsys_status_t status =
-                pxsys_app_registry_unregister(apps, &bridge->tracked[index].identity);
-            if (status == PXSYS_STATUS_BUSY && next_count < bridge->capacity)
-                copy_tracked(&bridge->next[next_count++], &bridge->tracked[index]);
+    /* Another registry writer may have replaced one of our descriptors. */
+    const bool registry_unchanged = bridge->registry_generation == pxsys_app_registry_generation(apps);
+    for (index = 0; index < bridge->tracked_count;) {
+        tracked_app_t* tracked = &bridge->tracked[index];
+        if (!package_in_snapshot(tracked, bridge->packages, package_count)) {
+            if (pxsys_app_registry_unregister(apps, &tracked->identity) != PXSYS_STATUS_BUSY) {
+                remove_tracked(bridge, index);
+                continue;
+            }
+            tracked->metadata_valid = false;
         }
+        ++index;
     }
-    for (index = 0; index < package_count && next_count < bridge->capacity; ++index) {
+    for (index = 0; index < package_count; ++index) {
         const pxa_host_package_info_t* package = &bridge->packages[index];
         pxsys_app_descriptor_t descriptor = {0};
         pxsys_status_t status;
-        tracked_app_t tracked;
-        if (!package->installed || !package->has_publisher_root || package->id[0] == '\0' ||
-            package->name[0] == '\0' || package->version[0] == '\0') {
+        if (!registrable_package(package)) continue;
+        memcpy(descriptor.identity.publisher_root, package->publisher_root, PXSYS_PUBLISHER_ROOT_BYTES);
+        descriptor.identity.app_id = pxsys_string_from_cstr(package->app_id);
+        size_t slot = find_tracked_app(bridge, &descriptor.identity);
+        const bool added = slot == SIZE_MAX;
+        if (added) {
+            if (bridge->tracked_count == bridge->capacity) continue;
+            slot = bridge->tracked_count;
+            track_package(&bridge->tracked[slot], package);
+        }
+        tracked_app_t* tracked = &bridge->tracked[slot];
+        descriptor.flags = PXSYS_APP_FLAG_SINGLE_INSTANCE | PXSYS_APP_FLAG_LAUNCHER;
+        if (!package->built_in) descriptor.flags |= PXSYS_APP_FLAG_REMOVABLE;
+        if (package->enabled) descriptor.flags |= PXSYS_APP_FLAG_ENABLED;
+        if (package->metadata_revision == 0 || tracked->metadata_revision != package->metadata_revision) {
+            tracked->metadata_revision = package->metadata_revision;
+            tracked->metadata_valid = false;
+        } else if (registry_unchanged && tracked->registered_flags == descriptor.flags) {
             continue;
         }
-        track_package(&tracked, package);
         descriptor.struct_size = sizeof(descriptor);
-        descriptor.identity = tracked.identity;
         descriptor.display_name = pxsys_string_from_cstr(package->name);
         descriptor.resource_namespace =
-            pxsys_string_from_cstr(tracked.resource_namespace);
+            pxsys_string_from_cstr(tracked->resource_namespace);
         descriptor.display_name_resource_key =
             pxsys_string_from_cstr(PXSYS_APP_METADATA_NAME_KEY);
         descriptor.description_resource_key =
@@ -510,23 +518,15 @@ pxsys_status_t pxsys_esp_pxa_bridge_sync(pxsys_esp_pxa_bridge_t* bridge) {
         descriptor.version = pxsys_string_from_cstr(package->version);
         descriptor.runtime_id = pxsys_string_from_cstr(PXSYS_ESP_PXA_RUNTIME_ID);
         descriptor.file_view_types = package->file_view_types;
-        descriptor.flags = PXSYS_APP_FLAG_SINGLE_INSTANCE |
-                           PXSYS_APP_FLAG_LAUNCHER;
-        if (!package->built_in)
-            descriptor.flags |= PXSYS_APP_FLAG_REMOVABLE;
-        if (package->enabled)
-            descriptor.flags |= PXSYS_APP_FLAG_ENABLED;
         status = pxsys_app_registry_find(apps, &descriptor.identity) == NULL
                      ? pxsys_app_registry_register(apps, &descriptor)
                      : pxsys_app_registry_update(apps, &descriptor);
-        if ((status == PXSYS_STATUS_OK || status == PXSYS_STATUS_BUSY) &&
-            !tracked_contains(bridge->next, next_count, &tracked)) {
-            copy_tracked(&bridge->next[next_count++], &tracked);
-        }
+        /* A busy descriptor keeps its old fields. Retry after references are released. */
+        tracked->registered_flags = status == PXSYS_STATUS_OK ? descriptor.flags : 0;
+        if (added && (status == PXSYS_STATUS_OK || status == PXSYS_STATUS_BUSY))
+            ++bridge->tracked_count;
     }
-    for (index = 0; index < next_count; ++index)
-        copy_tracked(&bridge->tracked[index], &bridge->next[index]);
-    bridge->tracked_count = next_count;
+    bridge->registry_generation = pxsys_app_registry_generation(apps);
     refresh_tracked_metadata(bridge, locale.tag);
     return available > bridge->capacity ? PXSYS_STATUS_RESOURCE_LIMIT : PXSYS_STATUS_OK;
 }
@@ -541,16 +541,16 @@ bool pxsys_esp_pxa_bridge_resolve_app_metadata(
     }
     if (strcmp(bridge->metadata_locale, locale->tag) != 0)
         refresh_tracked_metadata(bridge, locale->tag);
-    index = find_tracked_app(bridge, app);
-    if (index == SIZE_MAX || !bridge->metadata_valid[index]) return false;
+    index = find_tracked_app(bridge, &app->identity);
+    if (index == SIZE_MAX || !bridge->tracked[index].metadata_valid) return false;
     memset(metadata, 0, sizeof(*metadata));
     metadata->struct_size = sizeof(*metadata);
     metadata->display_name =
-        pxsys_string_from_cstr(bridge->metadata_cache[index].name);
+        pxsys_string_from_cstr(bridge->tracked[index].metadata.name);
     metadata->description =
-        pxsys_string_from_cstr(bridge->metadata_cache[index].description);
+        pxsys_string_from_cstr(bridge->tracked[index].metadata.description);
     metadata->icon_reference =
-        pxsys_string_from_cstr(bridge->metadata_cache[index].icon_path);
+        pxsys_string_from_cstr(bridge->tracked[index].metadata.icon_path);
     return true;
 }
 
@@ -559,12 +559,12 @@ bool pxsys_esp_pxa_bridge_resolve_app_icon(
     pxa_host_icon_t* icon) {
     size_t index;
     if (!bridge_valid(bridge) || app == NULL || icon == NULL) return false;
-    index = find_tracked_app(bridge, app);
-    if (index == SIZE_MAX || !bridge->metadata_valid[index]) return false;
+    index = find_tracked_app(bridge, &app->identity);
+    if (index == SIZE_MAX || !bridge->tracked[index].metadata_valid) return false;
     return pxa_host_load_package_icon_path(
         bridge->tracked[index].identity.publisher_root,
         bridge->tracked[index].app_id,
-        bridge->metadata_cache[index].icon_path, icon);
+        bridge->tracked[index].metadata.icon_path, icon);
 }
 
 static void sync_on_owner(void* context) {
@@ -1678,7 +1678,6 @@ pxsys_status_t pxsys_esp_pxa_bridge_create(const pxsys_esp_pxa_bridge_config_t* 
         config->max_packages == 0 || config->max_subscriptions == 0 ||
         config->max_exported_services == 0 || config->max_pending_calls == 0 ||
         config->max_packages > SIZE_MAX / sizeof(tracked_app_t) ||
-        config->max_packages > SIZE_MAX / sizeof(pxa_host_package_metadata_t) ||
         config->max_packages > SIZE_MAX / sizeof(pxa_host_package_info_t) ||
         config->max_subscriptions > SIZE_MAX / sizeof(pxa_subscription_t) ||
         config->max_exported_services > SIZE_MAX / sizeof(pxa_endpoint_t) ||
@@ -1711,15 +1710,6 @@ pxsys_status_t pxsys_esp_pxa_bridge_create(const pxsys_esp_pxa_bridge_config_t* 
     tracked_bytes = bridge->capacity * sizeof(*bridge->tracked);
     bridge->tracked =
         (tracked_app_t*)bridge->allocator.allocate(bridge->allocator.context, tracked_bytes);
-    bridge->next =
-        (tracked_app_t*)bridge->allocator.allocate(bridge->allocator.context, tracked_bytes);
-    bridge->metadata_cache =
-        (pxa_host_package_metadata_t*)bridge->allocator.allocate(
-            bridge->allocator.context,
-            bridge->capacity * sizeof(*bridge->metadata_cache));
-    bridge->metadata_valid = (uint8_t*)bridge->allocator.allocate(
-        bridge->allocator.context,
-        bridge->capacity * sizeof(*bridge->metadata_valid));
     bridge->packages = (pxa_host_package_info_t*)bridge->allocator.allocate(
         bridge->allocator.context, bridge->capacity * sizeof(*bridge->packages));
     bridge->subscriptions = (pxa_subscription_t*)bridge->allocator.allocate(
@@ -1728,20 +1718,13 @@ pxsys_status_t pxsys_esp_pxa_bridge_create(const pxsys_esp_pxa_bridge_config_t* 
         bridge->allocator.context, bridge->endpoint_capacity * sizeof(*bridge->endpoints));
     bridge->pending_calls = (pxa_pending_call_t*)bridge->allocator.allocate(
         bridge->allocator.context, bridge->pending_call_capacity * sizeof(*bridge->pending_calls));
-    if (bridge->tracked == NULL || bridge->next == NULL ||
-        bridge->metadata_cache == NULL || bridge->metadata_valid == NULL ||
-        bridge->packages == NULL ||
+    if (bridge->tracked == NULL || bridge->packages == NULL ||
         bridge->subscriptions == NULL || bridge->endpoints == NULL ||
         bridge->pending_calls == NULL) {
         status = PXSYS_STATUS_NO_MEMORY;
         goto failed;
     }
     memset(bridge->tracked, 0, tracked_bytes);
-    memset(bridge->next, 0, tracked_bytes);
-    memset(bridge->metadata_cache, 0,
-           bridge->capacity * sizeof(*bridge->metadata_cache));
-    memset(bridge->metadata_valid, 0,
-           bridge->capacity * sizeof(*bridge->metadata_valid));
     memset(bridge->packages, 0, bridge->capacity * sizeof(*bridge->packages));
     memset(bridge->subscriptions, 0,
            bridge->subscription_capacity * sizeof(*bridge->subscriptions));
@@ -1823,14 +1806,6 @@ failed:
         bridge->allocator.release(bridge->allocator.context, bridge->pending_calls);
     if (bridge->packages != NULL)
         bridge->allocator.release(bridge->allocator.context, bridge->packages);
-    if (bridge->metadata_valid != NULL)
-        bridge->allocator.release(bridge->allocator.context,
-                                  bridge->metadata_valid);
-    if (bridge->metadata_cache != NULL)
-        bridge->allocator.release(bridge->allocator.context,
-                                  bridge->metadata_cache);
-    if (bridge->next != NULL)
-        bridge->allocator.release(bridge->allocator.context, bridge->next);
     if (bridge->tracked != NULL)
         bridge->allocator.release(bridge->allocator.context, bridge->tracked);
     bridge->allocator.release(bridge->allocator.context, bridge);
@@ -1884,11 +1859,6 @@ pxsys_status_t pxsys_esp_pxa_bridge_destroy(pxsys_esp_pxa_bridge_t* bridge) {
     bridge->allocator.release(bridge->allocator.context, bridge->endpoints);
     bridge->allocator.release(bridge->allocator.context, bridge->subscriptions);
     bridge->allocator.release(bridge->allocator.context, bridge->packages);
-    bridge->allocator.release(bridge->allocator.context,
-                              bridge->metadata_valid);
-    bridge->allocator.release(bridge->allocator.context,
-                              bridge->metadata_cache);
-    bridge->allocator.release(bridge->allocator.context, bridge->next);
     bridge->allocator.release(bridge->allocator.context, bridge->tracked);
     bridge->allocator.release(bridge->allocator.context, bridge);
     return PXSYS_STATUS_OK;

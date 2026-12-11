@@ -26,6 +26,7 @@ COMPONENT = ROOT / "firmware/components/pxa_integration"
 PROFILES = {
     "esp-mosaico": ("", (18, 21, 24, 36)),
     "espp4-a": ("_p4", (14, 17, 19, 24, 29, 34)),
+    "esp32s31-korvo-1": ("_korvo", (13, 15, 17, 22, 26, 30)),
 }
 
 
@@ -49,7 +50,30 @@ def p4_ui_characters():
     return sorted(points)
 
 
-def selected_characters(sizes):
+def font_supported(rasterizer, points, size=13):
+    """Drop points the factory face lacks so one missing glyph cannot abort a board."""
+    def ok(subset):
+        try:
+            subprocess.check_output(
+                [str(rasterizer), str(FONT), str(size),
+                 *(f"{point:x}" for point in subset)],
+                text=True, stderr=subprocess.DEVNULL)
+            return True
+        except (subprocess.CalledProcessError, ValueError):
+            return False
+    def keep(subset):
+        if not subset:
+            return []
+        if ok(subset):
+            return subset
+        if len(subset) == 1:
+            return []
+        middle = len(subset) // 2
+        return keep(subset[:middle]) + keep(subset[middle:])
+    return sorted(keep(points))
+
+
+def selected_characters(sizes, rasterizer=None):
     table = CATALOG.read_text().split("reference_zh_resources[] = {", 1)[1].split("\n};", 1)[0]
     strings = {
         key: json.loads(value)
@@ -66,6 +90,17 @@ def selected_characters(sizes):
     # Dynamic names and device values commonly mix Chinese with Latin and digits.
     common = sorted(ord(ch) for ch in fixed_chars.union(ascii_glyphs))
     title = sorted({ord(ch) for ch in headlines if ord(ch) >= 128 and not ch.isspace()})
+    if len(sizes) > 4:
+        extra = ("文件管理 应用商城 PT管理器 相机 浏览器 图库 音乐 视频 计算器 天气 时钟 "
+                 "日历 邮件 地图 游戏 商城 终端 关于 设置")
+        points = sorted(set(common) | set(p4_ui_characters()) |
+                        {ord(ch) for ch in extra if ord(ch) >= 128})
+        if rasterizer is not None:
+            points = font_supported(rasterizer, points)
+        for size in sizes:
+            assert points and points[-1] - points[0] < 65535
+            yield size, points
+        return
     for size, points in zip(sizes, (common, common, common, title)):
         assert points and points[-1] - points[0] < 65535
         yield size, points
@@ -123,7 +158,7 @@ def generate(rasterizer, output, board, cjk_source):
         faces = [(size, points) for size in sizes]
     else:
         missing = []
-        faces = selected_characters(sizes)
+        faces = selected_characters(sizes, rasterizer)
     for size, points in faces:
         if not points or points[-1] - points[0] + 1 > 65535:
             raise ValueError(f"UI codepoints at {size}px exceed one LVGL sparse cmap")

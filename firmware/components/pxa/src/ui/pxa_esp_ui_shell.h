@@ -2,6 +2,7 @@
 #define PXA_ESP_UI_SHELL_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef struct _lv_font_t lv_font_t;
 
@@ -70,6 +71,16 @@ typedef struct {
 } pxa_esp_ui_store_result_t;
 
 void pxa_esp_ui_shell_bind(void);
+/* Schedules a system-owned dialog. Takes ownership of context on success
+ * and calls respond exactly once, including cancellation or dismissal. */
+bool pxa_esp_ui_card_prompt(uint64_t epoch,const char *apps,void (*respond)(void *,bool),void *context);
+
+void pxa_esp_ui_card_dismiss(uint64_t epoch);
+typedef struct pxa_esp_card_progress pxa_esp_card_progress_t;
+pxa_esp_card_progress_t *pxa_esp_ui_card_progress_begin(uint64_t epoch);
+void pxa_esp_ui_card_progress_update(pxa_esp_card_progress_t *,const char *stage,const char *app,
+                                     unsigned completed,unsigned total);
+void pxa_esp_ui_card_progress_end(pxa_esp_card_progress_t *,const char *summary,const char *failure);
 
 int pxa_esp_ui_shell_post_permission_prompt(
     const pxa_esp_ui_permission_prompt_t *prompt);

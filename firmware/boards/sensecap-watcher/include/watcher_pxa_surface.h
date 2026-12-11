@@ -25,7 +25,7 @@ bool Install(lv_display_t* display, DirectPresenter presenter = nullptr,
 // Composites the latest Surface frame into one LVGL flush area. It must run on
 // the LVGL task, after LVGL rendered the area and before the area is handed to
 // the panel, so the alpha plane and the Surface lease stay immutable for the
-// whole copy.
+// whole copy. Both composition entry points use native RGB565.
 struct ComposedFrameInfo {
     uint64_t frame_id = 0;
     uint64_t input_timestamp_us = 0;

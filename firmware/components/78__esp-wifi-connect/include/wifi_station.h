@@ -25,6 +25,14 @@ struct WifiApRecord {
     uint8_t bssid[6];
 };
 
+struct WifiJoinFailure {
+    enum class Cause { None, Disconnected, AssociationTimeout, DhcpTimeout, SwitchFailed,
+                       CredentialsMissing, ConfigureFailed, StartFailed };
+    Cause cause = Cause::None;
+    int code = 0;
+    char ssid[33]{};
+};
+
 struct WifiConnectedAp {
     wifi_ap_record_t record{};
     bool bssid_from_scan = false;
@@ -56,9 +64,10 @@ public:
     WifiStation& operator=(const WifiStation&) = delete;
 
     void AddAuth(const std::string &&ssid, const std::string &&password);
-    void ReadJoinTarget(char* ssid, size_t capacity);
+    void ReadJoinTarget(char* ssid, size_t capacity, WifiJoinFailure* failure = nullptr);
     bool GetConnectedAccessPoint(WifiConnectedAp* out);
-    bool ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh = false);
+    bool ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh = false,
+                      bool wait_for_station = false);
     // Enqueue a copied request; true means accepted. OnConnected/IP reports
     // readiness later, without blocking the caller on NVS or the radio driver.
     bool Connect(const std::string& ssid, const std::string& password);
@@ -87,7 +96,8 @@ private:
     esp_event_handler_instance_t instance_control_ = nullptr;
     std::atomic<bool> manual_connect_pending_{false};
     std::atomic<uint32_t> connect_generation_{0};
-    bool manual_disconnect_pending_ = false;
+    int64_t disconnect_deadline_us_ = 0;
+    esp_err_t disconnect_result_ = ESP_OK;
     bool manual_joining_ = false;
     bool link_ready_ = false;
     std::atomic<bool> connecting_{false};
@@ -115,6 +125,9 @@ private:
     int64_t cached_scan_at_us_ = 0;
     wifi_event_sta_connected_t association_{};
     std::string requested_join_ssid_, active_join_ssid_;
+    WifiJoinFailure join_failure_{};
+    bool manual_failure_ = false;  // Keep the user's result across fallback to another SSID.
+    void RecordJoinFailure(const std::string& ssid, WifiJoinFailure::Cause cause, int code, bool manual);
     bool association_used_password_ = false;
     bool scan_succeeded_ = false;
     int64_t scan_deadline_us_ = 0; // Protected by manual_scan_mutex_.
@@ -132,6 +145,7 @@ private:
     bool TrySavedConnection(const WifiApRecord& ap);
     bool QueueConnection(const std::string& ssid, const std::string* password);
     void ConnectNow(std::string ssid, std::string password);
+    void ContinueDisconnect();
     void StartSelectedConnection();
     void ClearSelection();
     static void ControlEventHandler(void*, esp_event_base_t, int32_t, void*);

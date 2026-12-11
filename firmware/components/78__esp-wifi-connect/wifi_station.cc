@@ -17,14 +17,17 @@
 #define WIFI_EVENT_CONNECTED BIT0
 #define WIFI_EVENT_STOPPED BIT1
 #define WIFI_EVENT_SCAN_DONE_BIT BIT2
+#define WIFI_STATION_STARTED_BIT (1U << 3)
 #define MAX_RECONNECT_COUNT 5
 
 ESP_EVENT_DEFINE_BASE(PXA_WIFI_CONTROL_EVENT);
 namespace {
 constexpr int32_t kConnectRequest = 1;
 constexpr int32_t kRetryTimer = 2;
+constexpr int32_t kCheckLink = 3;
 constexpr int kScanTimeoutMs = 15000;
-constexpr int64_t kSwitchTimeoutUs = 2000000;
+constexpr int64_t kDisconnectCheckUs = 2000000;
+constexpr int64_t kDisconnectTimeoutUs = 12000000;
 constexpr int64_t kJoinTimeoutUs = 30000000;
 constexpr int64_t kPreferredAssociationTimeoutUs = 12000000;
 constexpr int64_t kFallbackDelayUs = 1000000;
@@ -92,12 +95,22 @@ static bool has_bssid(const uint8_t* address) {
     return std::memcmp(address, empty, sizeof(empty)) != 0;
 }
 
-void WifiStation::ReadJoinTarget(char* ssid, size_t capacity) {
+void WifiStation::ReadJoinTarget(char* ssid, size_t capacity, WifiJoinFailure* failure) {
     if (!ssid || !capacity) return;
     std::lock_guard<std::mutex> lock(manual_scan_mutex_);
     const char* target = manual_connect_pending_ ? requested_join_ssid_.c_str()
                        : connecting_ ? active_join_ssid_.c_str() : "";
     std::snprintf(ssid, capacity, "%s", target);
+    if (failure) *failure = join_failure_;
+}
+
+void WifiStation::RecordJoinFailure(const std::string& ssid, WifiJoinFailure::Cause cause, int code, bool manual) {
+    std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+    if (!manual && (manual_failure_ || manual_connect_pending_)) return;
+    manual_failure_ = manual;
+    join_failure_.cause = cause;
+    join_failure_.code = code;
+    std::snprintf(join_failure_.ssid, sizeof(join_failure_.ssid), "%s", ssid.c_str());
 }
 
 bool WifiStation::GetConnectedAccessPoint(WifiConnectedAp* out) {
@@ -151,9 +164,25 @@ bool WifiStation::GetConnectedAccessPoint(WifiConnectedAp* out) {
     return true;
 }
 
-bool WifiStation::ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh) {
+bool WifiStation::ScanNetworks(std::vector<WifiNetwork>* networks, bool force_refresh, bool wait_for_station) {
     if (networks == nullptr) return false;
     networks->clear();
+    if (wait_for_station) {
+        // The settings worker can run before STA_START chooses the preferred AP.
+        // Let that decision finish before the first survey can contend for the radio.
+        const auto bits = xEventGroupWaitBits(event_group_, WIFI_STATION_STARTED_BIT | WIFI_EVENT_STOPPED,
+                                              pdFALSE, pdFALSE, pdMS_TO_TICKS(3000));
+        if (!(bits & WIFI_STATION_STARTED_BIT) || (bits & WIFI_EVENT_STOPPED)) return false;
+        for (int elapsed_ms = 0; connecting_ || manual_connect_pending_; elapsed_ms += 100) {
+            {
+                std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+                if (cached_scan_at_us_ > 0) break;
+            }
+            if (elapsed_ms >= kScanTimeoutMs ||
+                (xEventGroupWaitBits(event_group_, WIFI_EVENT_STOPPED, pdFALSE, pdFALSE,
+                                     pdMS_TO_TICKS(100)) & WIFI_EVENT_STOPPED)) return false;
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(manual_scan_mutex_);
         // A scan during association can interrupt the module's connection.
@@ -211,23 +240,26 @@ bool WifiStation::QueueConnection(const std::string& ssid, const std::string* pa
     request.control = {this, ++connect_generation_};
     std::memcpy(request.ssid, ssid.data(), ssid.size());
     request.use_saved = password == nullptr;
-    {
-        std::lock_guard<std::mutex> lock(manual_scan_mutex_);
-        requested_join_ssid_ = ssid;
-    }
     if (password)
         std::memcpy(request.password, password->data(), password->size());
     // The event loop owns radio transitions and copies the request. NVS and
     // synchronous remote-driver calls must never run under the UI/display lock.
+    std::lock_guard<std::mutex> lock(manual_scan_mutex_);
     const esp_err_t result = esp_event_post(PXA_WIFI_CONTROL_EVENT,
         kConnectRequest, &request, sizeof(request), 0);
-    if (result != ESP_OK) manual_connect_pending_ = false;
-    return result == ESP_OK;
+    if (result != ESP_OK) {
+        manual_connect_pending_ = false;
+        return false;
+    }
+    requested_join_ssid_ = ssid;
+    join_failure_ = {};
+    manual_failure_ = false;
+    return true;
 }
 
 void WifiStation::ControlEventHandler(void* context, esp_event_base_t,
                                     int32_t event_id, void* data) {
-    if (data == nullptr || (event_id != kConnectRequest && event_id != kRetryTimer)) return;
+    if (data == nullptr) return;
     auto* station = static_cast<WifiStation*>(context);
     const auto* control = static_cast<const ControlRequest*>(data);
     if (control->owner != station ||
@@ -236,10 +268,24 @@ void WifiStation::ControlEventHandler(void* context, esp_event_base_t,
         station->HandleRetryTimer();
         return;
     }
+    if (event_id == kCheckLink) {
+        if (station->was_connected_ && !station->manual_connect_pending_ && !station->connecting_) {
+            wifi_ap_record_t ap{};
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_ERR_WIFI_NOT_CONNECT) {
+                ESP_LOGW(TAG, "Driver lost its association without a leave event");
+                wifi_event_sta_disconnected_t lost{};
+                lost.reason = WIFI_REASON_CONNECTION_FAIL;
+                WifiEventHandler(station, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &lost);
+            }
+        }
+        return;
+    }
+    if (event_id != kConnectRequest) return;
     const auto* request = static_cast<const ConnectRequest*>(data);
     std::string password;
     if (request->use_saved) {
         if (!SsidManager::GetInstance().FindPassword(request->ssid, password)) {
+            station->RecordJoinFailure(request->ssid, WifiJoinFailure::Cause::CredentialsMissing, 0, true);
             station->ClearSelection();
             station->ScheduleScan();
             return;
@@ -254,13 +300,16 @@ void WifiStation::ClearSelection() {
     selected_ssid_.clear();
     selected_password_.clear();
     manual_joining_ = false;
-    manual_disconnect_pending_ = false;
+    disconnect_deadline_us_ = 0;
     manual_connect_pending_ = false;
 }
 
 void WifiStation::ConnectNow(std::string ssid, std::string password) {
     direct_join_ = false;
-    if (IsConnected() && ssid == ssid_ && password == password_) {
+    wifi_ap_record_t current = {};
+    if (IsConnected() && ssid == ssid_ && password == password_ &&
+        esp_wifi_sta_get_ap_info(&current) == ESP_OK &&
+        ssid == reinterpret_cast<const char*>(current.ssid)) {
         SsidManager::GetInstance().SetDefaultSsid(ssid_, password_);
         ClearSelection();
         return;
@@ -277,24 +326,49 @@ void WifiStation::ConnectNow(std::string ssid, std::string password) {
     selected_password_ = std::move(password);
     connect_queue_.clear();
     if (was_connected_ || connecting_) {
-        if (esp_wifi_disconnect() == ESP_OK) {
-            manual_disconnect_pending_ = true;
-            if (ArmRetryTimer(kSwitchTimeoutUs)) return;
-        } else {
-            wifi_ap_record_t active = {};
-            if (esp_wifi_sta_get_ap_info(&active) == ESP_OK) {
-                ClearSelection();
-                return;
-            }
-        }
+        ContinueDisconnect();
+        return;
     }
     StartSelectedConnection();
+}
+
+void WifiStation::ContinueDisconnect() {
+    const bool first = disconnect_deadline_us_ == 0;
+    if (first) disconnect_deadline_us_ = esp_timer_get_time() + kDisconnectTimeoutUs;
+    esp_err_t probe = ESP_OK;
+    if (!first) {
+        wifi_ap_record_t active = {};
+        probe = esp_wifi_sta_get_ap_info(&active);
+        // A rejected cancel can leave an older association attempt in flight.
+        if (probe == ESP_ERR_WIFI_NOT_CONNECT && (was_connected_ || disconnect_result_ == ESP_OK)) {
+            if (was_connected_ && on_disconnected_) on_disconnected_(WIFI_REASON_ASSOC_LEAVE);
+            StartSelectedConnection();
+            return;
+        }
+    }
+    if (esp_timer_get_time() < disconnect_deadline_us_) {
+        // The hosted driver queues this command. Submitting an accepted leave
+        // again could disconnect the new network after its join starts.
+        if (first || disconnect_result_ != ESP_OK) {
+            disconnect_result_ = esp_wifi_disconnect();
+            if (disconnect_result_ != ESP_OK)
+                ESP_LOGW(TAG, "Leave request for %s: %s", ssid_.c_str(), esp_err_to_name(disconnect_result_));
+        }
+        if (ArmRetryTimer(kDisconnectCheckUs)) return;
+    }
+    ESP_LOGW(TAG, "Could not confirm leaving %s for %s (disconnect=%s, AP query=%s)",
+             ssid_.c_str(), selected_ssid_.c_str(), esp_err_to_name(disconnect_result_), esp_err_to_name(probe));
+    const esp_err_t cause = disconnect_result_ != ESP_OK ? disconnect_result_ :
+                            probe != ESP_OK ? probe : ESP_ERR_TIMEOUT;
+    RecordJoinFailure(selected_ssid_, WifiJoinFailure::Cause::SwitchFailed, cause, true);
+    ClearSelection();
+    if (connecting_) (void)ArmRetryTimer(kJoinTimeoutUs);
 }
 
 void WifiStation::StartSelectedConnection() {
     if (timer_handle_ != nullptr) (void)esp_timer_stop(timer_handle_);
     retry_deadline_us_ = 0;
-    manual_disconnect_pending_ = false;
+    disconnect_deadline_us_ = 0;
     link_ready_ = false;
     xEventGroupClearBits(event_group_, WIFI_EVENT_CONNECTED);
     was_connected_ = false;
@@ -302,9 +376,18 @@ void WifiStation::StartSelectedConnection() {
     wifi_config_t wifi_config = {};
     std::memcpy(wifi_config.sta.ssid, selected_ssid_.data(), selected_ssid_.size());
     std::memcpy(wifi_config.sta.password, selected_password_.data(), selected_password_.size());
+    {
+        std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+        if (cached_scan_at_us_ && esp_timer_get_time() - cached_scan_at_us_ < 15000000) {
+            const auto ap = std::find_if(cached_scan_results_.begin(), cached_scan_results_.end(),
+                [&](const WifiNetwork& network) { return network.ssid == selected_ssid_; });
+            if (ap != cached_scan_results_.end()) wifi_config.sta.channel = ap->channel;
+        }
+    }
     wifi_config.sta.listen_interval = 10;
     const esp_err_t configured = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
     if (configured != ESP_OK) {
+        RecordJoinFailure(selected_ssid_, WifiJoinFailure::Cause::ConfigureFailed, configured, true);
         ESP_LOGW(TAG, "Could not configure selected network: %s", esp_err_to_name(configured));
         ClearSelection();
         StartAutomaticScan();
@@ -324,6 +407,7 @@ void WifiStation::StartSelectedConnection() {
     if (result == ESP_OK) {
         (void)ArmRetryTimer(kJoinTimeoutUs);
     } else {
+        RecordJoinFailure(ssid_, WifiJoinFailure::Cause::StartFailed, result, true);
         ESP_LOGW(TAG, "Could not start selected connection: %s", esp_err_to_name(result));
         connecting_ = false;
         ClearSelection();
@@ -334,18 +418,13 @@ void WifiStation::StartSelectedConnection() {
 void WifiStation::HandleRetryTimer() {
     if (retry_deadline_us_ == 0 || esp_timer_get_time() < retry_deadline_us_) return;
     retry_deadline_us_ = 0;
-    if (manual_disconnect_pending_) {
-        // Hosted can complete a disconnect without forwarding its event.
-        wifi_ap_record_t active = {};
-        if (esp_wifi_sta_get_ap_info(&active) == ESP_OK) {
-            ClearSelection();
-        } else {
-            if (was_connected_ && on_disconnected_) on_disconnected_(WIFI_REASON_ASSOC_LEAVE);
-            StartSelectedConnection();
-        }
+    if (disconnect_deadline_us_) {
+        ContinueDisconnect();
         return;
     }
     if (connecting_) {
+        RecordJoinFailure(ssid_, link_ready_ ? WifiJoinFailure::Cause::DhcpTimeout :
+            WifiJoinFailure::Cause::AssociationTimeout, 0, manual_joining_);
         ESP_LOGW(TAG, "Wi-Fi %s timed out", link_ready_ ? "DHCP" : "association");
         (void)esp_wifi_disconnect();
         connecting_ = false;
@@ -410,6 +489,8 @@ void WifiStation::Stop() {
     
     {
         std::lock_guard<std::mutex> lock(manual_scan_mutex_);
+        join_failure_ = {};
+        manual_failure_ = false;
         cached_scan_results_.clear();
         cached_scan_at_us_ = scan_deadline_us_ = 0;
     }
@@ -441,7 +522,7 @@ void WifiStation::Start() {
     
     // Clear stopped event bit so WaitForConnected works properly
     // Clear scan done bit so Stop() can wait for scan to complete
-    xEventGroupClearBits(event_group_, WIFI_EVENT_STOPPED | WIFI_EVENT_SCAN_DONE_BIT);
+    xEventGroupClearBits(event_group_, WIFI_EVENT_STOPPED | WIFI_EVENT_SCAN_DONE_BIT | WIFI_STATION_STARTED_BIT);
     
     // Create the default WiFi station interface
     station_netif_ = esp_netif_create_default_wifi_sta();
@@ -671,6 +752,7 @@ bool WifiStation::TrySavedConnection(const WifiApRecord& ap_record) {
     wifi_config.sta.listen_interval = 10;
     const esp_err_t configured = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
     if (configured != ESP_OK) {
+        RecordJoinFailure(ssid_, WifiJoinFailure::Cause::ConfigureFailed, configured, false);
         ESP_LOGW(TAG, "Could not configure saved network: %s", esp_err_to_name(configured));
         return false;
     }
@@ -679,6 +761,7 @@ bool WifiStation::TrySavedConnection(const WifiApRecord& ap_record) {
     link_ready_ = false;
     const esp_err_t result = esp_wifi_connect();
     if (result != ESP_OK) {
+        RecordJoinFailure(ssid_, WifiJoinFailure::Cause::StartFailed, result, false);
         ESP_LOGW(TAG, "Could not start saved connection: %s", esp_err_to_name(result));
         return false;
     }
@@ -696,7 +779,13 @@ int8_t WifiStation::GetRssi() {
     wifi_ap_record_t ap_info;
     esp_err_t err = esp_wifi_sta_get_ap_info(&ap_info);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to get AP info: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "Failed to get AP info: %s (0x%x)", esp_err_to_name(err), unsigned(err));
+        if (err == ESP_ERR_WIFI_NOT_CONNECT && !manual_connect_pending_) {
+            // RSSI is already sampled on a five-second cadence. Confirm on the
+            // event loop before allowing normal link recovery to change state.
+            ControlRequest check{this, connect_generation_.load()};
+            (void)esp_event_post(PXA_WIFI_CONTROL_EVENT, kCheckLink, &check, sizeof(check), 0);
+        }
         return 0;
     }
     return ap_info.rssi;
@@ -769,11 +858,13 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
             this_->direct_join_ = this_->TrySavedConnection({saved.front(), 0, {}});
             if (this_->direct_join_) {
                 (void)this_->ArmRetryTimer(kPreferredAssociationTimeoutUs);
+                xEventGroupSetBits(this_->event_group_, WIFI_STATION_STARTED_BIT);
                 return;
             }
             this_->connecting_ = false;
         }
         this_->StartAutomaticScan();
+        xEventGroupSetBits(this_->event_group_, WIFI_STATION_STARTED_BIT);
     } else if (event_id == WIFI_EVENT_SCAN_DONE) {
         // Consume the driver's AP records exactly once. A settings refresh
         // receives the cached list after saved-network selection/retry has
@@ -787,6 +878,11 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
             xEventGroupSetBits(this_->event_group_, WIFI_EVENT_SCAN_DONE_BIT);
         }
     } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        auto* event = static_cast<const wifi_event_sta_disconnected_t*>(event_data);
+        if (!event) return;
+        // A delayed leave for the old AP can arrive after the next join starts.
+        if (event->ssid_len && (event->ssid_len != this_->ssid_.size() ||
+            std::memcmp(event->ssid, this_->ssid_.data(), event->ssid_len) != 0)) return;
         xEventGroupClearBits(this_->event_group_, WIFI_EVENT_CONNECTED);
         {
             std::lock_guard<std::mutex> lock(this_->manual_scan_mutex_);
@@ -797,14 +893,13 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
         // Notify disconnected callback only once when transitioning from connected to disconnected
         bool was_connected = this_->was_connected_;
         this_->was_connected_ = false;
-        wifi_event_sta_disconnected_t* event = static_cast<wifi_event_sta_disconnected_t*>(event_data);
         ESP_LOGI(TAG, "WiFi disconnected, reason: %d", event->reason);
         if (was_connected && this_->on_disconnected_) {
             this_->on_disconnected_(event->reason);
         }
 
         this_->link_ready_ = false;
-        if (this_->manual_disconnect_pending_) {
+        if (this_->disconnect_deadline_us_) {
             this_->StartSelectedConnection();
             return;
         }
@@ -813,8 +908,8 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
             return;
         }
         if (!was_connected && !this_->connecting_) return;
-
         if (this_->direct_join_) {
+            this_->RecordJoinFailure(this_->ssid_, WifiJoinFailure::Cause::Disconnected, event->reason, false);
             this_->direct_join_ = false;
             this_->connecting_ = false;
             if (this_->timer_handle_) (void)esp_timer_stop(this_->timer_handle_);
@@ -831,6 +926,7 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
             this_->connecting_ = true;
             const esp_err_t result = esp_wifi_connect();
             if (result != ESP_OK) {
+                this_->RecordJoinFailure(this_->ssid_, WifiJoinFailure::Cause::StartFailed, result, this_->manual_joining_);
                 ESP_LOGW(TAG, "Could not restart connection: %s", esp_err_to_name(result));
                 this_->connecting_ = false;
                 this_->ClearSelection();
@@ -844,6 +940,8 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
         }
 
         const bool manual = this_->manual_connect_pending_;
+        this_->RecordJoinFailure(this_->ssid_, WifiJoinFailure::Cause::Disconnected,
+                                 event->reason, this_->manual_joining_);
         this_->ClearSelection();
         this_->connecting_ = false;
         if (!this_->connect_queue_.empty()) {
@@ -856,11 +954,11 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
         if (manual) this_->StartAutomaticScan();
         else this_->ScheduleScan();
     } else if (event_id == WIFI_EVENT_STA_CONNECTED) {
-        if (this_->connecting_ && !this_->manual_disconnect_pending_ && event_data != nullptr) {
+        if (this_->connecting_ && !this_->disconnect_deadline_us_ && event_data != nullptr) {
             const auto* event = static_cast<const wifi_event_sta_connected_t*>(event_data);
-            this_->link_ready_ = event->ssid_len == this_->ssid_.size() &&
-                std::memcmp(event->ssid, this_->ssid_.data(), event->ssid_len) == 0;
-            if (this_->link_ready_) {
+            if (event->ssid_len == this_->ssid_.size() &&
+                std::memcmp(event->ssid, this_->ssid_.data(), event->ssid_len) == 0) {
+                this_->link_ready_ = true;
                 // Once associated, allow the normal DHCP timeout.
                 if (this_->direct_join_) (void)this_->ArmRetryTimer(kJoinTimeoutUs);
                 std::lock_guard<std::mutex> lock(this_->manual_scan_mutex_);
@@ -874,7 +972,7 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
 void WifiStation::IpEventHandler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
     auto* this_ = static_cast<WifiStation*>(arg);
     // DHCP for the old link cannot finish a new association.
-    if (this_->manual_disconnect_pending_ ||
+    if (this_->disconnect_deadline_us_ ||
         (this_->connecting_ && !this_->link_ready_)) return;
     if (!this_->connecting_ && !this_->was_connected_) return;
     auto* event = static_cast<ip_event_got_ip_t*>(event_data);
@@ -886,6 +984,13 @@ void WifiStation::IpEventHandler(void* arg, esp_event_base_t event_base, int32_t
     
     if (this_->manual_joining_)
         SsidManager::GetInstance().SetDefaultSsid(this_->ssid_, this_->password_);
+    {
+        std::lock_guard<std::mutex> lock(this_->manual_scan_mutex_);
+        if (!this_->manual_failure_ || this_->ssid_ == this_->join_failure_.ssid) {
+            this_->join_failure_ = {};
+            this_->manual_failure_ = false;
+        }
+    }
     xEventGroupSetBits(this_->event_group_, WIFI_EVENT_CONNECTED);
     if (this_->manual_joining_) this_->ClearSelection();
     if (this_->timer_handle_ != nullptr) (void)esp_timer_stop(this_->timer_handle_);

@@ -51,6 +51,13 @@ extern "C" bool pxa_video_pack_ppa420(const uint8_t *,const uint8_t *,const uint
 #include "pxa_h264_limits.hpp"
 #include "pxa_esp_resource_memory.h"
 #include "esp_jpeg_dec.h"
+#if CONFIG_SOC_JPEG_DECODE_SUPPORTED && CONFIG_SOC_PPA_SUPPORTED
+#include "driver/jpeg_decode.h"
+#include "pxa_video_jpeg_surface.hpp"
+#define PXA_VIDEO_JPEG_DMA 1
+#else
+#define PXA_VIDEO_JPEG_DMA 0
+#endif
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -77,7 +84,11 @@ struct Scope {
 #endif
 const pxa_video_capability_t caps[] = {
     {PXA_VIDEO_H264, PXA_VIDEO_SOFTWARE, 7, 640, 360, 1280, 1280, 1280*720, 512*1024, 5, pxa_video::h264_max_level, 1, 1},
+#if PXA_VIDEO_JPEG_DMA
+    {PXA_VIDEO_MJPEG, PXA_VIDEO_HARDWARE, 0, 1280, 720, 1920, 1920, 1920*1080, 1024*1024, 30, 0, 2, 1},
+#else
     {PXA_VIDEO_MJPEG, PXA_VIDEO_SOFTWARE, 0, 640, 360, 1920, 1920, 1920*1080, 1024*1024, 25, 0, 2, 1},
+#endif
 };
 struct Decoder {
     const pxa_memory_allocator_t *allocator = nullptr;
@@ -85,7 +96,7 @@ struct Decoder {
 #if PXA_USE_ESP_OPENH264
     esp_openh264_dec_handle_t h264 = nullptr;
     bool packed_h264 = false;
-    bool worker_pie = false;
+    bool decode_worker_ready = false;
 #if PXA_ASYNC_OPENH264
     esp_openh264_dec_frame_t picture{};
     bool sample_planes = false;
@@ -128,6 +139,13 @@ struct Decoder {
     bool ppa_disabled = false;
 #endif
     jpeg_dec_handle_t jpeg = nullptr;
+#if PXA_VIDEO_JPEG_DMA
+    jpeg_decoder_handle_t jpeg_dma = nullptr;
+    bool jpeg_dma_unavailable = false;
+    bool jpeg_dma_logged = false;
+    // Three Surface slots and the next decode can each hold one picture.
+    pxa_video::jpeg_surface::Picture *jpeg_pool[4]{}, *jpeg_picture = nullptr;
+#endif
     uint8_t *rgb = nullptr, *rgb_storage = nullptr;
     size_t rgb_capacity = 0;
 #if PXA_P4_ASYNC_VIDEO_PPA
@@ -184,6 +202,71 @@ bool reserve_rgb(const pxa_memory_allocator_t *allocator, size_t bytes,
 bool ensure_rgb(Decoder *d, size_t bytes) {
     return reserve_rgb(d->allocator, bytes, d->rgb_storage, d->rgb, d->rgb_capacity);
 }
+#if PXA_VIDEO_JPEG_DMA
+constexpr unsigned jpeg_direct_pixels = 1280u * 720u;
+
+void release_jpeg_pool(Decoder *d) {
+    for (auto &picture : d->jpeg_pool) {
+        pxa_video::jpeg_surface::Picture::release(picture);
+        picture = nullptr;
+    }
+}
+
+bool ensure_jpeg_engine(Decoder *d) {
+    if (d->jpeg_dma_unavailable) return false;
+    if (d->jpeg_dma) return true;
+    jpeg_decode_engine_cfg_t engine{};
+    engine.timeout_ms = 80;
+    d->jpeg_dma_unavailable = jpeg_new_decoder_engine(&engine, &d->jpeg_dma) != ESP_OK;
+    return !d->jpeg_dma_unavailable;
+}
+
+bool decode_jpeg_dma(Decoder *d, const uint8_t *input, size_t length,
+                     unsigned width, unsigned height, size_t bytes) {
+    // The hardware rounds MCU edges up. Use its direct RGB565 output only
+    // when that stride and row count already match the Video service frame.
+    if (((width | height) & 15) || !ensure_jpeg_engine(d)) return false;
+    using Picture = pxa_video::jpeg_surface::Picture;
+    Picture *picture = nullptr;
+    Picture **available = nullptr;
+    for (auto &entry : d->jpeg_pool) {
+        if (!entry || entry->refs.load(std::memory_order_acquire) == 1) {
+            if (entry && entry->capacity >= bytes) {
+                picture = entry;
+                break;
+            }
+            if (!available) available = &entry;
+        }
+    }
+    if (!picture && available) {
+        Picture::release(*available);
+        picture = *available = Picture::allocate(d->allocator, bytes);
+    }
+    if (!picture) return false;
+    const jpeg_decode_cfg_t config{JPEG_DECODE_OUT_FORMAT_RGB565,
+        JPEG_DEC_RGB_ELEMENT_ORDER_BGR, JPEG_YUV_RGB_CONV_STD_BT601};
+    uint32_t written = 0;
+    const auto result = jpeg_decoder_process(d->jpeg_dma, &config, input, length,
+        reinterpret_cast<uint8_t *>(picture->pixels()), bytes, &written);
+    if (result == ESP_OK && written == bytes) {
+        picture->width = width;
+        picture->height = height;
+        d->jpeg_picture = picture;
+        if (!d->jpeg_dma_logged) {
+            ESP_LOGI("PxaVideo", "JPEG DMA output: %ux%u RGB565", width, height);
+            d->jpeg_dma_logged = true;
+        }
+        return true;
+    }
+    // Keep future frames on the compatible software path after a rejected
+    // stream or DMA failure. The current packet can be decoded there too.
+    d->jpeg_dma_unavailable = true;
+    jpeg_del_decoder_engine(d->jpeg_dma);
+    d->jpeg_dma = nullptr;
+    release_jpeg_pool(d);
+    return false;
+}
+#endif
 #if PXA_P4_ASYNC_VIDEO_PPA
 bool IRAM_ATTR ppa_picture_done(ppa_client_handle_t, ppa_event_data_t *, void *context) {
     BaseType_t woken = pdFALSE;
@@ -247,7 +330,7 @@ bool prepare_ppa_input(Decoder *, unsigned, unsigned, unsigned &, bool);
 #if CONFIG_SOC_PPA_SUPPORTED
 // The SRM scale registers have four fractional bits. Derive both dimensions
 // from one factor so the picture keeps its aspect ratio on rectangular panels.
-bool preferred_size(void *context, uint16_t *width, uint16_t *height) {
+bool preferred_h264_size(void *context, uint16_t *width, uint16_t *height) {
     auto *d = static_cast<Decoder*>(context);
     if (d->index || (d->width & 1) || (d->height & 1)) return false;
 #if CONFIG_IDF_TARGET_ESP32S31
@@ -287,6 +370,12 @@ void set_surface_size(void *context, uint16_t width, uint16_t height) {
     d->sample_planes = width && height && source_pixels >= 640u*360u &&
         ((step && step < 16) || uint64_t(width)*height*3 <= source_pixels);
 #if CONFIG_IDF_TARGET_ESP32S31 && CONFIG_SOC_PPA_SUPPORTED
+#if PXA_KORVO_VIDEO_PPA_UPSCALE
+    // 640x360 fits the panel at exactly 5/4. Let the PPA scale and convert
+    // the decoder planes in one pass, avoiding a full-size RGB intermediate.
+    d->sample_planes |= source_pixels >= 640u*360u && source_pixels <= s31_overlap_pixels &&
+                        step >= 16 && step <= 32;
+#endif
     if (d->sample_planes && step && (!PXA_VIDEO_NATIVE_SURFACE || source_pixels > s31_overlap_pixels)) {
         // Reserve the small shared scratch before the first IDR allocates its DPB.
         unsigned pitch;
@@ -363,6 +452,10 @@ void destroy(void *value) {
     pxa_memory_release(d->yuv_storage);
 #endif
     if (d->jpeg) jpeg_dec_close(d->jpeg);
+#if PXA_VIDEO_JPEG_DMA
+    if (d->jpeg_dma) jpeg_del_decoder_engine(d->jpeg_dma);
+    release_jpeg_pool(d);
+#endif
     PxaCodecMemoryScope audio_scope(d->audio_allocator);
     if (d->aac) esp_aac_dec_close(d->aac);
     pxa_memory_release(d->pcm);
@@ -376,12 +469,15 @@ pxa_status_t initialize_h264(Decoder *d) {
 #if PXA_USE_ESP_OPENH264
     esp_openh264_dec_cfg_t config = ESP_OPENH264_DEC_CFG_DEFAULT();
 #if PXA_ASYNC_OPENH264
-    // Its second stage uses core 1. Keep every SIMD input and drain on the
-    // same core-0 task, including headers supplied through synchronous IO.
-    d->worker_pie = ensure_decode_worker(d);
-    config.enable_pie = d->worker_pie;
+    // Its second stage uses core 1. Keep input and drain on the same core-0
+    // task, including headers supplied through synchronous IO.
+    d->decode_worker_ready = ensure_decode_worker(d);
+    config.enable_pie = d->decode_worker_ready;
 #endif
 #if CONFIG_IDF_TARGET_ESP32P4
+    // The prebuilt PIE reconstruction can corrupt H.264 pictures on P4.
+    // Keep dual-task decoding and the independent PPA presentation path.
+    config.enable_pie = false;
     // The PPA conversion has lower cost on larger frames on this target.
     d->packed_h264 = ((d->width | d->height) & 7) == 0 &&
         uint32_t(d->width) * d->height <= 360u * 480u;
@@ -391,10 +487,26 @@ pxa_status_t initialize_h264(Decoder *d) {
 #endif
     if (d->packed_h264) config.out_fmt = ESP_OPENH264_PIX_FMT_RGB565_LE;
 #if CONFIG_IDF_TARGET_ESP32P4
-    else config.extra_dpb_slots = 1; // PPA may still be reading the previous reference picture.
+    else {
+        // The PPA can retain a picture while the worker returns the next one.
+        // Bound the second slot to 360p-class streams to limit PSRAM use.
+        const uint32_t pixels = uint32_t(d->width) * d->height;
+        config.extra_dpb_slots = d->decode_worker_ready && pixels >= 640u * 360u &&
+                                 pixels <= 256u * 1024u ? 2 : 1;
+    }
 #elif CONFIG_IDF_TARGET_ESP32S31
     const uint32_t pixels = uint32_t(d->width)*d->height;
-    if (pixels >= 640u*360u && pixels <= s31_overlap_pixels) config.extra_dpb_slots = 1;
+    // The presenter owns the previous picture while the worker returns the
+    // next one. Both need a token to overlap conversion with decoding.
+    if (pixels >= 640u*360u && pixels <= s31_overlap_pixels) {
+#if PXA_KORVO_VIDEO_PPA_UPSCALE
+        // Two 800x450 output buffers already overlap panel scanout. A second
+        // retained decoder picture crowds out the first IDR on 16 MiB boards.
+        config.extra_dpb_slots = 1;
+#else
+        config.extra_dpb_slots = 2;
+#endif
+    }
 #endif
     config.mode = PXA_ESP_OPENH264_DECODE_MODE;
     auto error = esp_openh264_dec_new(&config, &d->h264);
@@ -438,6 +550,11 @@ pxa_status_t open_decoder(void *, uint16_t index, uint16_t width, uint16_t heigh
     pxa_status_t status=PXA_STATUS_OK;
     if (!index) status=initialize_h264(d);
     else {
+#if PXA_VIDEO_JPEG_DMA
+        // Reserve the JPEG engine's internal DMA descriptors before the
+        // player opens the audio track and allocates its display resources.
+        if (!((width | height) & 15)) (void)ensure_jpeg_engine(d);
+#endif
         jpeg_dec_config_t config=DEFAULT_JPEG_DEC_CONFIG();
         config.output_type=JPEG_PIXEL_FORMAT_RGB565_LE;
         if (jpeg_dec_open(&config,&d->jpeg) != JPEG_ERR_OK) status=PXA_STATUS_RESOURCE_LIMIT;
@@ -603,6 +720,16 @@ bool render_plane_surface(Decoder *d, const esp_openh264_dec_frame_t &p, uint8_t
 #if PXA_GAMEKIT_VERIFY_NATIVE_OUTPUT
     can_stage = can_stage && pxa_gamekit_native_verified();
 #endif
+#if PXA_KORVO_VIDEO_PPA_UPSCALE
+    // A padded fullscreen surface can feed PPA straight into panel memory.
+    // With a clipped HUD or an unpadded surface, use the existing RGB slot
+    // to avoid allocating a full-panel native readback during normal play.
+    if (step > 16) {
+        pxa_esp_surface_present_info_t info{};
+        can_stage = can_stage && rows == 480 && stride == 1600 &&
+                    pxa_esp_surface_get_present_info(&info) && info.visible && info.unobstructed;
+    }
+#endif
     if (can_stage && pxa_video::native_surface::stage(p,base,stride/2,rows,{x,y,width,height},step)) return true;
 #endif
     // Native staging uses base only to identify the Surface slot. The eager
@@ -654,7 +781,7 @@ bool render_plane_surface(Decoder *d, const esp_openh264_dec_frame_t &p, uint8_t
                  unsigned(width),unsigned(height),unsigned(x),unsigned(y),(unsigned long)stride);
     return true;
 }
-bool render_surface(void *context, uint8_t *base, uint32_t stride, uint16_t rows,
+bool render_h264_surface(void *context, uint8_t *base, uint32_t stride, uint16_t rows,
                     uint16_t x, uint16_t y, uint16_t width, uint16_t height) {
     auto *d = static_cast<Decoder*>(context);
     return render_plane_surface(d,d->picture,base,stride,rows,x,y,width,height);
@@ -799,6 +926,9 @@ constexpr UBaseType_t decode_priority = 5;
 #endif
 
 #if PXA_ASYNC_OPENH264
+pxa_status_t decode(void *value, const uint8_t *data, size_t size, uint64_t pts,
+                    uint32_t flags, pxa_video_frame_t *frame);
+
 void decode_worker(void *value) {
     auto *d = static_cast<Decoder*>(value);
     auto &job = d->async;
@@ -809,9 +939,14 @@ void decode_worker(void *value) {
         if (!(signal & decode_requested)) continue;
         const bool notify_host = job.notify_host;
         job.frame = {};
-        job.result = job.planar ? decode_planar_h264(d, job.input, job.size, job.pts, job.flags, &job.frame, job.surface_planes)
-                                : decode_packed_h264(d, job.input, job.size, job.pts, job.flags, &job.frame);
-        if (job.result) ESP_LOGW("PxaVideo","H264 job failed: status=%d packet=%u",int(job.result),unsigned(job.size));
+        if (d->index) {
+            job.result = decode(d, job.input, job.size, job.pts, job.flags, &job.frame);
+        } else {
+            job.result = job.planar ? decode_planar_h264(d, job.input, job.size, job.pts, job.flags, &job.frame, job.surface_planes)
+                                    : decode_packed_h264(d, job.input, job.size, job.pts, job.flags, &job.frame);
+        }
+        if (job.result) ESP_LOGW("PxaVideo", "%s job failed: status=%d packet=%u",
+            d->index ? "MJPEG" : "H264", int(job.result), unsigned(job.size));
         xSemaphoreGive(job.finished);
         if (notify_host) pxa_host_io_notify();
     }
@@ -826,7 +961,7 @@ bool ensure_decode_worker(Decoder *d) {
     if (!job.finished) return false;
     constexpr auto stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     // The vendor's second H.264 stage is pinned to core 1.
-    if (xTaskCreatePinnedToCoreWithCaps(decode_worker, "pxa_h264", 16384, d,
+    if (xTaskCreatePinnedToCoreWithCaps(decode_worker, d->index ? "pxa_mjpeg" : "pxa_h264", 16384, d,
             decode_priority, &job.worker, 0, stack_caps) == pdPASS) return true;
     vSemaphoreDelete(job.finished);
     job.finished = nullptr;
@@ -862,7 +997,7 @@ pxa_status_t decode(void *value, const uint8_t *data, size_t size, uint64_t pts,
         // A synchronous caller keeps the input alive until completion. When it
         // shares core 1 with the vendor stage, submit the borrowed packet on
         // core 0 so the two stages can run concurrently.
-        if (d->worker_pie || (xPortGetCoreID() == 1 && ensure_decode_worker(d))) {
+        if (d->decode_worker_ready || (xPortGetCoreID() == 1 && ensure_decode_worker(d))) {
             start_decode_job(d, data, size, pts, flags, !packed, false);
             discard_decode(d);
             *frame = d->async.frame;
@@ -955,42 +1090,56 @@ pxa_status_t decode(void *value, const uint8_t *data, size_t size, uint64_t pts,
     const int64_t conversion_started=esp_timer_get_time();
     d->codec_us+=conversion_started-started;
     size_t bytes=size_t(width)*height*2;
-    if (!ensure_rgb(d, bytes)) return PXA_STATUS_RESOURCE_LIMIT;
+    const uint8_t *rgb = nullptr;
 #if !PXA_USE_ESP_OPENH264
     if (!d->index) {
         if (!planes[0] || !planes[1] || !planes[2]) return PXA_STATUS_PROTOCOL_ERROR;
         if (ys<int(width) || cs<int((width+1)/2)) return PXA_STATUS_PROTOCOL_ERROR;
+        if (!ensure_rgb(d, bytes)) return PXA_STATUS_RESOURCE_LIMIT;
         if(!convert_on_ppa(d,planes,width,height,ys,cs))
             pxa_video_convert_rgb565(planes[0],planes[1],planes[2],width,height,ys,cs,d->rgb);
+        rgb = d->rgb;
     } else
 #endif
     {
-        int required=0;
-        if (jpeg_dec_get_outbuf_len(d->jpeg,&required) != JPEG_ERR_OK || required<=0 || size_t(required)>bytes)
-            return PXA_STATUS_UNSUPPORTED;
-        jpeg.outbuf=d->rgb;
-        if (jpeg_dec_process(d->jpeg,&jpeg) != JPEG_ERR_OK) return PXA_STATUS_PROTOCOL_ERROR;
+#if PXA_VIDEO_JPEG_DMA
+        d->jpeg_picture = nullptr;
+        if (decode_jpeg_dma(d, data, size, width, height, bytes)) {
+            rgb = reinterpret_cast<const uint8_t *>(d->jpeg_picture->pixels());
+        } else
+#endif
+        {
+            if (!ensure_rgb(d, bytes)) return PXA_STATUS_RESOURCE_LIMIT;
+            int required=0;
+            if (jpeg_dec_get_outbuf_len(d->jpeg,&required) != JPEG_ERR_OK || required<=0 || size_t(required)>bytes)
+                return PXA_STATUS_UNSUPPORTED;
+            jpeg.outbuf=d->rgb;
+            if (jpeg_dec_process(d->jpeg,&jpeg) != JPEG_ERR_OK) return PXA_STATUS_PROTOCOL_ERROR;
+            rgb = d->rgb;
+        }
     }
     const int64_t ended=esp_timer_get_time();
     d->conversion_us+=ended-conversion_started;
     if (++d->frames%32==0) ESP_LOGI("PxaVideo", "frames=%u codec_ms=%llu conversion_ms=%llu", d->frames,
         (unsigned long long)(d->codec_us/1000),(unsigned long long)(d->conversion_us/1000));
-    *frame={uint16_t(width),uint16_t(height),uint32_t(width)*2,pts,uint64_t(ended-started),d->rgb,bytes};
+    *frame={uint16_t(width),uint16_t(height),uint32_t(width)*2,pts,uint64_t(ended-started),rgb,bytes};
     return PXA_STATUS_OK;
 }
 #if PXA_ASYNC_OPENH264
 pxa_status_t queue_decode(void *value, const uint8_t *data, size_t size,
                           uint64_t pts, uint32_t flags) {
     auto *d = static_cast<Decoder*>(value);
-    if (d->index) return PXA_STATUS_UNSUPPORTED;
+    const bool jpeg = d->index != 0;
+    if (jpeg && !PXA_VIDEO_JPEG_DMA) return PXA_STATUS_UNSUPPORTED;
     auto &job = d->async;
     if (job.active) return PXA_STATUS_BUSY;
     bool planar = !d->packed_h264;
 #if CONFIG_IDF_TARGET_ESP32S31
     planar |= d->sample_planes;
 #endif
-    if (!planar && !ensure_rgb(d, size_t(d->width) * d->height * 2)) return PXA_STATUS_RESOURCE_LIMIT;
-    constexpr size_t input_padding = 64;
+    if (!jpeg && !planar && !ensure_rgb(d, size_t(d->width) * d->height * 2))
+        return PXA_STATUS_RESOURCE_LIMIT;
+    const size_t input_padding = jpeg ? 0 : 64;
     if (size + input_padding > job.capacity) {
         const size_t needed = size + input_padding;
         const size_t initial = std::clamp(size_t(d->width)*d->height/4, size_t(16384), size_t(131072));
@@ -1005,13 +1154,19 @@ pxa_status_t queue_decode(void *value, const uint8_t *data, size_t size,
         }
         if (!job.packet) {
             job.capacity = 0;
-            return PXA_STATUS_RESOURCE_LIMIT;
+            return jpeg ? PXA_STATUS_UNSUPPORTED : PXA_STATUS_RESOURCE_LIMIT;
         }
         job.capacity = capacity;
     }
-    if (!ensure_decode_worker(d)) return PXA_STATUS_RESOURCE_LIMIT;
+    if (!ensure_decode_worker(d)) {
+        if (!jpeg) return PXA_STATUS_RESOURCE_LIMIT;
+        pxa_memory_release(job.packet);
+        job.packet = nullptr;
+        job.capacity = 0;
+        return PXA_STATUS_UNSUPPORTED;
+    }
     if (size) std::memcpy(job.packet, data, size);
-    std::memset(job.packet + size, 0, input_padding);
+    if (input_padding) std::memset(job.packet + size, 0, input_padding);
     start_decode_job(d, job.packet, size, pts, flags, planar, true);
     return PXA_STATUS_OK;
 }
@@ -1022,6 +1177,10 @@ pxa_status_t prepare_and_queue(void *context, const uint8_t *au, size_t bytes, u
     uint16_t width, uint16_t height) {
     auto *d = static_cast<Decoder*>(context);
     if (!d->sample_planes) return PXA_STATUS_UNSUPPORTED;
+#if PXA_KORVO_VIDEO_PPA_UPSCALE
+    // Prepare and release the sole retained picture before queueing the next.
+    return PXA_STATUS_UNSUPPORTED;
+#endif
 #if CONFIG_IDF_TARGET_ESP32S31
     if (uint32_t(d->width)*d->height > s31_overlap_pixels) return PXA_STATUS_UNSUPPORTED;
 #endif
@@ -1117,6 +1276,43 @@ int32_t audio_io(void *value,uint32_t op,uint8_t *data,size_t size) {
     }
     return PXA_STATUS_UNSUPPORTED;
 }
+#if PXA_VIDEO_JPEG_DMA || (PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED)
+bool render_surface(void *context, uint8_t *base, uint32_t stride, uint16_t rows,
+                    uint16_t x, uint16_t y, uint16_t width, uint16_t height) {
+#if PXA_VIDEO_JPEG_DMA
+    auto *d = static_cast<Decoder *>(context);
+    if (d->index)
+        return unsigned(d->width) * d->height <= jpeg_direct_pixels && d->jpeg_picture &&
+            pxa_video::jpeg_surface::stage(*d->jpeg_picture,
+            base, stride, rows, x, y, width, height);
+#endif
+#if PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED
+    return render_h264_surface(context, base, stride, rows, x, y, width, height);
+#else
+    return false;
+#endif
+}
+
+bool preferred_size(void *context, uint16_t *width, uint16_t *height) {
+#if PXA_VIDEO_JPEG_DMA
+    auto *d = static_cast<Decoder *>(context);
+    if (d->index) {
+        if (unsigned(d->width) * d->height > jpeg_direct_pixels ||
+            ((d->width | d->height) & 15) || !pxa_video::native_surface::scaler()) return false;
+        const auto step = pxa_video::native_surface::scale_step(d->width, d->height, *width, *height);
+        *width = d->width * step / 16;
+        *height = d->height * step / 16;
+        return *width && *height;
+    }
+#endif
+#if PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED
+    return preferred_h264_size(context, width, height);
+#else
+    return false;
+#endif
+}
+#endif
+
 const pxa_video_backend_t backend={
     sizeof(backend),nullptr,2,caps,open_decoder,decode,reset,destroy,audio_io,
 #if PXA_ASYNC_OPENH264
@@ -1129,15 +1325,11 @@ const pxa_video_backend_t backend={
 #else
     nullptr,nullptr,nullptr,
 #endif
-#if PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED
+#if PXA_VIDEO_JPEG_DMA || (PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED)
     render_surface,
-#else
-    nullptr,
-#endif
-#if PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED
     preferred_size,
 #else
-    nullptr,
+    nullptr,nullptr,
 #endif
 #if PXA_ASYNC_OPENH264 && CONFIG_SOC_PPA_SUPPORTED
     prepare_and_queue,

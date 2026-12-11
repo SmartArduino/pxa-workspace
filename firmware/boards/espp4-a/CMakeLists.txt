@@ -1,15 +1,26 @@
+idf_build_get_property(espp4_board_id PXA_BOARD_ID)
+if(espp4_board_id STREQUAL "doit-rt-pxa")
+    set(espp4_carrier_requires doit-rt-pxa)
+else()
+    set(espp4_carrier_sources src/espp4_a_camera.cc vendor/gc4023/gc4023.c
+        src/espp4_a_usb.cc src/espp4_a_usb_restart.cc)
+    set(espp4_carrier_includes vendor/gc4023/include vendor/gc4023)
+    set(espp4_carrier_requires esp_driver_cam esp_driver_isp espressif__esp_cam_sensor
+        espressif__esp_sccb_intf esp_hal_usb espressif__esp_tinyusb)
+    set(espp4_carrier_linker LDFRAGMENTS camera.lf)
+endif()
+
 idf_component_register(
-    LDFRAGMENTS camera.lf
+    ${espp4_carrier_linker}
     SRCS src/espp4_a_board.cc src/espp4_a_audio.cc src/espp4_a_panel.c src/espp4_a_surface.cc src/espp4_a_rotation.cc
-        src/espp4_a_sdio.cc src/espp4_a_sd.cc src/espp4_a_camera.cc src/espp4_a_images.cc src/espp4_a_usb.cc src/espp4_a_usb_restart.cc vendor/gc4023/gc4023.c
+        src/espp4_a_sdio.cc src/espp4_a_sd.cc src/espp4_a_images.cc ${espp4_carrier_sources}
     INCLUDE_DIRS include
-    PRIV_INCLUDE_DIRS vendor/gc4023/include vendor/gc4023
+    PRIV_INCLUDE_DIRS ${espp4_carrier_includes}
         "${PXSYS_ROOT}/libpxa/adapters/include"
     PRIV_REQUIRES esp_app_format esp_driver_gpio esp_driver_i2c esp_driver_i2s pxa_render_accel
-        esp_driver_cam esp_driver_isp esp_driver_jpeg esp_driver_ppa esp_driver_dma
-        espressif__esp_cam_sensor espressif__esp_h264 espressif__esp_sccb_intf espressif__esp_new_jpeg
+        esp_driver_jpeg esp_driver_ppa esp_driver_dma espressif__esp_h264 espressif__esp_new_jpeg
         esp_driver_ledc esp_driver_sdmmc esp_driver_uart esp_lcd esp_hw_support esp_timer
-        esp_netif esp_wifi fatfs sdmmc p4_wireless esp_hal_usb espressif__esp_tinyusb
+        esp_netif esp_wifi fatfs sdmmc p4_wireless ${espp4_carrier_requires}
         78__esp-wifi-connect espressif__esp_lcd_touch_st7123
         espressif__esp_codec_dev espressif__esp_lv_decoder espressif__freetype
         pxa pxadb pxa_board_api pxa_board_common pxa_lvgl_memory
@@ -17,6 +28,12 @@ idf_component_register(
 
 target_sources(${COMPONENT_LIB} PRIVATE src/espp4_a_pixels.cc src/espp4_a_pixels.S)
 idf_component_get_property(espp4_video_host pxa COMPONENT_LIB)
+if(espp4_board_id STREQUAL "espp4-a")
+    # Give TLS receive work a time slice alongside the H.264 front end.
+    # Display submission and audio retain higher priorities.
+    set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../components/pxa/src/services/pxa_esp_net.c"
+        TARGET_DIRECTORY ${espp4_video_host} APPEND PROPERTY COMPILE_DEFINITIONS PXA_ESP_NET_TASK_PRIORITY=5)
+endif()
 set_property(SOURCE "${PXSYS_ROOT}/libpxa/src/services/video/video_service.c"
     TARGET_DIRECTORY ${espp4_video_host} APPEND PROPERTY COMPILE_DEFINITIONS
     PXA_VIDEO_COPY_PIXELS=espp4_a_copy_frame PXA_VIDEO_COPY_ROWS=espp4_a_copy_video_rows
@@ -25,8 +42,13 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../components/pxa/src/services
     TARGET_DIRECTORY ${espp4_video_host} APPEND PROPERTY COMPILE_DEFINITIONS
     PXA_SURFACE_COPY_PIXELS=espp4_a_copy_frame)
 target_link_options(${COMPONENT_LIB} INTERFACE
-    "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset"
     "-Wl,--wrap=esp_h264_aligned_malloc" "-Wl,--wrap=esp_h264_aligned_calloc")
+if(espp4_board_id STREQUAL "doit-rt-pxa")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_RT_PXA=1)
+else()
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset")
+endif()
 option(PXA_ESPP4_PIXEL_ACCEL "Use P4 v3 PIE RGB565 pixel primitives" ON)
 option(PXA_ESPP4_NATIVE_UI_DIRECT "Redraw only damaged native LVGL regions between guest frames" ON)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
@@ -100,11 +122,13 @@ endif()
 
 # DPI and CSI share IDF's private dw_gdma0 interrupt group. The board creates
 # DPI on its pinned main task; camera driver setup must stay on that core.
-idf_component_get_property(espp4_board_common pxa_board_common COMPONENT_LIB)
-target_compile_definitions(${espp4_board_common} PRIVATE PXA_BOARD_VISION_PIN_TO_INITIALIZING_CORE=1)
+if(NOT espp4_board_id STREQUAL "doit-rt-pxa")
+    idf_component_get_property(espp4_board_common pxa_board_common COMPONENT_LIB)
+    target_compile_definitions(${espp4_board_common} PRIVATE PXA_BOARD_VISION_PIN_TO_INITIALIZING_CORE=1)
 
-# Diagnostic RAM/DMA proof only. Uses no CSI frame, filesystem or app image.
-option(PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST "Compare synthetic PPA staging and Core image DMA before CSI start" OFF)
-if(PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST=1)
+    # Diagnostic RAM/DMA proof only. Uses no CSI frame, filesystem or app image.
+    option(PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST "Compare synthetic PPA staging and Core image DMA before CSI start" OFF)
+    if(PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST=1)
+    endif()
 endif()

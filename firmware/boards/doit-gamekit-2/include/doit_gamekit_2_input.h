@@ -32,6 +32,7 @@ struct InputActions {
     uint32_t buttons = 0;
     bool home = false, toggle_pointer = false, provision_wifi = false;
     bool back = false, recents = false;
+    bool screenshot = false;
     int volume_delta = 0;
 };
 
@@ -51,14 +52,22 @@ public:
             menu_home_ = false;
             menu_volume_ = false;
             menu_pointer_ = false;
+            menu_screenshot_ = false;
             volume_direction_ = 0;
         }
-        if (menu_down && (buttons & X) && !menu_volume_) {
+        if (menu_down && !menu_home_ && !menu_volume_ && !menu_pointer_ &&
+            !menu_screenshot_ && (buttons & (Y | X | L | R)) == Y && !(previous_system_ & Y)) {
+            result.screenshot = true;
+            menu_screenshot_ = true;
+            consumed_ = Menu | Y;
+        }
+        if (menu_down && (buttons & X) && !menu_volume_ && !menu_screenshot_) {
             if (!menu_pointer_) result.toggle_pointer = true;
             menu_pointer_ = true;
             consumed_ = Menu | X;
         }
-        const uint32_t volume_direction = menu_down && !menu_pointer_ ? buttons & (L | R) : 0;
+        const uint32_t volume_direction = menu_down && !menu_pointer_ && !menu_screenshot_
+            ? buttons & (L | R) : 0;
         if (volume_direction) {
             menu_volume_ = true;
             consumed_ = Menu | L | R;
@@ -68,13 +77,15 @@ public:
             }
         }
         volume_direction_ = volume_direction;
-        if (menu_down && !menu_volume_ && !menu_pointer_ && !menu_home_ && now_ms - menu_since_ >= 600) {
+        if (menu_down && !menu_volume_ && !menu_pointer_ && !menu_screenshot_ && !menu_home_ &&
+            now_ms - menu_since_ >= 600) {
             result.home = true;
             menu_home_ = true;
         }
-        result.recents = was_menu_down && !menu_down && !menu_home_ && !menu_volume_ && !menu_pointer_;
-        previous_system_ = buttons & (Menu | Return);
-        if (menu_down || (was_menu_down && (menu_volume_ || menu_pointer_))) {
+        result.recents = was_menu_down && !menu_down && !menu_home_ && !menu_volume_ &&
+            !menu_pointer_ && !menu_screenshot_;
+        previous_system_ = buttons & (Menu | Return | Y);
+        if (menu_down || (was_menu_down && (menu_volume_ || menu_pointer_ || menu_screenshot_))) {
             result.buttons = 0;
             return result;
         }
@@ -111,5 +122,6 @@ private:
     uint32_t previous_system_ = 0, menu_since_ = 0;
     uint32_t volume_direction_ = 0, volume_since_ = 0;
     bool menu_home_ = false, menu_volume_ = false, menu_pointer_ = false;
+    bool menu_screenshot_ = false;
 };
 }

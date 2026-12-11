@@ -1,0 +1,21 @@
+# Wi-Fi code can execute from flash. Leave shared internal SRAM available
+# for the Bluetooth controller's DMA pools while the display is running.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_SLP_IRAM_OPT=n
+# Bound the station's permanent DMA buffers when both radios are enabled.
+# The receive block-ack window should not exceed the static RX buffer count.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_RX_BA_WIN=4
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_MGMT_SBUF_NUM=8
+CONFIG_ESP_WIFI_STATIC_RX_MGMT_BUFFER=n
+CONFIG_ESP_WIFI_DYNAMIC_RX_MGMT_BUFFER=y
+# The panel uses the SPI driver's default interrupt flags. Allow its ISR
+# to pause during flash writes and use that internal RAM for radio DMA.
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+# Keep decoder assembly in IRAM; execute its C routines from flash and use
+# PSRAM for decode buffers so starting the radio does not depend on free IRAM.
+CONFIG_ESP_OPENH264_PROFILE_BALANCED=n
+CONFIG_ESP_OPENH264_PROFILE_MINIMAL=y

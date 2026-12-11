@@ -3,9 +3,8 @@
 #include <algorithm>
 #include <cstring>
 #include <new>
-#include "driver/ppa.h"
+#include "pxa_video_surface_draw.hpp"
 #include "esp_openh264_dec.h"
-#include "pxa/pxa_esp_surface.h"
 #include "pxa_video_rgb565.hpp"
 #if PXA_GAMEKIT_BOX420_360
 #include "pxa_video_box420.hpp"
@@ -14,7 +13,6 @@ extern "C" bool pxa_video_pack_ppa420(const uint8_t *, const uint8_t *, const ui
     unsigned, unsigned, unsigned, unsigned, uint8_t *, unsigned);
 
 namespace pxa_video::native_surface {
-struct Rect { unsigned x, y, w, h; };
 // The aligned packed pixels follow the header. The Surface owns both until
 // this slot is no longer readable. No address points into the decoder.
 struct alignas(128) Picture {
@@ -22,45 +20,6 @@ struct alignas(128) Picture {
     Rect region;
 };
 static_assert(sizeof(Picture) == 128);
-
-inline ppa_client_handle_t scaler() {
-    // One Host client serves all display leases, including a paused picture
-    // that outlives the decoder. The renderer holds only one Surface lease.
-    static const ppa_client_handle_t client = [] {
-        ppa_client_config_t config{};
-        config.oper_type = PPA_OPERATION_SRM;
-        config.max_pending_trans_num = 1;
-        config.data_burst_length = PPA_DATA_BURST_LENGTH_128;
-        ppa_client_handle_t value = nullptr;
-        return ppa_register_client(&config, &value) == ESP_OK ? value : nullptr;
-    }();
-    return client;
-}
-
-inline Rect rotate_rect(const Rect &r, unsigned width, unsigned height, uint8_t rotation) {
-    switch (rotation) {
-        case 1: return {height-r.y-r.h, r.x, r.h, r.w};
-        case 2: return {width-r.x-r.w, height-r.y-r.h, r.w, r.h};
-        case 3: return {r.y, width-r.x-r.w, r.h, r.w};
-        default: return r;
-    }
-}
-
-inline void clear_borders(const pxa_esp_surface_native_target_t &target, const Rect &r) {
-    // PPA invalidates output cache lines before DMA. Paint the bars afterwards
-    // so the engine cannot discard border pixels that share a cache line.
-    const unsigned stride = target.stride_bytes / sizeof(uint16_t);
-    uint16_t *row = target.pixels;
-    for (unsigned y=0; y<r.y; ++y, row+=stride) std::fill_n(row, target.width, 0);
-    const unsigned right = r.x + r.w;
-    if (r.x || right < target.width) {
-        for (unsigned y=0; y<r.h; ++y, row+=stride) {
-            std::fill_n(row, r.x, 0);
-            std::fill_n(row+right, target.width-right, 0);
-        }
-    } else row += size_t(r.h)*stride;
-    for (unsigned y=r.y+r.h; y<target.height; ++y, row+=stride) std::fill_n(row, target.width, 0);
-}
 
 inline void draw_logical_cpu(const Picture &p, const uint8_t *packed,
                              const pxa_esp_surface_native_target_t &target) {
@@ -83,13 +42,7 @@ inline void draw_logical_cpu(const Picture &p, const uint8_t *packed,
 
 inline bool draw(const void *payload, const pxa_esp_surface_native_target_t *target) {
     const auto &p = *static_cast<const Picture *>(payload);
-    const bool quarter_turn = target->rotation & 1;
-    const unsigned expected_width = quarter_turn ? p.logical_height : p.logical_width;
-    const unsigned expected_height = quarter_turn ? p.logical_width : p.logical_height;
-    if (!target->pixels || target->rotation > 3 || target->width != expected_width ||
-        target->height != expected_height || (target->stride_bytes & 1) ||
-        target->stride_bytes < expected_width*2 ||
-        target->size < size_t(target->stride_bytes)*(expected_height-1)+expected_width*2) return false;
+    if (!valid_target(*target, p.logical_width, p.logical_height)) return false;
     const auto r = rotate_rect(p.region,p.logical_width,p.logical_height,target->rotation);
     const auto *packed = reinterpret_cast<const uint8_t *>(&p+1);
     ppa_srm_oper_config_t op{};
@@ -107,8 +60,6 @@ inline bool draw(const void *payload, const pxa_esp_surface_native_target_t *tar
     op.out.block_offset_x = r.x;
     op.out.block_offset_y = r.y;
     op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
-    constexpr ppa_srm_rotation_angle_t angles[] = {PPA_SRM_ROTATION_ANGLE_0,
-        PPA_SRM_ROTATION_ANGLE_270,PPA_SRM_ROTATION_ANGLE_180,PPA_SRM_ROTATION_ANGLE_90};
     op.rotation_angle = angles[target->rotation];
     op.scale_x = op.scale_y = p.scale_step / 16.0f;
     op.mode = PPA_TRANS_MODE_BLOCKING;

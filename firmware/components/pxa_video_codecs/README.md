@@ -26,7 +26,10 @@ memory defaults below. Existing SDK configurations retain saved settings.
 - ESPP4-A uses `CONFIG_ESP_OPENH264_PROFILE_BALANCED=y`,
   `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` and
   `CONFIG_PXA_RUNTIME_TASK_AFFINITY=1`. Queued packets run on core 0.
-  The prebuilt library's second stage runs on core 1.
+  The prebuilt library's second stage runs on core 1. The Host disables
+  the prebuilt H.264 decoder's PIE reconstruction on ESP32-P4 because it
+  can produce visibly corrupt pictures. Surface presentation still uses
+  the PPA.
 - DOIT GameKit 2 uses the balanced memory profile and flash XIP. Its TLS
   allocator uses PSRAM to leave internal memory for Wi-Fi and LCD DMA. In
   `MAX_SPEED` mode the profiled S31 archive keeps selected CABAC and motion
@@ -153,11 +156,21 @@ workers cannot be created or the first picture cannot start. Joining precedes
 all context/picture teardown, including reset and early close. Public codec calls remain serialized on the runtime
 thread.
 
-MJPEG uses the existing esp_new_jpeg software decoder. Optional AAC-LC ADTS
-audio uses the existing esp_audio_codec decoder with its scoped allocation
-hooks. Their Espressif Modified MIT grants are limited to Espressif products;
-the workspace's binary license and allocation audits still apply. Decoding
-audio only returns PCM. Playback goes through Audio and its permission check.
+On ESP32-P4 and ESP32-S31, MJPEG uses the ESP-IDF JPEG engine for frames with
+16-pixel aligned dimensions. When the asynchronous backend is available, a
+worker owns the compressed packet while the player can feed audio and present
+the previous picture. DMA writes RGB565 into a budgeted picture buffer. Up to
+720p worth of pixels, the decoder can allocate more buffers for a total of
+four so Surface leases can retain the decode output at supported PPA scale
+steps. With the controls hidden, the ESPP4-A presenter scales and
+rotates it into the panel framebuffer in one PPA operation. Screenshots and
+overlays materialize a logical Surface if needed. Hardware scale steps may
+leave a small additional matte. Frames with padded edges and streams
+rejected by the hardware use esp_new_jpeg.
+Optional AAC-LC ADTS audio uses esp_audio_codec with its scoped allocation
+hooks. The esp_new_jpeg and esp_audio_codec Espressif Modified MIT grants
+are limited to Espressif products. Playback goes through Audio and its
+permission check.
 
 Before allocating H.264 reference pictures, the adapter checks every supplied
 SPS for profile, bit depth, chroma, progressive coding, dimensions and level.

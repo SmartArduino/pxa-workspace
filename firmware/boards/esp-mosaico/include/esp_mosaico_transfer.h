@@ -168,11 +168,30 @@ constexpr uint8_t QueuedRowRecovery(uint8_t remaining, bool on_time, uint32_t ro
 template <typename Area>
 uint32_t LatestQueuedRowStart(const TransferPlan<Area>& plan, uint32_t period_us,
                               uint32_t blank_us, bool allow_late) {
-    if (plan.compact || !KnownTeTiming(period_us, blank_us)) return 0;
+    if (!KnownTeTiming(period_us, blank_us)) return 0;
+    // A small UI window can still fit after a queued edge. Use the same
+    // complete-transfer budget as the final pre-DMA admission check.
+    if (plan.compact) {
+        if (!allow_late || plan.deadline_us < plan.budget_us + plan.start_us) return 0;
+        return std::min(period_us - 1, plan.deadline_us - plan.budget_us);
+    }
     if (!allow_late || period_us - blank_us >= kHeight * kRowWireUs) return plan.start_us;
     const uint32_t budget = QueuedRowBudgetUs(plan.area.y2 - plan.area.y1 + 1u);
     if (plan.deadline_us <= budget) return plan.start_us;
     return std::max(plan.start_us, std::min(period_us - 1, plan.deadline_us - budget));
+}
+
+// Recheck the actual wake time even for an edge received while blocked.
+// A full-row writer must leave enough wire time before the next scan.
+template <typename Area>
+bool TransferStartInWindow(const TransferPlan<Area>& plan, int64_t age_us,
+                           uint32_t queued_latest_us) {
+    if (age_us < plan.start_us) return false;
+    if (plan.compact) return age_us <= int64_t(plan.deadline_us) - plan.budget_us;
+    const uint32_t latest = queued_latest_us > plan.start_us ? queued_latest_us :
+        plan.start_us + (queued_latest_us ? 1000 : kFreshTeAgeUs);
+    const uint32_t rows = plan.area.y2 - plan.area.y1 + 1;
+    return age_us <= latest && age_us + rows * kRowWireUs < plan.deadline_us;
 }
 
 // The rectangles have already been clipped to the physical display.
@@ -245,7 +264,8 @@ struct PanelTiming {
 template <typename Area>
 FrameDamage FindFrameDamage(const uint8_t* previous, const uint8_t* next,
                            Area* area, const Area* excluded = nullptr,
-                           const PanelTiming* timing = nullptr) {
+                           const PanelTiming* timing = nullptr,
+                           const Area* hint = nullptr) {
     if (!previous || !next || !area || (excluded && !ValidDisplayArea(*excluded)))
         return FrameDamage::Unavailable;
     int left = kWidth, right = -1;
@@ -267,15 +287,41 @@ FrameDamage FindFrameDamage(const uint8_t* previous, const uint8_t* next,
         } else segment(from, to);
         return changed;
     };
-    int top = 0;
-    while (top < kHeight && !compare(top, 0, kWidth)) ++top;
-    if (top == kHeight) {
+    int top = 0, bottom = kHeight - 1;
+    if (!excluded) {
+        constexpr size_t stride = kWidth * sizeof(uint16_t);
+        constexpr size_t last = kHeight * stride - sizeof(uint16_t);
+        if (std::memcmp(previous, next, sizeof(uint16_t)) &&
+            std::memcmp(previous + last, next + last, sizeof(uint16_t))) {
+            *area = {0, 0, kWidth - 1, kHeight - 1};
+            return FrameDamage::Changed;
+        }
+        // Queue replacement, composition or a stale Guest hint can change
+        // either margin. Skip a margin only after checking the actual pixels.
+        auto equal_rows = [&](int first, int count) {
+            const size_t offset = first * stride;
+            return pxa_render_equal_rgb565(previous + offset, next + offset, count * kWidth);
+        };
+        // Otherwise check contiguous bands, then resolve the exact edge below.
+        constexpr int band = 16;
+        const bool hinted = hint && ValidDisplayArea(*hint);
+        if (hinted && hint->y1 && equal_rows(0, hint->y1))
+            top = hint->y1;
+        else
+            while (bottom - top + 1 >= band && equal_rows(top, band)) top += band;
+        if (hinted && hint->y2 < bottom && top <= hint->y2 &&
+            equal_rows(hint->y2 + 1, bottom - hint->y2))
+            bottom = hint->y2;
+        else
+            while (bottom - top + 1 >= band && equal_rows(bottom - band + 1, band)) bottom -= band;
+    }
+    while (top <= bottom && !compare(top, 0, kWidth)) ++top;
+    if (top > bottom) {
         // Retain normal frame completion/TE ownership without retransmitting
         // a visually identical full frame. This is one minimal aligned window.
         *area = {0, 0, 3, 1};
         return FrameDamage::Unchanged;
     }
-    int bottom = kHeight - 1;
     while (bottom > top && !compare(bottom, 0, kWidth)) --bottom;
     if (timing) {
         // These rows already require at least this width. If it cannot fit

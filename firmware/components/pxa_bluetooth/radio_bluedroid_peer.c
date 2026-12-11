@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "radio.h"
 #include "radio_bluedroid_peer.h"
+#include "hogp.h"
 
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_gattc_api.h"
+#include "esp_gatt_common_api.h"
 #include "pxsys/bluetooth.h"
 #include "pxsys/types.h"
 
@@ -75,6 +77,147 @@ static struct {
     uint8_t type;
 } link;
 
+#if CONFIG_BT_BLE_SMP_ENABLE
+static esp_bt_uuid_t hid_uuid = { .len = ESP_UUID_LEN_16, .uuid.uuid16 = HOGP_SERVICE };
+static struct {
+    bool outgoing;
+    uint8_t type;
+    uint16_t conn, start, end, notify, cccd;
+    esp_bd_addr_t address;
+} hid_peer;
+
+static void remember_gamepad(void)
+{
+    pxa_bt_radio_remember_gamepad(hid_peer.address, hid_peer.type);
+}
+
+static bool secure_gamepad(void)
+{
+    uint8_t auth = ESP_LE_AUTH_REQ_SC_BOND;
+    uint8_t io = ESP_IO_CAP_NONE;
+    uint8_t keys = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
+    uint8_t key_size = 16;
+    bool configured =
+        esp_ble_gap_set_security_param(ESP_BLE_SM_AUTHEN_REQ_MODE, &auth, sizeof(auth)) == ESP_OK &&
+        esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &io, sizeof(io)) == ESP_OK &&
+        esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &keys, sizeof(keys)) == ESP_OK &&
+        esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &keys, sizeof(keys)) == ESP_OK &&
+        esp_ble_gap_set_security_param(ESP_BLE_SM_MAX_KEY_SIZE, &key_size, sizeof(key_size)) == ESP_OK;
+    /* The GATT auth requirement starts security and resumes the read once
+     * encrypted, including when reconnecting with a saved key. */
+    if (configured) pxa_hogp_secured(true);
+    return configured;
+}
+
+static bool read_hid(uint16_t handle, bool map)
+{
+    esp_gatt_if_t interface = atomic_load(&gatt_if);
+    return (map ? esp_ble_gattc_read_char(interface, hid_peer.conn, handle, ESP_GATT_AUTH_REQ_NO_MITM) :
+                  esp_ble_gattc_read_char_descr(interface, hid_peer.conn, handle, ESP_GATT_AUTH_REQ_NO_MITM)) == ESP_OK;
+}
+
+static bool get_hid_descriptors(uint16_t value, uint16_t end)
+{
+    static const uint16_t uuids[] = { HOGP_CCCD, HOGP_REFERENCE };
+    for (unsigned i = 0; i < sizeof(uuids) / sizeof(uuids[0]); ++i) {
+        esp_bt_uuid_t uuid = { .len = ESP_UUID_LEN_16, .uuid.uuid16 = uuids[i] };
+        esp_gattc_descr_elem_t entry;
+        uint16_t count = 1;
+        if (esp_ble_gattc_get_descr_by_char_handle(atomic_load(&gatt_if), hid_peer.conn, value,
+                                                   uuid, &entry, &count) == ESP_GATT_OK &&
+            count && entry.handle > value && entry.handle <= end)
+            pxa_hogp_descriptor(uuids[i], entry.handle);
+    }
+    pxa_hogp_descriptors_done(true);
+    return true;
+}
+
+static bool subscribe_hid(uint16_t value, uint16_t cccd)
+{
+    hid_peer.notify = value;
+    hid_peer.cccd = cccd;
+    return esp_ble_gattc_register_for_notify(atomic_load(&gatt_if), hid_peer.address, value) == ESP_OK;
+}
+
+static void read_cached_hid_characteristics(esp_gatt_if_t interface)
+{
+    static const pxa_hogp_ops_t ops = { secure_gamepad, read_hid, get_hid_descriptors, subscribe_hid, remember_gamepad };
+    if (!hid_peer.start || !pxa_hogp_begin(&ops, hid_peer.end)) return;
+    unsigned offset;
+    for (offset = 0; offset < 64; ++offset) {
+        uint16_t count = 1;
+        esp_gattc_char_elem_t entry;
+        if (esp_ble_gattc_get_all_char(interface, hid_peer.conn, hid_peer.start, hid_peer.end,
+                                      &entry, &count, offset) != ESP_GATT_OK || !count) break;
+        pxa_hogp_characteristic(entry.uuid.len == ESP_UUID_LEN_16 ? entry.uuid.uuid.uuid16 : 0,
+                               entry.char_handle - 1, entry.char_handle,
+                               entry.properties & ESP_GATT_CHAR_PROP_BIT_NOTIFY);
+    }
+    pxa_hogp_characteristics_done(offset < 64);
+}
+
+static void hid_gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
+                           esp_ble_gattc_cb_param_t *param)
+{
+    if (!hid_peer.outgoing) return;
+    switch (event) {
+    case ESP_GATTC_DIS_SRVC_CMPL_EVT:
+        if (param->dis_srvc_cmpl.conn_id == hid_peer.conn && param->dis_srvc_cmpl.status == ESP_GATT_OK) {
+            if (esp_ble_gatt_set_local_mtu(128) != ESP_OK ||
+                esp_ble_gattc_send_mtu_req(interface, hid_peer.conn) != ESP_OK)
+                (void)esp_ble_gattc_search_service(interface, hid_peer.conn, &hid_uuid);
+        }
+        break;
+    case ESP_GATTC_CFG_MTU_EVT:
+        if (param->cfg_mtu.conn_id == hid_peer.conn)
+            (void)esp_ble_gattc_search_service(interface, hid_peer.conn, &hid_uuid);
+        break;
+    case ESP_GATTC_SEARCH_RES_EVT:
+        if (param->search_res.conn_id == hid_peer.conn && !hid_peer.start) {
+            hid_peer.start = param->search_res.start_handle;
+            hid_peer.end = param->search_res.end_handle;
+        }
+        break;
+    case ESP_GATTC_SEARCH_CMPL_EVT:
+        if (param->search_cmpl.conn_id == hid_peer.conn) {
+            if (param->search_cmpl.status != ESP_GATT_OK)
+                pxa_bt_radio_input_changed(PXSYS_BT_INPUT_FAILED);
+            else if (!hid_peer.start)
+                pxa_bt_radio_input_changed(PXSYS_BT_INPUT_UNSUPPORTED);
+            else
+                read_cached_hid_characteristics(interface);
+        }
+        break;
+    case ESP_GATTC_READ_CHAR_EVT:
+    case ESP_GATTC_READ_DESCR_EVT:
+        if (param->read.conn_id == hid_peer.conn) {
+            bool ok = param->read.status == ESP_GATT_OK;
+            pxa_hogp_read(param->read.handle, ok ? param->read.value : NULL,
+                          ok ? param->read.value_len : 0, ok);
+        }
+        break;
+    case ESP_GATTC_REG_FOR_NOTIFY_EVT:
+        if (param->reg_for_notify.handle == hid_peer.notify) {
+            uint8_t enabled[] = {1, 0};
+            if (param->reg_for_notify.status != ESP_GATT_OK ||
+                esp_ble_gattc_write_char_descr(interface, hid_peer.conn, hid_peer.cccd,
+                    sizeof(enabled), enabled, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NO_MITM) != ESP_OK)
+                pxa_hogp_subscribed(false);
+        }
+        break;
+    case ESP_GATTC_WRITE_DESCR_EVT:
+        if (param->write.conn_id == hid_peer.conn && param->write.handle == hid_peer.cccd)
+            pxa_hogp_subscribed(param->write.status == ESP_GATT_OK);
+        break;
+    case ESP_GATTC_NOTIFY_EVT:
+        if (param->notify.conn_id == hid_peer.conn)
+            pxa_hogp_input(param->notify.handle, param->notify.value, param->notify.value_len);
+        break;
+    default: break;
+    }
+}
+#endif
+
 static void link_down(const uint8_t *address, bool physical, bool cancelled, esp_err_t status)
 {
     uint8_t type;
@@ -88,6 +231,10 @@ static void link_down(const uint8_t *address, bool physical, bool cancelled, esp
     }
     portEXIT_CRITICAL(&link_lock);
     if (ours) {
+#if CONFIG_BT_BLE_SMP_ENABLE
+        hid_peer.outgoing = false;
+        pxa_hogp_reset();
+#endif
         pxa_bt_radio_link_changed(address, type, false, status);
         xEventGroupSetBits(events, LINK_DONE);
     }
@@ -128,7 +275,17 @@ static void connected(struct gattc_connect_evt_param *peer)
     }
     portEXIT_CRITICAL(&link_lock);
     if (accept) {
+#if CONFIG_BT_BLE_SMP_ENABLE
+        memset(&hid_peer, 0, sizeof(hid_peer));
+        hid_peer.outgoing = peer->link_role == 0;
+        hid_peer.type = type;
+        hid_peer.conn = peer->conn_id;
+        memcpy(hid_peer.address, peer->remote_bda, sizeof(hid_peer.address));
+#endif
         pxa_bt_radio_link_changed(peer->remote_bda, type, true, ESP_OK);
+#if CONFIG_BT_BLE_SMP_ENABLE
+        if (hid_peer.outgoing) pxa_bt_radio_input_changed(PXSYS_BT_INPUT_CONFIGURING);
+#endif
     } else if (!duplicate) {
         esp_err_t err = esp_ble_gap_disconnect(peer->remote_bda);
         if (cancelled && err != ESP_OK) {
@@ -150,6 +307,9 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
         break;
     }
     if (interface != atomic_load(&gatt_if)) return;
+#if CONFIG_BT_BLE_SMP_ENABLE
+    hid_gatt_event(event, interface, param);
+#endif
     switch (event) {
     case ESP_GATTC_CONNECT_EVT:
         connected(&param->connect);
@@ -202,6 +362,13 @@ void pxa_bt_peer_ble_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t 
     case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
         complete(ADV_STOPPED, param->adv_stop_cmpl.status == ESP_BT_STATUS_SUCCESS);
         break;
+#if CONFIG_BT_BLE_SMP_ENABLE
+    case ESP_GAP_BLE_SEC_REQ_EVT:
+        if (hid_peer.outgoing && hid_peer.start &&
+            !memcmp(hid_peer.address, param->ble_security.ble_req.bd_addr, sizeof(hid_peer.address)))
+            (void)esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
+        break;
+#endif
     default:
         break;
     }
@@ -247,8 +414,9 @@ static esp_err_t set_ble_visible(bool visible)
     return err;
 }
 
-esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type)
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type, bool background)
 {
+    (void)background;
     if (!address || addr_type > BLE_ADDR_TYPE_RPA_RANDOM) return ESP_ERR_INVALID_ARG;
     if (!events || timed_out || atomic_load(&advertising)) return ESP_ERR_INVALID_STATE;
     esp_err_t err = register_gatt();
@@ -308,8 +476,9 @@ void pxa_bt_peer_ble_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t 
 
 static esp_err_t set_ble_visible(bool visible) { return visible ? ESP_ERR_NOT_SUPPORTED : ESP_OK; }
 
-esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type)
+esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t addr_type, bool background)
 {
+    (void)background;
     (void)address;
     (void)addr_type;
     return ESP_ERR_NOT_SUPPORTED;
@@ -385,5 +554,9 @@ void pxa_bt_peer_reset(EventGroupHandle_t group)
     atomic_store(&accepting, false);
     atomic_store(&advertising, false);
     link.state = IDLE;
+#if CONFIG_BT_BLE_SMP_ENABLE
+    hid_peer.outgoing = false;
+    pxa_hogp_reset();
+#endif
 #endif
 }

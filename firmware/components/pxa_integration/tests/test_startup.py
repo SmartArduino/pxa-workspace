@@ -52,7 +52,7 @@ template <typename... Args> void IgnoreLog(Args&&...) {}
 struct lv_font_t { const lv_font_t* fallback; unsigned line_height; };
 struct lv_display_t { unsigned dpi = 130; } panel;
 unsigned requested_dpi, last_pixels, host_calls, shell_calls, profile_reads;
-unsigned initialize_calls, mounted_calls, lock_depth;
+unsigned initialize_calls, mounted_calls, lock_depth, initial_frames;
 unsigned media_queries, media_selections;
 bool display_available, host_success, initialized, mounted;
 bool media_selected, media_select_success=true;
@@ -125,6 +125,8 @@ bool pxa_host_initialize() {
 }
 void ShowStartupRecovery(const pxa_board_port_t*) {}
 void LoadUserPreferences() {}
+void ShowInitialFrame(void*) { assert(shell_calls==1 && !lock_depth); ++initial_frames; }
+bool ConfigureDiagnostics(void*) { assert(initial_frames==1); return true; }
 bool lvgl_port_lock(unsigned) { return true; }
 void lvgl_port_unlock() {}
 bool CreateSystem(const pxa_board_port_t*,const pxa_product_profile_t*,
@@ -151,7 +153,7 @@ namespace pxadb {
 esp_err_t Start() { ++pxadb_starts; return ESP_OK; }
 void Stop() {}
 }
-bool pxa_host_start_runtime() { assert(shell_calls==1); return true; }
+bool pxa_host_start_runtime() { assert(shell_calls==1 && initial_frames==1); return true; }
 extern "C" void pxa_integration_stop() { g_system=nullptr; }
 // STARTUP
 int main() {
@@ -162,13 +164,13 @@ int main() {
         for(bool early : {false,true}) {
           for(unsigned media_case : {0u,1u,2u}) {
             requested_dpi=dpi; panel.dpi=130; g_system=nullptr;
-            host_calls=shell_calls=profile_reads=initialize_calls=mounted_calls=lock_depth=0;
+            host_calls=shell_calls=profile_reads=initialize_calls=mounted_calls=lock_depth=initial_frames=0;
             media_queries=media_selections=0;
             media_selected=media_case==0; media_select_success=media_case==1;
             display_available=host_success=true; initialized=mounted=clock_ready=false; font_pixels.clear();
             pxadb_enabled=early;
             pxadb_starts=0;
-            board={nullptr,early,initialize,display,profile,nullptr,nullptr,nullptr,nullptr,nullptr};
+            board={nullptr,early,initialize,display,profile,nullptr,nullptr,nullptr,ShowInitialFrame,ConfigureDiagnostics};
             pxa_product_profile_t product{sizeof(pxa_product_profile_t),true};
             assert(pxa_integration_start(&product));
             assert(pxadb_starts==unsigned(pxadb_enabled));
@@ -185,12 +187,12 @@ int main() {
     host_success=true; clock_success=false; host_calls=shell_calls=0;
     assert(!pxa_integration_start(&product) && host_calls==0 && shell_calls==0);
     clock_success=true; initialized=mounted=clock_ready=false;
-    host_calls=shell_calls=profile_reads=initialize_calls=mounted_calls=0;
+    host_calls=shell_calls=profile_reads=initialize_calls=mounted_calls=initial_frames=0;
     product.mount_storage=false;
     assert(pxa_integration_start(&product));
     assert(clock_ready && !mounted && mounted_calls==0 && initialize_calls==1);
     assert(lock_depth==0);
-    std::puts("Production startup/font loader: density before fonts, both mount orders, clock before Host, optional storage and failures passed");
+    std::puts("Production startup/font loader: density, mount orders, clock, runtime after shell attachment, optional storage and failures passed");
 }
 '''
 

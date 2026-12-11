@@ -36,7 +36,8 @@ class UsbKeepAwake:
         try:
             vendor = int((self.device/'idVendor').read_text().strip(), 16)
             product = int((self.device/'idProduct').read_text().strip(), 16)
-            if (vendor, product) not in ((0x303a, 0x0020), (0x303a, 0x4001)):
+            # Application CDC, ESP32-P4 ROM and ESP32-S31 ROM respectively.
+            if vendor != 0x303a or product not in (0x4001, 0x0012, 0x0020):
                 self.close_fd()
                 return
             token = (int((self.device/'busnum').read_text()),

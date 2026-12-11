@@ -107,4 +107,18 @@ int main() {
     assert(game_keys.Update(X, 9002, false).buttons == 0);
     (void)game_keys.Update(0, 9003, false);
     assert(game_keys.Update(X, 9004, false).buttons == X);
+
+    Shortcuts capture;
+    assert(!capture.Update(Menu, 0, false).screenshot);
+    const auto shot = capture.Update(Menu | Y, 30, false);
+    assert(shot.screenshot && shot.buttons == 0 && !shot.home && !shot.recents);
+    assert(!capture.Update(Menu | Y, 500, false).screenshot);
+    assert(!capture.Update(Menu | Y | L, 650, false).volume_delta);
+    assert(!capture.Update(Menu, 660, false).home);
+    assert(!capture.Update(Menu | Y, 700, false).screenshot);
+    assert(!capture.Update(Y, 701, false).recents);
+    assert(capture.Update(Y, 702, false).buttons == 0);
+    (void)capture.Update(0, 703, false);
+    assert(capture.Update(Y, 710, false).buttons == Y);
+    assert(!capture.Update(Menu | Y, 720, false).screenshot);
 }
