@@ -1,5 +1,6 @@
 #undef NDEBUG
 #include <cassert>
+#include <cstddef>
 #include <deque>
 #include <vector>
 #include <cstring>
@@ -281,7 +282,7 @@ int main(){
     const auto mixer=budget_stats(owners[2]);
     assert(mixer.charged[0] == pxa_memory_allocation_bytes(sizeof(PxaAudioOutput::RuntimeStorage)) +
                                   pxa_memory_allocation_bytes(kOutputTaskStackBytes));
-    assert(mixer.charged[1] == 3*pxa_memory_allocation_bytes(32));
+    assert(mixer.charged[1] == 3*pxa_memory_allocation_bytes(32 + alignof(std::max_align_t)));
     size_t available_external=limits[1]-mixer.charged[1];
     assert(a.Initialize(write_pcm,nullptr) && created_tasks == 1);
     char root[]="/tmp/pxa-audio-output.XXXXXX";assert(mkdtemp(root));

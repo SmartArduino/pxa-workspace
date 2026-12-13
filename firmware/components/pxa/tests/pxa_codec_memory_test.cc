@@ -1,6 +1,7 @@
 #undef NDEBUG
 #include "pxa_codec_memory.h"
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,7 +35,16 @@ int main() {
         PxaCodecMemoryScope scope(&a[0]);
         assert(!media_lib_module_calloc("overflow", SIZE_MAX, 2));
         assert(!media_lib_module_calloc("zero", 0, 123));
+        assert(!media_lib_module_malloc("overflow", SIZE_MAX));
+        assert(!media_lib_module_realloc("foreign", &budget, 64));
+        media_lib_free(&budget);
+        auto *temporary = media_lib_module_realloc("fresh", nullptr, 64);
+        assert(temporary);
+        assert(!media_lib_module_realloc("zero", temporary, 0));
+        media_lib_free(temporary);
         memory = media_lib_module_calloc("test", 16, 16); assert(memory);
+        media_lib_free(static_cast<unsigned char *>(memory) + 1);
+        assert(!media_lib_module_realloc("overflow", memory, SIZE_MAX));
         for (unsigned i = 0; i < 256; ++i) assert(static_cast<unsigned char *>(memory)[i] == 0);
         std::memset(memory, 42, 256);
         {
@@ -56,7 +66,7 @@ int main() {
         assert(!media_lib_module_malloc("temporary cap", 1024));
         pxa_memory_stats_t stats;
         assert(!pxa_memory_budget_stats(&budget, 0, &stats));
-        assert(stats.by_kind[PXA_MEMORY_TEMPORARY][1] == pxa_memory_allocation_bytes(512));
+        assert(stats.by_kind[PXA_MEMORY_TEMPORARY][1] == pxa_memory_allocation_bytes(512 + alignof(std::max_align_t)));
         assert(stats.temporary_peak[1] <= config.temporary_limit[1]);
     }
     // Free does not consult current task/owner. The old owner remains charged

@@ -2402,6 +2402,7 @@ bool SendCaptureFrames(unsigned long sequence, const uint8_t* bytes,
                  static_cast<unsigned>(byte_count), sha256);
     }
     if (!SendFrame(sequence, "META", metadata)) return false;
+    int64_t last_yield_us = esp_timer_get_time();
     for (size_t offset = 0; offset < byte_count;
          offset += kScreenshotChunkSize) {
         const size_t count =
@@ -2422,6 +2423,10 @@ bool SendCaptureFrames(unsigned long sequence, const uint8_t* bytes,
             static_cast<size_t>(chunk_length) >= sizeof(chunk) ||
             !SendFrame(sequence, "DATA", chunk))
             return false;
+        if (esp_timer_get_time() - last_yield_us >= 20000) {
+            vTaskDelay(1);
+            last_yield_us = esp_timer_get_time();
+        }
     }
     return SendFrame(sequence, "OK", "");
 }

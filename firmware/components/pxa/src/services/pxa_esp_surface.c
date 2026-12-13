@@ -1514,7 +1514,7 @@ static uint32_t raster_capabilities(void) {
            PXA_RASTER_CAP_SPRITE_PALETTE_RAMP |
            PXA_RASTER_CAP_SPRITE_TEXEL_ALPHA |
            PXA_RASTER_CAP_PAINTER_PERSPECTIVE |
-           PXA_RASTER_CAP_PAINTER_DEPTH;
+           PXA_RASTER_CAP_PAINTER_DEPTH | PXA_RASTER_CAP_REGION_UPLOAD;
 }
 
 static void *allocate_raster_resource(void *context, size_t size) {
@@ -1547,37 +1547,48 @@ static pxa_status_t raster_upload_surface(void *context,
         (pxa_esp_surface_t *)(uintptr_t)provider_surface;
     pxa_raster_asset_t *replacement = NULL;
     pxa_raster_asset_t *previous = NULL;
+    pxa_raster_asset_t *base;
+    pxa_raster_upload_view_t upload;
     pxa_status_t status;
     int destroy;
     (void)context;
     if (surface == NULL || bytes == NULL) return PXA_STATUS_INVALID_ARGUMENT;
+    status = pxa_raster_decode_upload(bytes, size, &upload);
+    if (status != PXA_STATUS_OK) return status;
     taskENTER_CRITICAL(&g_surface_lock);
     if (surface->magic != PXA_ESP_SURFACE_MAGIC || surface->closing ||
         (surface->flags & PXA_ESP_SURFACE_FLAG_GAME_RENDER) == 0) {
         taskEXIT_CRITICAL(&g_surface_lock);
         return PXA_STATUS_BAD_STATE;
     }
+    if (pxa_raster_bindings_try_patch_exclusive_locked(&surface->raster_bindings, &upload)) {
+        taskEXIT_CRITICAL(&g_surface_lock);
+        return PXA_STATUS_OK;
+    }
     ++surface->writer_active;
+    base = pxa_raster_upload_base(&surface->raster_bindings, &upload);
+    pxa_raster_asset_retain(base);
     taskEXIT_CRITICAL(&g_surface_lock);
 
-    pxa_raster_upload_view_t upload;
-    status = pxa_raster_decode_upload(bytes, size, &upload);
-    if (status == PXA_STATUS_OK) {
-        unsigned cls = upload.kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8
-            ? PXA_MEMORY_EXTERNAL : PXA_MEMORY_INTERNAL;
-        status = pxa_raster_asset_from_upload(bytes, size, allocate_raster_resource,
-            free_raster_resource, (void *)&surface->raster_allocators[cls],
-            &replacement);
-    }
+    unsigned cls = (upload.kind == PXA_RASTER_UPLOAD_TEXTURE_INDEX8 ||
+                    upload.kind == PXA_RASTER_UPLOAD_TEXTURE_REGION)
+        ? PXA_MEMORY_EXTERNAL : PXA_MEMORY_INTERNAL;
+    status = pxa_raster_asset_from_upload_with_base(bytes, size, base,
+        allocate_raster_resource, free_raster_resource,
+        (void *)&surface->raster_allocators[cls], &replacement);
     taskENTER_CRITICAL(&g_surface_lock);
     if (surface->closing) status = PXA_STATUS_CANCELLED;
+    else if (status == PXA_STATUS_OK &&
+             base != pxa_raster_upload_base(&surface->raster_bindings, &upload))
+        status = PXA_STATUS_WOULD_BLOCK;
     if (status == PXA_STATUS_OK)
         previous = pxa_raster_bindings_replace(&surface->raster_bindings,
-                                                bytes[9], replacement);
+                                                upload.slot, replacement);
     --surface->writer_active;
     destroy = surface->closing && !surface->writer_active &&
               !surface->acquire_active;
     taskEXIT_CRITICAL(&g_surface_lock);
+    pxa_raster_asset_release(base);
     pxa_raster_asset_release(previous);
     pxa_raster_asset_release(replacement);
     if (destroy) destroy_surface(surface);
@@ -1612,6 +1623,7 @@ static pxa_status_t raster_submit_surface(void *context,
     pxa_raster_bindings_t dropped_bindings;
     pxa_raster_target_t target;
     pxa_raster_draw_list_view_t list;
+    pxa_raster_rejection_t rejection = {0};
     pxa_status_t status;
     uint8_t *mailbox;
     uint8_t *replacement = NULL;
@@ -1717,13 +1729,13 @@ static pxa_status_t raster_submit_surface(void *context,
                                       replacement);
             mailbox = replacement;
             memcpy(mailbox, bytes, size);
-            status = pxa_raster_validate_draw_list(
-                mailbox, size, &target, &resources, &list);
+            status = pxa_raster_validate_draw_list_detailed(
+                mailbox, size, &target, &resources, &list, &rejection);
         }
     } else {
         memcpy(mailbox, bytes, size);
-        status = pxa_raster_validate_draw_list(mailbox, size, &target,
-                                               &resources, &list);
+        status = pxa_raster_validate_draw_list_detailed(mailbox, size, &target,
+                                                       &resources, &list, &rejection);
     }
     if (status == PXA_STATUS_OK)
         pxa_raster_bindings_prune_for_draw(&bindings, &list);
@@ -1742,6 +1754,8 @@ static pxa_status_t raster_submit_surface(void *context,
     }
     if (status != PXA_STATUS_OK ||
         list.frame_id <= surface->last_frame_id) {
+        if (status == PXA_STATUS_OK) rejection.reason = PXA_RASTER_REJECT_STALE;
+        if (rejection.reason) surface->raster_telemetry.last_rejection = rejection;
         ++surface->raster_telemetry.rejected_lists;
         taskEXIT_CRITICAL(&g_surface_lock);
         pxa_raster_bindings_release(&bindings);
@@ -2628,13 +2642,17 @@ static bool render_raster_draw(pxa_esp_surface_t *borrowed_surface,
 
     pxa_raster_bindings_view(&bindings, raster_capabilities(), &resources);
     if (borrowed_bytes != NULL) {
-        pxa_status_t status = pxa_raster_validate_draw_list(
-            borrowed_bytes, borrowed_size, &target, &resources, &list);
+        pxa_raster_rejection_t rejection;
+        pxa_status_t status = pxa_raster_validate_draw_list_detailed(
+            borrowed_bytes, borrowed_size, &target, &resources, &list, &rejection);
         taskENTER_CRITICAL(&g_surface_lock);
         if (surface->closing) status = PXA_STATUS_CANCELLED;
-        else if (status == PXA_STATUS_OK && list.frame_id <= surface->last_frame_id)
+        else if (status == PXA_STATUS_OK && list.frame_id <= surface->last_frame_id) {
             status = PXA_STATUS_BAD_STATE;
+            rejection.reason = PXA_RASTER_REJECT_STALE;
+        }
         if (status != PXA_STATUS_OK) {
+            if (rejection.reason) surface->raster_telemetry.last_rejection = rejection;
             ++surface->raster_telemetry.rejected_lists;
             g_materialize_active = false;
             --surface->writer_active;
