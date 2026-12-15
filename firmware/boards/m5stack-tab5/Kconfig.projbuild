@@ -1,0 +1,50 @@
+menu "M5Stack Tab5"
+
+config PXA_TAB5_DENSITY_DPI
+    int "UI density (dpi)"
+    range 160 480
+    default 320
+    help
+        Logical density reported to the system UI and to apps. The 5-inch
+        720x1280 panel is about 294 dpi; 320 gives phone-sized controls.
+
+config PXA_TAB5_SD_CLOCK_KHZ
+    int "TF card clock (kHz)"
+    range 400 40000
+    default 20000
+    help
+        The TF slot shares the ESP32-P4 SDMMC controller with the ESP32-C6
+        radio link. Lower this if a card reports CRC errors; 40000 selects
+        high-speed mode.
+
+config PXA_TAB5_GT911_INT_DRIVE_LOW
+    bool "Hold the GT911 interrupt line low"
+    default n
+    help
+        Applies to units with the ILI9881C panel and GT911 touch only. Touch
+        reports are polled and the interrupt line is left as an input, as in
+        the vendor firmware. Espressif's board support package instead drives
+        the line low after start-up. Enable this if touch does not respond.
+
+config PXA_TAB5_EXT_5V
+    bool "Power the external 5 V output"
+    default y
+    help
+        Enables the 5 V rail of the Grove, M5-Bus and expansion headers at
+        start-up, as the vendor firmware does.
+
+config PXA_TAB5_USB_A_5V
+    bool "Power the USB-A port"
+    default y
+    help
+        Enables the USB-A port's 5 V supply at start-up, as the vendor
+        firmware does. This firmware has no USB host function.
+
+config PXA_TAB5_QUICK_CHARGE
+    bool "Fast battery charging"
+    default y
+    help
+        Selects the charger's higher current step, as the vendor firmware
+        does. Disable for a slower charge.
+
+endmenu

@@ -65,6 +65,8 @@ tools/firmware.sh doit-gamekit-2 build
 | `sensecap-watcher` | ESP32-S3，412×412 圆屏与旋钮 | [SenseCAP Watcher](firmware/boards/sensecap-watcher/README.md) |
 | `pai-touch` | ESP32-S3，296×240，触摸与音频 | [Pai Touch](firmware/boards/pai-touch/README.zh-CN.md) |
 | `epdiy-v7` | ESP32-S3，定制 40-pin 墨水屏接线 | [EPDiy V7 适配范围](firmware/boards/epdiy-v7/README.md) |
+| `m5stack-tab5` | ESP32-P4，720×1280 DSI 屏，ESP32-C6 Wi-Fi；尚未真机验证 | [M5Stack Tab5](firmware/boards/m5stack-tab5/README.zh-CN.md) |
+| `lilygo-t-deck` | ESP32-S3，320×240，触摸、键盘与轨迹球；尚未真机验证 | [LilyGo T-Deck](firmware/boards/lilygo-t-deck/README.zh-CN.md) |
 
 更多板级实现见 [firmware/boards](firmware/boards/)。`doit-gamekit`、`doit-gamekit-1` 已停止维护和新固件发布，保留历史源码。
 

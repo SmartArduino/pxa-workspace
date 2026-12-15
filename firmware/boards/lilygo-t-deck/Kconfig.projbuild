@@ -1,0 +1,126 @@
+menu "LilyGo T-Deck"
+
+config PXA_TDECK_TOUCH
+    bool "GT911 capacitive touch"
+    default y
+    help
+        Poll the GT911 on the shared I2C bus (SDA GPIO18, SCL GPIO8). The
+        controller answers at 0x5D or 0x14 depending on how its interrupt
+        line settled at power-up; both addresses are probed. Disable for
+        T-Deck units sold without the touch panel.
+
+config PXA_TDECK_TOUCH_I2C_HZ
+    int "Touch I2C clock (Hz)"
+    range 100000 400000
+    default 100000
+    help
+        The keyboard on the same bus runs at 100 kHz. Raising this to 400000
+        shortens touch reads if a particular unit tolerates it.
+
+config PXA_TDECK_TRACKBALL_STEP_EDGES
+    int "Trackball sensor edges per navigation step"
+    range 1 8
+    default 2
+    help
+        The hall sensors emit several edges per ball movement. Raise the
+        value when focus jumps too far, lower it when rolling feels sluggish.
+
+config PXA_TDECK_BATTERY_UPPER_KOHM
+    int "Battery divider upper resistor (kohm)"
+    range 1 1000
+    default 100
+
+config PXA_TDECK_BATTERY_LOWER_KOHM
+    int "Battery divider lower resistor (kohm)"
+    range 1 1000
+    default 100
+    help
+        The battery reaches GPIO4 through a 100k/100k divider.
+
+config PXA_TDECK_BATTERY_GAIN_PERMILLE
+    int "Battery voltage correction gain (per mille)"
+    range 500 1500
+    default 1055
+    help
+        Multiply the restored divider voltage by this value divided by 1000,
+        then add the offset below. Units in the field read about 5 % low
+        with the nominal divider, which 1055 corrects; use 1000 if yours
+        reads high against a multimeter.
+
+config PXA_TDECK_BATTERY_OFFSET_MV
+    int "Battery voltage correction offset (mV)"
+    range -1000 1000
+    default 0
+
+config PXA_TDECK_LCD_PSRAM_DMA_DIRECT
+    bool "Send aligned output frames directly from PSRAM"
+    default n
+    help
+        Use SPI DMA on the cache-aligned PSRAM output frame, without internal
+        bounce copies. On ESP32-S3 a PSRAM cache miss during a transfer can
+        abort it, so the default sends four-line internal bounce buffers.
+
+config PXA_TDECK_LCD_CLOCK_HZ
+    int "LCD SPI clock (Hz)"
+    range 10000000 80000000
+    default 40000000
+    help
+        40 MHz is the vendor setting. The SD card and the LoRa radio share
+        these wires, so 80 MHz works only on some units.
+
+config PXA_TDECK_LCD_FLIP_180
+    bool "Rotate landscape orientation by 180 degrees"
+    default n
+    help
+        The panel keeps native 240x320 addressing (MADCTL MV/MX/MY cleared).
+        Default software rotation is 270 degrees, which puts the keyboard
+        below the screen; select 90 degrees instead. The touch coordinate
+        transform changes together with the display.
+
+config PXA_TDECK_LCD_INVERT
+    bool "Invert LCD colors"
+    default y
+    help
+        The T-Deck IPS panel needs inversion. Disable if colors look negative.
+
+config PXA_TDECK_LCD_BGR
+    bool "Use BGR panel color order"
+    default n
+    help
+        Enable if red and blue are swapped.
+
+config PXA_TDECK_LCD_GAMMA_CURVE
+    int "Panel gamma curve (GAMSET)"
+    range 0 8
+    default 0
+    help
+        0 keeps the panel default. Some T-Deck Plus panels look washed out
+        until curve 2 is selected. Valid curves are 1, 2, 4 and 8.
+
+config PXA_TDECK_LCD_X_GAP
+    int "Native portrait panel X offset (pixels)"
+    range 0 80
+    default 0
+
+config PXA_TDECK_LCD_Y_GAP
+    int "Native portrait panel Y offset (pixels)"
+    range 0 80
+    default 0
+
+config PXA_TDECK_SD_CLOCK_KHZ
+    int "SD card SPI clock (kHz)"
+    range 400 40000
+    default 20000
+    help
+        The card shares the SPI bus with the display. A card that fails at
+        this speed is retried once at 800 kHz, the vendor's setting.
+
+config PXA_TDECK_DENSITY_DPI
+    int "Display density (DPI)"
+    range 80 500
+    default 143
+    help
+        Approximately 143 DPI for the 2.8 inch 320x240 panel.
+        Keep the simulator profile at the same density.
+
+endmenu

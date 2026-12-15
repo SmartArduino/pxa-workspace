@@ -63,6 +63,8 @@ Each board uses its own `build/firmware/<board>/`. Follow its guide for first in
 | `sensecap-watcher` | ESP32-S3, 412×412 round display and rotary control | [SenseCAP Watcher](firmware/boards/sensecap-watcher/README.md) |
 | `pai-touch` | ESP32-S3, 296×240, touch and audio | [Pai Touch](firmware/boards/pai-touch/README.md) |
 | `epdiy-v7` | ESP32-S3, custom 40-pin e-paper wiring | [EPDiy V7 scope](firmware/boards/epdiy-v7/README.md) |
+| `m5stack-tab5` | ESP32-P4, 720×1280 DSI display, ESP32-C6 Wi-Fi; not yet verified on hardware | [M5Stack Tab5](firmware/boards/m5stack-tab5/README.md) |
+| `lilygo-t-deck` | ESP32-S3, 320×240, touch, keyboard and trackball; not yet verified on hardware | [LilyGo T-Deck](firmware/boards/lilygo-t-deck/README.md) |
 
 See [firmware/boards](firmware/boards/) for additional integrations. `doit-gamekit` and `doit-gamekit-1` are no longer maintained or included in new firmware releases; historical sources remain available.
 

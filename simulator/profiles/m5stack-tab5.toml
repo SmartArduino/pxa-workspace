@@ -1,0 +1,9 @@
+[desktop]
+width = 720
+height = 1280
+density_dpi = 320
+safe_insets = [0, 0, 0, 0]
+locale = "zh-CN"
+theme = "dark"
+gestures = true
+navigation_bar = true

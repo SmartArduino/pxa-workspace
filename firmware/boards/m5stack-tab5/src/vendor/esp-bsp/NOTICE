@@ -1,0 +1,12 @@
+Display initialisation tables for the M5Stack Tab5 panels.
+
+Source: https://github.com/espressif/esp-bsp, bsp/m5stack_tab5 (component 1.3.4)
+  disp_init_data.h         ILI9881C
+  disp_init_data_1.h       ST7123
+  disp_init_data_st7121.h  ST7121
+
+Copyright 2025-2026 Espressif Systems (Shanghai) CO LTD
+SPDX-License-Identifier: Apache-2.0
+
+The three files are unmodified copies. ../m5stack_tab5_panel.c supplies the
+command structure they are declared with.
