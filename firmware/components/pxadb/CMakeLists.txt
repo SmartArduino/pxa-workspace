@@ -38,6 +38,11 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_REQUIRES ${PXADB_PRIV_REQUIRES})
 
+if(PXA_RENDER_PGO STREQUAL "generate")
+    target_sources(${COMPONENT_LIB} PRIVATE pxadb_pgo.cc)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_RENDER_PGO_GENERATE=1)
+endif()
+
 # Native debug filesystem maintenance reuses the SDK's bounded Host walker.
 if(NOT DEFINED PXSYS_ROOT)
     get_filename_component(PXSYS_ROOT

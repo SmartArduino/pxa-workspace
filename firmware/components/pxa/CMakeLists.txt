@@ -209,6 +209,11 @@ endif()
 option(PXA_RASTER_SPAN_IRAM "Place GameRender raster hot functions in IRAM"
        ${PXA_RASTER_SPAN_IRAM_DEFAULT})
 set(PXA_LINKER_FRAGMENTS)
+set(PXA_RENDER_PGO "off" CACHE STRING "GameRender GCC profile: off, generate, use")
+set_property(CACHE PXA_RENDER_PGO PROPERTY STRINGS off generate use)
+if(PXA_RENDER_PGO STREQUAL "generate")
+    list(APPEND PXA_LINKER_FRAGMENTS "render_pgo.lf")
+endif()
 if(PXA_RASTER_SPAN_IRAM AND CONFIG_COMPILER_OPTIMIZATION_PERF)
     if(CONFIG_IDF_TARGET_ESP32S31)
         list(APPEND PXA_LINKER_FRAGMENTS "raster_span.lf")
@@ -291,6 +296,9 @@ if(CONFIG_COMPILER_OPTIMIZATION_PERF AND
         "${PXA_C_CORE_ROOT}/src/services/game_render/raster_blit.c"
         "${PXA_C_CORE_ROOT}/src/services/game_render/raster_rgb565.c"
         APPEND PROPERTY COMPILE_OPTIONS "-O3")
+endif()
+if(NOT PXA_RENDER_PGO STREQUAL "off")
+    include("${CMAKE_CURRENT_LIST_DIR}/render_pgo.cmake")
 endif()
 if(CONFIG_WAMR_ENABLE_LIBC_WASI)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_WAMR_LIBC_WASI=1)

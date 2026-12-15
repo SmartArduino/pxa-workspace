@@ -1,5 +1,23 @@
 [
   {
+    "root": "toolchain",
+    "archive_pattern": "lib/gcc/riscv32-esp-elf/16\\.2\\.0/rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf/ilp32f/no-rtti/libgcov\\.a",
+    "archive_sha256": "05afb98c8d473eeb991c4762f5aeb7be3f63f8b0ec843012bed74206c6ee4d5d",
+    "license": "share/licenses/gcc/COPYING.RUNTIME",
+    "license_sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+    "selected": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "evidence": "ESP GCC esp-16.2.0_20261109 P4 profiling runtime only: libgcc/libgcov-driver.c, libgcov-counter32.c, libgcov-merge.c and gcov.h carry GCC Runtime Library Exception 3.1. GCC-compiled training firmware; no GCC intermediate representations exchanged."
+  },
+  {
+    "root": "toolchain",
+    "archive_pattern": "picolibc/lib/gcc/xtensa-esp-elf/16\\.2\\.0/esp32s3/libgcov\\.a",
+    "archive_sha256": "697c6eac4b020dd432ba620c932232c32f962b105ed8281e9c4c14e1ae8a9e87",
+    "license": "share/licenses/gcc/COPYING.RUNTIME",
+    "license_sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+    "selected": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "evidence": "ESP GCC esp-16.2.0_20261109 S3 profiling runtime only: libgcc/libgcov-driver.c, libgcov-counter32.c, libgcov-merge.c and gcov.h carry GCC Runtime Library Exception 3.1. GCC-compiled training firmware; no GCC intermediate representations exchanged."
+  },
+  {
     "root": "idf",
     "archive_pattern": "components/esp_wifi/lib/[^/]+/lib(?:core|espnow|mesh|net80211|pp|smartconfig|wapi)\\.a",
     "license": "components/esp_wifi/lib/LICENSE",

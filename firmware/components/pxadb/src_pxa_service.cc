@@ -2,6 +2,9 @@
 #include "pxadb/pxadb_service.h"
 #include "pxadb_fs_policy.h"
 #include "pxadb_bulk.h"
+#if PXA_RENDER_PGO_GENERATE
+#include "pxadb_pgo.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1962,6 +1965,16 @@ bool ParseUnsigned(const char* text, uint32_t maximum, uint32_t* value) {
 #if CONFIG_PXA_ENABLED
 void HandlePerf(unsigned long sequence, char* const* arguments,
                 size_t argument_count) {
+#if PXA_RENDER_PGO_GENERATE
+    if (argument_count == 1 && strcmp(arguments[0], "PGO") == 0) {
+        if (CurrentSession().transport == Transport::kLan || !TestControlAvailable()) {
+            SendFrame(sequence, "ERR", "pgo_requires_local_test_control");
+            return;
+        }
+        SendRenderProfile(sequence, SendFrame);
+        return;
+    }
+#endif
 #if CONFIG_PXADB_TEST_CONTROL && CONFIG_PXA_RENDER_ACCEL_SELF_TEST
     if (argument_count == 1 && strcmp(arguments[0], "ACCELTEST") == 0) {
         if (!TestControlAvailable()) { SendFrame(sequence, "ERR", "test_control_unavailable"); return; }
@@ -2349,20 +2362,20 @@ void HandleInput(unsigned long sequence, char* const* arguments,
     if (!QueueInput(command, &error)) SendFrame(sequence, "ERR", error);
 }
 
-bool Sha256Bytes(const uint8_t* bytes, size_t length, char output[65]) {
+bool Sha256Bytes(CaptureBytes bytes, char output[65]) {
     uint8_t digest[32] = {};
     size_t digest_length = 0;
-    if (bytes == nullptr || output == nullptr) return false;
+    if (!bytes.valid() || output == nullptr) return false;
     // PSA copies input into private memory unless exclusive buffers are
     // enabled. A one-shot capture hash therefore reserved an entire JPEG (or
     // RGB565 frame) in internal SRAM. Bound each copy without weakening the
     // digest or changing mbedTLS allocation policy for other services.
     psa_hash_operation_t operation = PSA_HASH_OPERATION_INIT;
     bool success = psa_hash_setup(&operation, PSA_ALG_SHA_256) == PSA_SUCCESS;
-    for (size_t offset = 0; success && offset < length;) {
-        const size_t count = std::min(size_t{1024}, length - offset);
-        success = psa_hash_update(&operation, bytes + offset, count) == PSA_SUCCESS;
-        offset += count;
+    for (size_t offset = 0; success && offset < bytes.size;) {
+        const auto chunk = bytes.chunk(offset, kScreenshotChunkSize);
+        success = psa_hash_update(&operation, chunk.data, chunk.size) == PSA_SUCCESS;
+        offset += chunk.size;
     }
     if (success)
         success = psa_hash_finish(&operation, digest, sizeof(digest),
@@ -2378,12 +2391,12 @@ bool Sha256Bytes(const uint8_t* bytes, size_t length, char output[65]) {
     return true;
 }
 
-bool SendCaptureFrames(unsigned long sequence, const uint8_t* bytes,
-                       size_t byte_count, const char* format,
+bool SendCaptureFrames(unsigned long sequence, CaptureBytes bytes, const char* format,
                        const TestControlCaptureInfo& info,
                        uint32_t stride_bytes) {
+    const size_t byte_count = bytes.size;
     char sha256[65] = {};
-    if (!Sha256Bytes(bytes, byte_count, sha256)) return false;
+    if (!Sha256Bytes(bytes, sha256)) return false;
     char metadata[kMaxFramePayload] = {};
     if (stride_bytes != 0) {
         snprintf(metadata, sizeof(metadata),
@@ -2403,16 +2416,14 @@ bool SendCaptureFrames(unsigned long sequence, const uint8_t* bytes,
     }
     if (!SendFrame(sequence, "META", metadata)) return false;
     int64_t last_yield_us = esp_timer_get_time();
-    for (size_t offset = 0; offset < byte_count;
-         offset += kScreenshotChunkSize) {
-        const size_t count =
-            std::min(kScreenshotChunkSize, byte_count - offset);
+    for (size_t offset = 0; offset < byte_count;) {
+        const auto slice = bytes.chunk(offset, kScreenshotChunkSize);
         char encoded[kScreenshotChunkSize * 2] = {};
         size_t encoded_length = 0;
         if (mbedtls_base64_encode(
                 reinterpret_cast<unsigned char*>(encoded), sizeof(encoded) - 1,
                 &encoded_length,
-                bytes + offset, count) != 0)
+                slice.data, slice.size) != 0)
             return false;
         encoded[encoded_length] = '\0';
         char chunk[kScreenshotChunkSize * 2 + 16] = {};
@@ -2423,6 +2434,7 @@ bool SendCaptureFrames(unsigned long sequence, const uint8_t* bytes,
             static_cast<size_t>(chunk_length) >= sizeof(chunk) ||
             !SendFrame(sequence, "DATA", chunk))
             return false;
+        offset += slice.size;
         if (esp_timer_get_time() - last_yield_us >= 20000) {
             vTaskDelay(1);
             last_yield_us = esp_timer_get_time();
@@ -2449,7 +2461,7 @@ void SendJpegSelfTest(unsigned long sequence) {
     info.stride_bytes = 512;
     info.completed_timestamp_us = static_cast<uint64_t>(esp_timer_get_time());
     info.source = "codec-self-test";
-    if (!SendCaptureFrames(sequence, encoded, size, "jpeg", info, 0))
+    if (!SendCaptureFrames(sequence, {encoded, size}, "jpeg", info, 0))
         ESP_LOGE(kTag, "PXADB JPEG self-test transmit failed");
     heap_caps_free(encoded);
 }
@@ -2487,22 +2499,51 @@ void SendScreenshot(unsigned long sequence, bool after_present, bool jpeg, bool 
             SendFrame(sequence, "ERR", "screenshot_failed");
             return;
         }
-        if (!SendCaptureFrames(sequence, bytes, count, "gray4-rle", info, stride))
+        if (!SendCaptureFrames(sequence, {bytes, count}, "gray4-rle", info, stride))
             ESP_LOGE(kTag, "PXADB gray4 screenshot transmit failed");
         heap_caps_free(bytes);
         return;
     }
     const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (!pixel_count || pixel_count > SIZE_MAX / sizeof(uint16_t)) {
+        SendFrame(sequence, "ERR", "screenshot_layout_changed");
+        return;
+    }
     const size_t byte_count = pixel_count * sizeof(uint16_t);
     /* The encoder uses word-sized loads on ESP32-S3, so the capture buffer
      * keeps the 16-byte alignment the vendor examples require. */
     auto* pixels = static_cast<uint16_t*>(heap_caps_aligned_alloc(
         16, byte_count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     TestControlCaptureInfo info;
-    if (pixels == nullptr ||
-        !s_test_control.capture_rgb565(s_test_control.context, pixels,
-                                      pixel_count, after_present, &info)) {
-        if (pixels != nullptr) heap_caps_free(pixels);
+    struct Storage {
+        uint16_t* parts[64]{};
+        ~Storage() {
+            for (auto* part : parts) {
+                if (!part) break;
+                heap_caps_free(part);
+            }
+        }
+    } storage;
+    const size_t rows = std::min<size_t>(height, std::max<size_t>(16, (height + 63) / 64));
+    const Rgb565Bands bands{storage.parts, 1 + (height - 1) / rows, rows, width, height};
+    if (!pixels && !jpeg && s_test_control.capture_rgb565_bands) {
+        for (size_t index = 0; index < bands.count; ++index) {
+            storage.parts[index] = static_cast<uint16_t*>(heap_caps_malloc(
+                bands.rows(index) * width * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!storage.parts[index]) break;
+        }
+    }
+    if (!pixels && !bands.valid()) {
+        ESP_LOGW(kTag, "Capture allocation failed: frame=%u largest_psram=%u",
+                 unsigned(byte_count), unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+        SendFrame(sequence, "ERR", "screenshot_no_memory");
+        return;
+    }
+    const bool captured = pixels
+        ? s_test_control.capture_rgb565(s_test_control.context, pixels, pixel_count, after_present, &info)
+        : s_test_control.capture_rgb565_bands(s_test_control.context, bands, after_present, &info);
+    if (!captured) {
+        heap_caps_free(pixels);
         SendFrame(sequence, "ERR", "screenshot_failed");
         return;
     }
@@ -2523,13 +2564,13 @@ void SendScreenshot(unsigned long sequence, bool after_present, bool jpeg, bool 
             SendFrame(sequence, "ERR", "screenshot_encode_failed");
             return;
         }
-        if (!SendCaptureFrames(sequence, encoded, encoded_size, "jpeg", info, 0))
+        if (!SendCaptureFrames(sequence, {encoded, encoded_size}, "jpeg", info, 0))
             ESP_LOGE(kTag, "PXADB JPEG screenshot transmit failed");
         heap_caps_free(encoded);
         return;
     }
-    if (!SendCaptureFrames(sequence, reinterpret_cast<const uint8_t*>(pixels),
-                           byte_count, "rgb565le", info, info.stride_bytes))
+    const CaptureBytes raw{reinterpret_cast<const uint8_t*>(pixels), byte_count, pixels ? nullptr : &bands};
+    if (!SendCaptureFrames(sequence, raw, "rgb565le", info, info.stride_bytes))
         ESP_LOGE(kTag, "PXADB screenshot transmit failed");
     heap_caps_free(pixels);
 }
@@ -2562,7 +2603,7 @@ void SendUiInspection(unsigned long sequence) {
     else {
         TestControlCaptureInfo info;
         info.source = "retained-ui";
-        if (!SendCaptureFrames(sequence, reinterpret_cast<const uint8_t*>(json), bytes, "json", info, 0))
+        if (!SendCaptureFrames(sequence, {reinterpret_cast<const uint8_t*>(json), bytes}, "json", info, 0))
             ESP_LOGE(kTag, "PXADB UI inspection transmit failed");
     }
     heap_caps_free(json);
@@ -3655,6 +3696,8 @@ esp_err_t ConfigureTestControl(const TestControlAdapter* adapter) {
     s_test_control.context = adapter->context;
     if (adapter->struct_size >= offsetof(TestControlAdapter, display_size) + sizeof(adapter->display_size))
         s_test_control.display_size = adapter->display_size;
+    if (adapter->struct_size >= offsetof(TestControlAdapter, capture_rgb565_bands) + sizeof(adapter->capture_rgb565_bands))
+        s_test_control.capture_rgb565_bands = adapter->capture_rgb565_bands;
     s_test_control.width = adapter->width;
     s_test_control.height = adapter->height;
     s_test_control.route_pointer_down = adapter->route_pointer_down;

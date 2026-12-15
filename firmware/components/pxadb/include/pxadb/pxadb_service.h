@@ -5,6 +5,8 @@
 
 #include <esp_err.h>
 
+#include "capture_bands.h"
+
 namespace pxadb {
 
 enum class TestControlKey : uint8_t {
@@ -67,6 +69,8 @@ struct TestControlAdapter {
     bool (*physical_input_state)(void* context, TestControlInputState* output) = nullptr;
     // Atomic logical viewport query, including live display rotation.
     void (*display_size)(void* context, uint16_t* width, uint16_t* height) = nullptr;
+    bool (*capture_rgb565_bands)(void* context, const Rgb565Bands& bands,
+                                 bool after_present, TestControlCaptureInfo* info) = nullptr;
 };
 
 esp_err_t ConfigureTestControl(const TestControlAdapter* adapter);

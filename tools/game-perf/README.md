@@ -127,6 +127,47 @@ For a game comparison, pass the isolated compiler through `WAMRC` when invoking
 firmware and native measurements. Keep experiments out of SDK defaults until the
 target-device comparison and broader compiler regression checks are complete.
 
+## On-device GameRender PGO
+
+`PXA_RENDER_PGO` is a firmware CMake cache setting, **off by default**. It
+affects only the native GameRender service, raster, RGB565, blit and asset
+translation units. It does not change Wasm/AOT packages or the Guest ABI.
+Use the reviewed ESP GCC 16.2 toolchain and a performance build with local
+PXADB test control. Keep a separate build root for each experiment.
+
+```sh
+export PXA_FIRMWARE_BUILD_ROOT="$PWD/local/artifacts/pxa-pgo/$(date +%Y%m%d-%H%M%S)/firmware"
+board=espp4-a  # or sensecap-watcher
+tools/firmware.sh "$board" build -DPXA_RENDER_PGO=generate
+# Flash the training application image to the matching board, then:
+python3 tools/game-perf/render_pgo.py --build "$PXA_FIRMWARE_BUILD_ROOT/$board" \
+  --port "$PORT" --expected-serial "$SERIAL" --baud 2000000
+tools/firmware.sh "$board" build -DPXA_RENDER_PGO=use
+```
+
+Start the collector **before** playing: opening a serial bridge may reset
+the board. Exercise representative gameplay, including effects, then stop
+all applications and press Enter. Alternatively add both
+`--render-pgo-build "$PXA_FIRMWARE_BUILD_ROOT/$board"` and
+`--expected-serial "$SERIAL"` to `tools/measure-device-gameplay.py`
+to collect in the same serial session.
+Set `PXADB_BAUD` for that tool. The instrumented image is for training only;
+its timings are not comparable to normal builds. Keep runs short to avoid
+32-bit counter wrap. P4 uses atomic increments; Xtensa uses single-writer
+increments, so train one foreground renderer at a time. The Watcher picolibc
+profiling runtime references `mmap` for value profiling; the training image
+reports it unsupported and collects only arc counts.
+
+The collector checks the running ELF, offsets, CRCs, file set and nonempty
+raster counts before publishing `pxa-pgo/` in the build directory. The use
+build requires matching sources, configuration, compiler and file hashes;
+GCC rejects missing or incompatible counters. Retrain in a new build root
+when these change. Never distribute the training image or commit profiles.
+Flash and compare `use` against an explicit `-DPXA_RENDER_PGO=off` build of
+the same revision on the same board, with the same package, input and
+quality settings. Compare completed display frames, raster median and tail
+latency separately. Restore the normal image if there is no clear benefit.
+
 ## GameRender comparison profiles
 
 Run from the workspace root with the App checkout at `local/pxa-apps`:

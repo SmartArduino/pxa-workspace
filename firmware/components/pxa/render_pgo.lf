@@ -1,0 +1,13 @@
+[sections:pxa_gcov]
+entries:
+    .pxa_gcov
+
+[scheme:pxa_gcov_flash]
+entries:
+    pxa_gcov -> flash_rodata
+
+[mapping:pxa_gcov]
+archive: libpxa.a
+entries:
+    * (pxa_gcov_flash);
+    pxa_gcov -> flash_rodata ALIGN(4, pre) KEEP() SURROUND(pxa_gcov)

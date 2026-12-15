@@ -15,6 +15,10 @@ python3 "$tests_dir/test_uart_pacing.py"
   -fsanitize=address,undefined -fno-omit-frame-pointer \
   -I"$component_dir/include" "$tests_dir/bulk_test.cc" -o "$build_dir/bulk_test"
 "$build_dir/bulk_test"
+"${CXX:-c++}" -std=c++17 -O1 -Wall -Wextra -Werror \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I"$component_dir/include" "$tests_dir/capture_bands_test.cc" -o "$build_dir/capture_bands_test"
+"$build_dir/capture_bands_test"
 "${CXX:-c++}" -std=c++17 -O3 -Wall -Wextra -Werror -pthread \
   -fsanitize=address,undefined -fno-omit-frame-pointer \
   -DCONFIG_PXADB_JPEG_PSRAM_WORKSPACE=1 \

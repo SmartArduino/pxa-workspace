@@ -49,6 +49,8 @@ def main():
     parser.add_argument("--prepare-tap", type=int, nargs=2, action="append", default=[],
                         help="tap a menu before --start; repeat to load the same saved world")
     parser.add_argument("--expected-serial", help="abort before input if HELLO identity differs")
+    parser.add_argument("--render-pgo-build", type=Path,
+                        help="export GameRender counters from this generate build after the last scene")
     parser.add_argument("--size", type=int, nargs=2, default=[800, 480])
     parser.add_argument("--screenshot-format", choices=["jpeg", "raw"], default="jpeg",
                         help="raw captures the scanout buffer on hosts without direct-game JPEG capture")
@@ -59,6 +61,12 @@ def main():
         parser.error("repeat >= 1, 1 <= seconds <= 4, warmup >= 0 required")
     if not 0 < args.charge_seconds <= args.seconds:
         parser.error("0 < charge-seconds <= seconds required")
+    if args.render_pgo_build:
+        if not args.expected_serial:
+            parser.error("--render-pgo-build requires --expected-serial")
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "game-perf"))
+        import render_pgo
+        args.render_pgo_build = args.render_pgo_build.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = pxadb.read_package_manifest(args.package) if args.package else args.installed_manifest.read_bytes()
     manifest_sha256 = hashlib.sha256(manifest).hexdigest()
@@ -150,6 +158,9 @@ def main():
                 raise RuntimeError("unexpected device identity; no input or app commands sent")
             if "heap-local" not in report["hello"]:
                 raise RuntimeError("firmware must expose local heap minima")
+            if args.render_pgo_build:
+                render_pgo.verify_build(args.render_pgo_build, properties("INFO"))
+                report["instrumented"] = True
             packages = request("PACKAGES")
             installed = [frame.payload.split("\t")[0] for frame in packages
                          if frame.kind == "PKG" and "installed=1" in frame.payload
@@ -277,6 +288,9 @@ def main():
                     print(json.dumps({k: row[k] for k in ("repeat", "scene", "display_fps", "raster", "input")}), flush=True)
             if report["display_errors"]:
                 raise RuntimeError("device/display errors occurred; see serial.jsonl")
+            if args.render_pgo_build:
+                client.unsubscribe_logs(timeout=4)
+                render_pgo.collect(client, args.render_pgo_build, args.expected_serial)
             report["passed"] = True
         except Exception as error:
             report["error"] = str(error)
