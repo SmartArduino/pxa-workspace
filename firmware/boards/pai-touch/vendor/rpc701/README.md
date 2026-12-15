@@ -40,3 +40,11 @@ working copy), keep `pai_touch_rpc701.cmake` in step with the component's
 `SRCS`, and rebuild. Regenerating `protobuf/rpc_messages.pb-c.*` needs the
 protobuf-c compiler; the generator lives in the vendor repository under
 `protobuf/tools/` and is intentionally not copied here.
+
+## License
+
+The RPC701 stack (`rpc_*.c` / `*.h`, `port_esp_os.*`, the `protobuf/`
+bindings and the build glue) is DOIT's own code from the `MZ79-AI-S3` project
+and is released under the workspace's [MIT license](../../../../../LICENSE).
+`protobuf-c/` is third-party code and keeps the BSD-style license stated in
+its file headers.
