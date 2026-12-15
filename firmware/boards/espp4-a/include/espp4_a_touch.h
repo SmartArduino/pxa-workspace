@@ -17,13 +17,10 @@ constexpr uint32_t kJadardChipIdRegister = 0x40008076;
 constexpr uint32_t kJadardReportRegister = 0x20011120;
 constexpr size_t kJadardReportBytes = 60;
 
-inline bool IsJadardChipId(const std::array<uint8_t, 2>& bytes) {
-    return bytes == std::array<uint8_t, 2>{0x32, 0x90} ||
-           bytes == std::array<uint8_t, 2>{0x90, 0x32};
-}
-
 // The supplier's I2C report has a count, two header bytes, and ten
 // five-byte slots: big-endian X and Y followed by the pressure byte.
+// This module's touch coordinates are portrait. Swap the axes to obtain
+// native landscape coordinates before applying any system display rotation.
 inline bool DecodeJadardTouch(std::span<const uint8_t> bytes, uint16_t width,
                               uint16_t height, TouchReport& report) {
     constexpr size_t slots = 10, header = 3, stride = 5;
@@ -33,8 +30,8 @@ inline bool DecodeJadardTouch(std::span<const uint8_t> bytes, uint16_t width,
         unsigned active = 0;
         for (size_t i = 0; i < slots; ++i) {
             const auto* p = bytes.data() + header + i * stride;
-            const uint16_t x = uint16_t(p[0] << 8 | p[1]);
-            const uint16_t y = uint16_t(p[2] << 8 | p[3]);
+            const uint16_t x = uint16_t(p[2] << 8 | p[3]);
+            const uint16_t y = uint16_t(p[0] << 8 | p[1]);
             if (x == UINT16_MAX && y == UINT16_MAX) continue;
             if (x >= width || y >= height) return false;
             ++active;

@@ -2841,6 +2841,8 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
     bool full_ui_region;
     bool alpha_available = true;
     int release_ready = 0;
+    pxa_esp_surface_frame_ready_fn resume_raster = NULL;
+    void *resume_context = NULL;
     uint64_t candidate_frame_id;
     int index;
     if (frame == NULL) return false;
@@ -2884,7 +2886,10 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
         /* The display holds at most one lease. Once it takes the replacement,
          * the producer can fill the old front buffer during rotation or DMA.
          * A mapped producer additionally needs its reliable release event. */
-        if ((surface->flags & (PXA_SURFACE_FLAG_GUEST_MAPPED | PXA_SURFACE_FLAG_HOST_PRODUCED)) &&
+        const bool async_raster = g_raster_notify != NULL &&
+            (surface->flags & (PXA_ESP_SURFACE_FLAG_GAME_RENDER |
+                               PXA_ESP_SURFACE_FLAG_BORROW_COMMANDS)) == PXA_ESP_SURFACE_FLAG_GAME_RENDER;
+        if ((async_raster || (surface->flags & (PXA_SURFACE_FLAG_GUEST_MAPPED | PXA_SURFACE_FLAG_HOST_PRODUCED))) &&
             surface->current != PXA_ESP_SURFACE_NONE) {
             if (surface->flags & PXA_SURFACE_FLAG_GUEST_MAPPED) {
                 if (!enqueue_release_locked(surface, surface->current,
@@ -2893,6 +2898,10 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
                     return false;
                 }
                 release_ready = 1;
+            }
+            if (async_raster && surface->raster_draw_pending != PXA_ESP_SURFACE_NONE) {
+                resume_raster = g_raster_notify;
+                resume_context = g_raster_notify_context;
             }
             surface->current = PXA_ESP_SURFACE_NONE;
             surface->current_frame_id = 0;
@@ -2974,6 +2983,7 @@ static bool acquire_latest(pxa_esp_surface_frame_t *frame, bool direct_only,
     system_alpha_provider_context = g_system_alpha_provider_context;
     taskEXIT_CRITICAL(&g_surface_lock);
     if (release_ready) notify_release_ready();
+    if (resume_raster) resume_raster(resume_context);
     if (ui_alpha_provider != NULL &&
         !ui_alpha_provider(ui_alpha_provider_context, &frame->ui_alpha_plane)) {
         memset(&frame->ui_alpha_plane, 0, sizeof(frame->ui_alpha_plane));
@@ -3121,6 +3131,10 @@ bool pxa_esp_surface_get_present_info(
                          !g_power_overlay_visible && !g_runtime_modal_count;
     info->visible = surface->layer.visible && g_host_visible &&
                     g_display_unlocked && g_presentation_visible && !g_debug_install_hidden;
+    info->raster_pending = (surface->flags & PXA_ESP_SURFACE_FLAG_GAME_RENDER) != 0 &&
+                           (surface->raster_draw_pending != PXA_ESP_SURFACE_NONE ||
+                            surface->raster_draw_rendering != PXA_ESP_SURFACE_NONE ||
+                            surface->pending != PXA_ESP_SURFACE_NONE);
     taskEXIT_CRITICAL(&g_surface_lock);
     return true;
 }

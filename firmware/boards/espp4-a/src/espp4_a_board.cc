@@ -41,6 +41,7 @@
 #include <esp_timer.h>
 #include <esp_vfs_fat.h>
 #include <esp_wifi.h>
+#include <freertos/idf_additions.h>
 #include <pxa/pxa_host.h>
 #include <pxa/pxa_debug_install.h>
 #include <pxa/pxa_host_interaction.h>
@@ -97,8 +98,10 @@ extern "C" BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t entry, const
 namespace {
 #if PXA_ESPP4_RT_PXA
 constexpr char kTag[] = "doit_rt_pxa";
+constexpr bool kDetectPanel = false;
 #else
 constexpr char kTag[] = "espp4_a";
+constexpr bool kDetectPanel = true;
 #endif
 constexpr auto kTouchIrq = gpio_num_t(PXA_ESPP4_TOUCH_IRQ_GPIO);
 constexpr auto kSdPower = gpio_num_t(PXA_ESPP4_SD_POWER_GPIO);
@@ -145,11 +148,9 @@ private:
     size_t FramePixels() const { return size_t(Width()) * Height(); }
     size_t FrameBytes() const { return FramePixels() * sizeof(uint16_t); }
     bool OpenTouchBus();
-    bool ProbeJadard();
     bool Touch();
     bool ReadTouchReport(espp4_a::TouchReport& report);
     esp_err_t ReadJadard(uint32_t address, uint8_t* data, size_t size);
-    bool ReadJadardId();
     static void IRAM_ATTR TouchInterrupt(void* context);
     bool RegisterInteraction();
     bool Pointers();
@@ -168,6 +169,8 @@ private:
     void MountRequestedSd();
     bool WaitForRadio();
     void Loop();
+    void FrameReady();
+    void RasterLoop();
     void Input();
     void Key(pxadb::TestControlKey);
     void Status();
@@ -181,6 +184,9 @@ private:
     void UpdateUiRenderMode();
     void ApplyBacklight();
     static bool IRAM_ATTR FrameComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void*);
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    static bool IRAM_ATTR Vsync(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void*);
+#endif
     static void Flush(lv_display_t*, const lv_area_t*, uint8_t*);
     SemaphoreHandle_t mutex_ = nullptr, frame_done_ = nullptr;
     StaticSemaphore_t frame_done_storage_{};
@@ -188,8 +194,6 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     i2c_master_bus_handle_t touch_bus_ = nullptr;
     i2c_master_dev_handle_t jadard_ = nullptr;
-    bool jadard_alternate_read_ = false;
-    uint8_t jadard_read_suffix_ = 0x01;
     esp_lcd_touch_handle_t touch_ = nullptr;
     esp_lcd_panel_io_handle_t touch_io_ = nullptr;
     uint8_t touch_slots_ = 0;
@@ -205,6 +209,9 @@ private:
     std::atomic<uint8_t> rotation_{0};
     portMUX_TYPE scan_lock_ = portMUX_INITIALIZER_UNLOCKED;
     espp4_a::ScanoutClock scan_clock_;
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    espp4_a::ScanTiming vsync_timing_;
+#endif
     espp4_a::ScanoutBuffers scanout_;
     bool scan_wake_requested_ = false;
     int64_t latch_submitted_us_ = 0;
@@ -219,8 +226,9 @@ private:
     unsigned front_ = 0;
     uint64_t completed_ = 0, completed_us_ = 0;
     bool frame_valid_ = false, capture_refresh_ = false;
+    bool restore_full_buffer_ = false;
     std::atomic<bool> backlight_ready_{false};
-    unsigned missed_surfaces_ = 0;
+    unsigned missed_surfaces_ = 0, held_surfaces_ = 0;
     espp4_a::RotationEngine rotation_engine_;
     uint64_t compose_us_ = 0, rotation_us_ = 0;
     uint64_t acquire_us_ = 0, submit_us_ = 0, scan_wait_us_ = 0;
@@ -261,6 +269,7 @@ private:
     uint32_t button_since_ = 0;
     std::atomic<bool> surface_dirty_{true}, wifi_ready_{false};
     TaskHandle_t ui_task_ = nullptr;
+    TaskHandle_t raster_task_ = nullptr;
     std::atomic<bool> wifi_init_done_{false};
     int64_t radio_deadline_us_ = 0;
     int64_t sd_power_on_at_us_ = 0;
@@ -325,18 +334,14 @@ bool Board::Initialize() {
 #else
     light_.Configure(LEDC_CHANNEL_0);
 #endif
-    if (espp4_a_panel_reset() != ESP_OK) return false;
-    const bool touch_bus_ready = OpenTouchBus();
-#if PXA_ESPP4_RT_PXA
-    panel_profile_ = espp4_a_panel_profile(false);
-#else
-    panel_profile_ = espp4_a_panel_profile(touch_bus_ready && ProbeJadard());
-#endif
-    if (espp4_a_panel_create(panel_profile_, &panel_) != ESP_OK ||
+    if (espp4_a_panel_create(kDetectPanel, &panel_profile_, &panel_) != ESP_OK ||
         esp_lcd_dpi_panel_get_frame_buffer(panel_, 2,
             reinterpret_cast<void**>(&frames_[0]), reinterpret_cast<void**>(&frames_[1])) != ESP_OK) return false;
     const esp_lcd_dpi_panel_event_callbacks_t callbacks = {
         .on_frame_buf_complete = FrameComplete,
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+        .on_vsync = Vsync,
+#endif
     };
     if (esp_lcd_dpi_panel_register_event_callbacks(panel_, &callbacks, this) != ESP_OK ||
         esp_lcd_panel_init(panel_) != ESP_OK) return false;
@@ -365,6 +370,16 @@ bool Board::Initialize() {
     lv_display_add_event_cb(display_, [](lv_event_t* event) {
         static_cast<Board*>(lv_event_get_user_data(event))->paint_started_us_ = esp_timer_get_time();
     }, LV_EVENT_RENDER_START, this);
+    lv_display_add_event_cb(display_, [](lv_event_t* event) {
+        auto* board = static_cast<Board*>(lv_event_get_user_data(event));
+        if (!board->restore_full_buffer_) return;
+        board->restore_full_buffer_ = false;
+        // LVGL alternates buffers even after an unsubmitted FULL flush.
+        // Start the next paint in the buffer that DMA isn't reading.
+        const auto front = board->scanout_.Current();
+        lv_display_set_buffers(board->display_, board->frames_[front ^ 1u],
+            board->frames_[front], board->FrameBytes(), LV_DISPLAY_RENDER_MODE_FULL);
+    }, LV_EVENT_REFR_READY, this);
     // LVGL redraws the complete trusted UI before guest composition. Render
     // directly into the two DMA buffers, starting away from scanout buffer 0.
     // Guest composition starts in FULL mode. The native shell can switch to
@@ -377,7 +392,7 @@ bool Board::Initialize() {
     InitialFrame();
 #endif
     if (!StartRadio()) return false;
-    touch_ready_ = touch_bus_ready && Touch();
+    touch_ready_ = OpenTouchBus() && Touch();
     if (!touch_ready_) ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
     if (!Pointers()) return false;
     const gpio_config_t button = {.pin_bit_mask = 1ULL << kSystemKey, .mode = GPIO_MODE_INPUT,
@@ -400,15 +415,25 @@ bool Board::Initialize() {
 #if PXA_ESPP4_PPA_FILL
     pxa_esp_surface_set_fill_bands_callback(espp4_a_fill_bands, nullptr);
 #endif
-    pxa_esp_surface_set_frame_ready_callback([](void* c) {
-        auto* board = static_cast<Board*>(c);
-        board->surface_dirty_.store(true);
-        if (board->ui_task_) xTaskNotifyGive(board->ui_task_);
+#if !PXA_ESPP4_RT_PXA && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (xTaskCreatePinnedToCoreWithCaps([](void* context) { static_cast<Board*>(context)->RasterLoop(); },
+        "espp4_raster", 8192, this, 3, &raster_task_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        raster_task_ = nullptr;
+        ESP_LOGW(kTag, "Raster task unavailable; rendering on the UI task");
+    }
+#endif
+    pxa_esp_surface_set_frame_ready_callback([](void* context) {
+        static_cast<Board*>(context)->FrameReady();
     }, this);
     if (xTaskCreatePinnedToCore([](void* c) { static_cast<Board*>(c)->Loop(); },
         // Nested native-widget redraws (for example Sibo's learning pages)
         // exceed 9 KiB in LVGL's style/event traversal.
         "espp4_ui", 16384, this, 4, &ui_task_, 0) != pdPASS) return false;
+    if (raster_task_) {
+        pxa_esp_surface_set_raster_ready_callback([](void* context) {
+            xTaskNotifyGive(static_cast<Board*>(context)->raster_task_);
+        }, this);
+    }
     ESP_LOGI(kTag, "%s: %s %ux%u DSI 2 x %u Mbps / System key GPIO%d / UART0 %u",
              PXA_ESPP4_MODEL, panel_profile_->name, unsigned(Width()), unsigned(Height()),
              unsigned(panel_profile_->lane_mbps), int(kSystemKey), unsigned(CONFIG_ESP_CONSOLE_UART_BAUDRATE));
@@ -465,6 +490,20 @@ void Board::PrepareCatalogStorage() {
     if (!WaitForRadio()) ESP_LOGI(kTag, "Waiting for radio before mounting TF");
     SdMount expected = SdMount::Idle;
     if (sd_mount_.compare_exchange_strong(expected, SdMount::Requested)) MountRequestedSd();
+}
+
+void Board::FrameReady() {
+    surface_dirty_.store(true);
+    if (ui_task_) xTaskNotifyGive(ui_task_);
+}
+
+void Board::RasterLoop() {
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (!pxa_esp_surface_has_pending_raster_draw()) continue;
+        (void)pxa_esp_surface_prepare_latest_raster();
+        FrameReady();
+    }
 }
 
 void Board::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* data) {
@@ -527,14 +566,28 @@ void Board::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* data) {
 #endif
     pxa_esp_surface_frame_t frame{};
     const int64_t acquire_started = esp_timer_get_time();
-    const bool acquired = pxa_esp_surface_acquire_latest(&frame);
+    const bool acquired = b->raster_task_ ? pxa_esp_surface_acquire_prepared(&frame, false)
+                                          : pxa_esp_surface_acquire_latest(&frame);
     b->acquire_us_ += esp_timer_get_time() - acquire_started;
     if (acquired) {
         b->compose_masks_ = frame.opaque_ui_region_count;
         b->compose_guest_plane_ = frame.ui_alpha_plane.visible;
         b->compose_system_plane_ = frame.system_alpha_plane.visible;
+    } else {
+        pxa_esp_surface_present_info_t info{};
+        if (pxa_esp_surface_get_present_info(&info) && info.visible) {
+            ++b->missed_surfaces_;
+            if (info.raster_pending && info.unobstructed &&
+                !pxa_esp_surface_composition_required()) {
+                // Keep scanning the last submitted image until a completed
+                // game frame wakes the UI. Host dialogs still flush normally.
+                ++b->held_surfaces_;
+                b->restore_full_buffer_ = rotation == 0;
+                lv_display_flush_ready(display);
+                return;
+            }
+        }
     }
-    if (!acquired && pxa_esp_surface_has_visible_surface()) ++b->missed_surfaces_;
     const int64_t compose_start = esp_timer_get_time();
     b->painted_revision_ = b->lvgl_revision_;
     b->backdrop_uniform_ = acquired &&
@@ -602,7 +655,7 @@ bool Board::PresentOpaqueSurface() {
     while (pending_count_ == pending_.size()) { WaitScan(); CollectCompletions(); }
     pxa_esp_surface_frame_t frame{};
     const int64_t acquire_started = esp_timer_get_time();
-    (void)pxa_esp_surface_prepare_latest_raster();
+    if (!raster_task_) (void)pxa_esp_surface_prepare_latest_raster();
     // The alpha-aware acquisition retains the visibility, modal and
     // fresh-frame gates. The backdrop path can blend a prepared guest plane.
     if (!pxa_esp_surface_acquire_prepared_native(&frame)) {
@@ -763,6 +816,16 @@ bool IRAM_ATTR Board::FrameComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_ev
     return woken == pdTRUE;
 }
 
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+bool IRAM_ATTR Board::Vsync(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void* c) {
+    auto* b = static_cast<Board*>(c);
+    portENTER_CRITICAL_ISR(&b->scan_lock_);
+    b->vsync_timing_.Record(uint32_t(esp_timer_get_time()));
+    portEXIT_CRITICAL_ISR(&b->scan_lock_);
+    return false;
+}
+#endif
+
 void Board::ApplyBacklight() {
     const bool on = screen_on_ && backlight_ready_.load();
     const uint32_t state = (uint32_t(on) << 16) | (uint32_t(light_.percent()) << 8) |
@@ -909,49 +972,9 @@ bool Board::OpenTouchBus() {
 }
 
 esp_err_t Board::ReadJadard(uint32_t address, uint8_t* data, size_t size) {
-    const uint8_t command[] = {0xf3, uint8_t(address >> 24), uint8_t(address >> 16),
-                               uint8_t(address >> 8), uint8_t(address), jadard_read_suffix_};
-    // Standard addressing uses the four address bytes. The alternate read
-    // command and its final byte come from the supplier's I2C trace.
-    return jadard_alternate_read_ ?
-        i2c_master_transmit_receive(jadard_, command, sizeof(command), data, size, 20) :
-        i2c_master_transmit_receive(jadard_, command + 1, 4, data, size, 20);
-}
-
-bool Board::ProbeJadard() {
-    if (i2c_master_probe(touch_bus_, espp4_a::kJadardAddress, 20) != ESP_OK) return false;
-    i2c_device_config_t config{};
-    config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-    config.device_address = espp4_a::kJadardAddress;
-    config.scl_speed_hz = 400000;
-    config.scl_wait_us = 2000;
-    if (i2c_master_bus_add_device(touch_bus_, &config, &jadard_) != ESP_OK) return false;
-    if (ReadJadardId()) return true;
-    ESP_LOGW(kTag, "Jadard candidate: ST7123 probe %s",
-             esp_err_to_name(i2c_master_probe(touch_bus_, 0x55, 20)));
-    return true;
-}
-
-bool Board::ReadJadardId() {
-    std::array<uint8_t, 2> id{};
-    jadard_alternate_read_ = false;
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        id.fill(0);
-        jadard_read_suffix_ = attempt == 1 ? 0x03 : 0x01;
-        const auto result = ReadJadard(espp4_a::kJadardChipIdRegister, id.data(), id.size());
-        ESP_LOGI(kTag, "Jadard CHIP_ID attempt %u: %s %02x %02x", attempt,
-                 esp_err_to_name(result), id[0], id[1]);
-        if (result == ESP_OK && espp4_a::IsJadardChipId(id)) {
-            ESP_LOGI(kTag, "Jadard chip ID 0x9032 at I2C1 0x68, selecting JD9165T");
-            return true;
-        }
-        if (attempt == 0) {
-            static const uint8_t select[] = {0xf2, 0xaa, 0x55, 0x0f, 0xf0, 0x68};
-            if (i2c_master_transmit(jadard_, select, sizeof(select), 20) != ESP_OK) break;
-            jadard_alternate_read_ = true;
-        }
-    }
-    return false;
+    const uint8_t command[] = {uint8_t(address >> 24), uint8_t(address >> 16),
+                               uint8_t(address >> 8), uint8_t(address)};
+    return i2c_master_transmit_receive(jadard_, command, sizeof(command), data, size, 20);
 }
 
 void IRAM_ATTR Board::TouchInterrupt(void* context) {
@@ -967,13 +990,14 @@ void IRAM_ATTR Board::TouchInterrupt(void* context) {
 }
 
 bool Board::Touch() {
-    if (panel_profile_->jadard) {
-        ReadJadardId();
-        for (auto address : {espp4_a::kJadardReportRegister, uint32_t{0x20021120}}) {
-            std::array<uint8_t, 60> bytes{};
-            const auto result = ReadJadard(address, bytes.data(), bytes.size());
-            ESP_LOGI(kTag, "Jadard report at 0x%08lx: %s", (unsigned long)address, esp_err_to_name(result));
-            ESP_LOG_BUFFER_HEX_LEVEL(kTag, bytes.data(), bytes.size(), ESP_LOG_INFO);
+    if (panel_profile_->jadard_touch) {
+        const i2c_device_config_t config = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
+            .device_address = espp4_a::kJadardAddress, .scl_speed_hz = 100000,
+            .scl_wait_us = 2000};
+        if (i2c_master_bus_add_device(touch_bus_, &config, &jadard_) != ESP_OK) return false;
+        uint8_t id[2]{};
+        if (ReadJadard(espp4_a::kJadardChipIdRegister, id, sizeof(id)) == ESP_OK) {
+            ESP_LOGI(kTag, "Jadard touch chip ID 0x%02x%02x", id[1], id[0]);
         }
         const gpio_config_t irq = {.pin_bit_mask = 1ULL << kTouchIrq, .mode = GPIO_MODE_INPUT,
             .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -1163,7 +1187,7 @@ bool Board::Wake() {
 bool Board::ReadTouchReport(espp4_a::TouchReport& report) {
     esp_err_t status = ESP_OK;
     bool decoded;
-    if (panel_profile_->jadard) {
+    if (panel_profile_->jadard_touch) {
         std::array<uint8_t, espp4_a::kJadardReportBytes> bytes{};
         status = ReadJadard(espp4_a::kJadardReportRegister, bytes.data(), bytes.size());
         decoded = status == ESP_OK && espp4_a::DecodeJadardTouch(bytes, Width(), Height(), report);
@@ -1317,11 +1341,20 @@ void Board::Loop() {
             scan_tick = lv_tick_get();
             portENTER_CRITICAL(&scan_lock_);
             const auto stats = scan_clock_.TakeStats();
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+            const auto vsync = vsync_timing_.TakeStats();
+#endif
             portEXIT_CRITICAL(&scan_lock_);
-            ESP_LOGI(kTag, "Scanout: scans=%lu delayed=%lu max_gap_us=%lu surface_misses=%u ui_stack_free=%u",
-                static_cast<unsigned long>(stats.scans), static_cast<unsigned long>(stats.delayed),
-                static_cast<unsigned long>(stats.max_interval_us), missed_surfaces_, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-            missed_surfaces_ = 0;
+            ESP_LOGI(kTag, "Scanout: scans=%" PRIu32 " delayed=%" PRIu32 " max_gap_us=%" PRIu32
+                " surface_misses=%u surface_holds=%u ui_stack_free=%u raster_stack_free=%u",
+                stats.scans, stats.delayed, stats.max_interval_us, missed_surfaces_, held_surfaces_,
+                unsigned(uxTaskGetStackHighWaterMark(nullptr)),
+                raster_task_ ? unsigned(uxTaskGetStackHighWaterMark(raster_task_)) : 0u);
+            missed_surfaces_ = held_surfaces_ = 0;
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+            ESP_LOGI(kTag, "DSI VSYNC: pulses=%" PRIu32 " delayed=%" PRIu32 " max_gap_us=%" PRIu32,
+                vsync.scans, vsync.delayed, vsync.max_interval_us);
+#endif
             const auto rotations = rotation_engine_.TakeStats();
             ESP_LOGI(kTag, "Display stages: paint=%llu acquire=%llu compose=%llu rotate=%llu submit=%llu scan_wait=%llu us direct=%lu",
                 static_cast<unsigned long long>(painted_frames_ ? paint_us_ / painted_frames_ : 0),
@@ -1445,7 +1478,7 @@ bool Board::Capture(uint16_t* pixels, size_t count, bool after, pxadb::TestContr
         if (info) {
             info->width = width; info->height = height; info->stride_bytes = width * 2;
             info->frame_id = completed_; info->completed_timestamp_us = completed_us_;
-            info->source = "st7102-dsi-completed";
+            info->source = panel_profile_->capture_source;
         }
     }
     const bool ready = frame_valid_;

@@ -5,10 +5,13 @@
 #include "espp4_a_panel.h"
 #include <driver/gpio.h>
 #include "espp4_a_pins.h"
+#include <esp_clk_tree.h>
+#include <esp_idf_version.h>
 #include <esp_lcd_mipi_dsi.h>
 #include <esp_ldo_regulator.h>
 #include <esp_check.h>
 #include <esp_log.h>
+#include <esp_private/esp_clk_tree_common.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 typedef struct {
@@ -111,23 +114,290 @@ static const lcd_init_cmd_t jd9165t_init[] = {
     {0x29, NULL, 0, 20},
 };
 
-static const espp4_a_panel_profile_t st7102 = {
-    .name = "ST7102", .width = 480, .height = 854, .density_dpi = 240, .lane_mbps = 440,
+/* BOE B4TV101WXU-N91 register values from the supplier's
+ * C-JD9365DA-H3_BOE10.1WXGA_IPS 20210416 gamma 2.2 script. */
+#define LCD_REG(cmd, value) {cmd, (const uint8_t[]){value}, 1, 0}
+static const lcd_init_cmd_t jd9365da_init[] = {
+    LCD_REG(0xE0, 0x00),
+    LCD_REG(0xE1, 0x93),
+    LCD_REG(0xE2, 0x65),
+    LCD_REG(0xE3, 0xF8),
+    LCD_REG(0x80, 0x01), // Page 0 DSI_INIT0 selects two lanes.
+
+    LCD_REG(0xE0, 0x01),
+    LCD_REG(0x00, 0x00),
+    LCD_REG(0x01, 0x3B),
+    LCD_REG(0x0C, 0x74),
+    LCD_REG(0x17, 0x00),
+    LCD_REG(0x18, 0xAF),
+    LCD_REG(0x19, 0x00),
+    LCD_REG(0x1A, 0x00),
+    LCD_REG(0x1B, 0xAF),
+    LCD_REG(0x1C, 0x00),
+    LCD_REG(0x35, 0x26),
+    LCD_REG(0x37, 0x09),
+    LCD_REG(0x38, 0x04),
+    LCD_REG(0x39, 0x00),
+    LCD_REG(0x3A, 0x01),
+    LCD_REG(0x3C, 0x78),
+    LCD_REG(0x3D, 0xFF),
+    LCD_REG(0x3E, 0xFF),
+    LCD_REG(0x3F, 0x7F),
+    LCD_REG(0x40, 0x06),
+    LCD_REG(0x41, 0xA0),
+    LCD_REG(0x42, 0x81),
+    LCD_REG(0x43, 0x14),
+    LCD_REG(0x44, 0x23),
+    LCD_REG(0x45, 0x28),
+    LCD_REG(0x55, 0x02),
+    LCD_REG(0x57, 0x69),
+    LCD_REG(0x59, 0x0A),
+    LCD_REG(0x5A, 0x2A),
+    LCD_REG(0x5B, 0x17),
+    LCD_REG(0x5D, 0x7F),
+    LCD_REG(0x5E, 0x6B),
+    LCD_REG(0x5F, 0x5C),
+    LCD_REG(0x60, 0x4F),
+    LCD_REG(0x61, 0x4D),
+    LCD_REG(0x62, 0x3F),
+    LCD_REG(0x63, 0x42),
+    LCD_REG(0x64, 0x2B),
+    LCD_REG(0x65, 0x44),
+    LCD_REG(0x66, 0x43),
+    LCD_REG(0x67, 0x43),
+    LCD_REG(0x68, 0x63),
+    LCD_REG(0x69, 0x52),
+    LCD_REG(0x6A, 0x5A),
+    LCD_REG(0x6B, 0x4F),
+    LCD_REG(0x6C, 0x4E),
+    LCD_REG(0x6D, 0x20),
+    LCD_REG(0x6E, 0x0F),
+    LCD_REG(0x6F, 0x00),
+    LCD_REG(0x70, 0x7F),
+    LCD_REG(0x71, 0x6B),
+    LCD_REG(0x72, 0x5C),
+    LCD_REG(0x73, 0x4F),
+    LCD_REG(0x74, 0x4D),
+    LCD_REG(0x75, 0x3F),
+    LCD_REG(0x76, 0x42),
+    LCD_REG(0x77, 0x2B),
+    LCD_REG(0x78, 0x44),
+    LCD_REG(0x79, 0x43),
+    LCD_REG(0x7A, 0x43),
+    LCD_REG(0x7B, 0x63),
+    LCD_REG(0x7C, 0x52),
+    LCD_REG(0x7D, 0x5A),
+    LCD_REG(0x7E, 0x4F),
+    LCD_REG(0x7F, 0x4E),
+    LCD_REG(0x80, 0x20),
+    LCD_REG(0x81, 0x0F),
+    LCD_REG(0x82, 0x00),
+
+    LCD_REG(0xE0, 0x02),
+    LCD_REG(0x00, 0x02),
+    LCD_REG(0x01, 0x02),
+    LCD_REG(0x02, 0x00),
+    LCD_REG(0x03, 0x00),
+    LCD_REG(0x04, 0x1E),
+    LCD_REG(0x05, 0x1E),
+    LCD_REG(0x06, 0x1F),
+    LCD_REG(0x07, 0x1F),
+    LCD_REG(0x08, 0x1F),
+    LCD_REG(0x09, 0x17),
+    LCD_REG(0x0A, 0x17),
+    LCD_REG(0x0B, 0x37),
+    LCD_REG(0x0C, 0x37),
+    LCD_REG(0x0D, 0x47),
+    LCD_REG(0x0E, 0x47),
+    LCD_REG(0x0F, 0x45),
+    LCD_REG(0x10, 0x45),
+    LCD_REG(0x11, 0x4B),
+    LCD_REG(0x12, 0x4B),
+    LCD_REG(0x13, 0x49),
+    LCD_REG(0x14, 0x49),
+    LCD_REG(0x15, 0x1F),
+    LCD_REG(0x16, 0x01),
+    LCD_REG(0x17, 0x01),
+    LCD_REG(0x18, 0x00),
+    LCD_REG(0x19, 0x00),
+    LCD_REG(0x1A, 0x1E),
+    LCD_REG(0x1B, 0x1E),
+    LCD_REG(0x1C, 0x1F),
+    LCD_REG(0x1D, 0x1F),
+    LCD_REG(0x1E, 0x1F),
+    LCD_REG(0x1F, 0x17),
+    LCD_REG(0x20, 0x17),
+    LCD_REG(0x21, 0x37),
+    LCD_REG(0x22, 0x37),
+    LCD_REG(0x23, 0x46),
+    LCD_REG(0x24, 0x46),
+    LCD_REG(0x25, 0x44),
+    LCD_REG(0x26, 0x44),
+    LCD_REG(0x27, 0x4A),
+    LCD_REG(0x28, 0x4A),
+    LCD_REG(0x29, 0x48),
+    LCD_REG(0x2A, 0x48),
+    LCD_REG(0x2B, 0x1F),
+    LCD_REG(0x2C, 0x01),
+    LCD_REG(0x2D, 0x01),
+    LCD_REG(0x2E, 0x00),
+    LCD_REG(0x2F, 0x00),
+    LCD_REG(0x30, 0x1F),
+    LCD_REG(0x31, 0x1F),
+    LCD_REG(0x32, 0x1E),
+    LCD_REG(0x33, 0x1E),
+    LCD_REG(0x34, 0x1F),
+    LCD_REG(0x35, 0x17),
+    LCD_REG(0x36, 0x17),
+    LCD_REG(0x37, 0x37),
+    LCD_REG(0x38, 0x37),
+    LCD_REG(0x39, 0x08),
+    LCD_REG(0x3A, 0x08),
+    LCD_REG(0x3B, 0x0A),
+    LCD_REG(0x3C, 0x0A),
+    LCD_REG(0x3D, 0x04),
+    LCD_REG(0x3E, 0x04),
+    LCD_REG(0x3F, 0x06),
+    LCD_REG(0x40, 0x06),
+    LCD_REG(0x41, 0x1F),
+    LCD_REG(0x42, 0x02),
+    LCD_REG(0x43, 0x02),
+    LCD_REG(0x44, 0x00),
+    LCD_REG(0x45, 0x00),
+    LCD_REG(0x46, 0x1F),
+    LCD_REG(0x47, 0x1F),
+    LCD_REG(0x48, 0x1E),
+    LCD_REG(0x49, 0x1E),
+    LCD_REG(0x4A, 0x1F),
+    LCD_REG(0x4B, 0x17),
+    LCD_REG(0x4C, 0x17),
+    LCD_REG(0x4D, 0x37),
+    LCD_REG(0x4E, 0x37),
+    LCD_REG(0x4F, 0x09),
+    LCD_REG(0x50, 0x09),
+    LCD_REG(0x51, 0x0B),
+    LCD_REG(0x52, 0x0B),
+    LCD_REG(0x53, 0x05),
+    LCD_REG(0x54, 0x05),
+    LCD_REG(0x55, 0x07),
+    LCD_REG(0x56, 0x07),
+    LCD_REG(0x57, 0x1F),
+    LCD_REG(0x58, 0x40),
+    LCD_REG(0x5B, 0x30),
+    LCD_REG(0x5C, 0x16),
+    LCD_REG(0x5D, 0x34),
+    LCD_REG(0x5E, 0x05),
+    LCD_REG(0x5F, 0x02),
+    LCD_REG(0x63, 0x00),
+    LCD_REG(0x64, 0x6A),
+    LCD_REG(0x67, 0x73),
+    LCD_REG(0x68, 0x1D),
+    LCD_REG(0x69, 0x08),
+    LCD_REG(0x6A, 0x6A),
+    LCD_REG(0x6B, 0x08),
+    LCD_REG(0x6C, 0x00),
+    LCD_REG(0x6D, 0x00),
+    LCD_REG(0x6E, 0x00),
+    LCD_REG(0x6F, 0x88),
+    LCD_REG(0x75, 0xFF),
+    LCD_REG(0x77, 0xDD),
+    LCD_REG(0x78, 0x3F),
+    LCD_REG(0x79, 0x15),
+    LCD_REG(0x7A, 0x17),
+    LCD_REG(0x7D, 0x14),
+    LCD_REG(0x7E, 0x82),
+
+    LCD_REG(0xE0, 0x04),
+    LCD_REG(0x00, 0x0E),
+    LCD_REG(0x02, 0xB3),
+    LCD_REG(0x09, 0x61),
+    LCD_REG(0x0E, 0x48),
+
+    LCD_REG(0xE0, 0x00),
+    LCD_REG(0xE6, 0x02),
+    LCD_REG(0xE7, 0x0C),
+    {0x11, NULL, 0, 120},
+    {0x29, NULL, 0, 5},
+    LCD_REG(0x35, 0x00),
 };
-static const espp4_a_panel_profile_t jd9165t = {
-    .name = "JD9165T", .width = 1024, .height = 600, .density_dpi = 180,
-    .lane_mbps = 800, .jadard = true,
+#undef LCD_REG
+
+typedef struct {
+    espp4_a_panel_profile_t profile;
+    const lcd_init_cmd_t *init;
+    size_t init_count;
+    esp_lcd_dpi_panel_config_t dpi;
+} panel_config_t;
+
+static const panel_config_t st7102 = {
+    .profile = {
+        .name = "ST7102", .capture_source = "st7102-dsi-completed",
+        .width = 480, .height = 854, .density_dpi = 240, .lane_mbps = 440,
+    },
+    .init = st7102_init, .init_count = sizeof(st7102_init) / sizeof(st7102_init[0]),
+    .dpi = {
+        .dpi_clock_freq_mhz = 36.0f, .out_color_format = LCD_COLOR_FMT_RGB565,
+        .video_timing = {
+            .hsync_pulse_width = 5, .hsync_back_porch = 20, .hsync_front_porch = 60,
+            .vsync_pulse_width = 5, .vsync_back_porch = 6, .vsync_front_porch = 195,
+        },
+    },
 };
 
-const espp4_a_panel_profile_t *espp4_a_panel_profile(bool jadard)
+static const panel_config_t jd9165t = {
+    .profile = {
+        .name = "JD9165T", .capture_source = "jd9165t-dsi-completed",
+        // Use the bundled P4 bitmap font sizes via 240 logical DPI.
+        .width = 1024, .height = 600, .density_dpi = 240, .lane_mbps = 800,
+        .jadard_touch = true,
+    },
+    .init = jd9165t_init, .init_count = sizeof(jd9165t_init) / sizeof(jd9165t_init[0]),
+    .dpi = {
+        // The supplier's 1226 x 709 totals and 52.154 MHz target 60 Hz.
+        .dpi_clock_freq_mhz = 52.15404f, .out_color_format = LCD_COLOR_FMT_RGB888,
+        .video_timing = {
+            .hsync_pulse_width = 2, .hsync_back_porch = 100, .hsync_front_porch = 100,
+            .vsync_pulse_width = 2, .vsync_back_porch = 12, .vsync_front_porch = 95,
+        },
+    },
+};
+
+#define JD9365DA_PIXEL_CLOCK_HZ 70220000u
+static const panel_config_t jd9365da = {
+    .profile = {
+        .name = "JD9365DA-H3", .capture_source = "jd9365da-dsi-completed",
+        .width = 800, .height = 1280, .density_dpi = 240, .lane_mbps = 850,
+    },
+    .init = jd9365da_init, .init_count = sizeof(jd9365da_init) / sizeof(jd9365da_init[0]),
+    .dpi = {
+        // BOE EVB timing. Two 850 Mbps lanes carry the 70.22 MHz RGB888 stream.
+        .dpi_clock_freq_mhz = JD9365DA_PIXEL_CLOCK_HZ / 1000000.0f,
+        .out_color_format = LCD_COLOR_FMT_RGB888,
+        .video_timing = {
+            .hsync_pulse_width = 20, .hsync_back_porch = 20, .hsync_front_porch = 40,
+            .vsync_pulse_width = 4, .vsync_back_porch = 20, .vsync_front_porch = 20,
+        },
+    },
+};
+
+static const panel_config_t *probe_panel(esp_lcd_panel_io_handle_t io)
 {
-    return jadard ? &jd9165t : &st7102;
+    uint8_t id[3] = {0};
+    const esp_err_t status = esp_lcd_panel_io_rx_param(io, 0x04, id, sizeof(id));
+    if (status != ESP_OK) {
+        ESP_LOGW("espp4_panel", "DCS 04h read failed (%s); using ST7102", esp_err_to_name(status));
+        return &st7102;
+    }
+    ESP_LOGI("espp4_panel", "DCS 04h: %02x %02x %02x", id[0], id[1], id[2]);
+    if (id[0] == 0x91 && id[1] == 0x65 && id[2] == 0x00) return &jd9165t;
+    // JD9365 modules report the controller family in the first two bytes.
+    if (id[0] == 0x93 && id[1] == 0x65) return &jd9365da;
+    return &st7102;
 }
 
-esp_err_t espp4_a_panel_reset(void)
+static esp_err_t reset_panel(void)
 {
-    // Pulse both TDDI resets before programming the LCD. The existing
-    // ST7123 driver must leave touch reset alone when attaching later.
+    // Leave ST7123 touch reset high throughout LCD reset.
     const gpio_config_t pins = {
         .pin_bit_mask = (1ULL << PXA_ESPP4_LCD_RESET_GPIO) | (1ULL << PXA_ESPP4_TOUCH_RESET_GPIO),
         .mode = GPIO_MODE_OUTPUT,
@@ -137,82 +407,98 @@ esp_err_t espp4_a_panel_reset(void)
     gpio_set_level(PXA_ESPP4_LCD_RESET_GPIO, 1);
     vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(PXA_ESPP4_LCD_RESET_GPIO, 0);
-    gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
     vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(PXA_ESPP4_LCD_RESET_GPIO, 1);
-    gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 1);
     vTaskDelay(pdMS_TO_TICKS(120));
     return ESP_OK;
 }
 
-esp_err_t espp4_a_panel_create(const espp4_a_panel_profile_t *profile,
-                               esp_lcd_panel_handle_t *panel)
+static esp_err_t open_dsi(uint16_t lane_mbps, esp_lcd_dsi_bus_handle_t *bus,
+                          esp_lcd_panel_io_handle_t *io)
 {
-    static esp_ldo_channel_handle_t ldo;
-    const esp_ldo_channel_config_t power = {.chan_id = 3, .voltage_mv = 2500};
-    ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&power, &ldo), "espp4_panel", "DSI power");
     const esp_lcd_dsi_bus_config_t bus_config = {
-        .bus_id = 0, .num_data_lanes = 2, .lane_bit_rate_mbps = profile->lane_mbps,
+        .bus_id = 0, .num_data_lanes = 2, .lane_bit_rate_mbps = lane_mbps,
     };
-    esp_lcd_dsi_bus_handle_t bus = NULL;
-    esp_lcd_panel_io_handle_t io = NULL;
-    esp_err_t ret;
-    ESP_GOTO_ON_ERROR(esp_lcd_new_dsi_bus(&bus_config, &bus), fail, "espp4_panel", "DSI bus");
+    ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bus_config, bus), "espp4_panel", "DSI bus");
     const esp_lcd_dbi_io_config_t command_config = {
         .virtual_channel = 0, .lcd_cmd_bits = 8, .lcd_param_bits = 8,
     };
-    ESP_GOTO_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &command_config, &io), fail, "espp4_panel", "DBI");
+    return esp_lcd_new_panel_io_dbi(*bus, &command_config, io);
+}
 
-    const bool jadard = profile->jadard;
-    if (jadard) {
-        gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
-        // RDDIDIF contains module OTP values. The read-only Jadard touch
-        // chip ID selects the profile; log the LCD ID for panel bring-up.
-        uint8_t id[3] = {0};
-        esp_err_t status = esp_lcd_panel_io_rx_param(io, 0x04, id, sizeof(id));
-        if (status == ESP_OK) {
-            ESP_LOGI("espp4_panel", "JD9165T DCS 04h: %02x %02x %02x", id[0], id[1], id[2]);
-        } else {
-            ESP_LOGW("espp4_panel", "JD9165T DCS ID unavailable: %s", esp_err_to_name(status));
-        }
+static esp_err_t hold_dpi_apll(bool acquire)
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 2, 0)
+    return esp_clk_tree_manage_src(SOC_MOD_CLK_APLL, acquire, NULL);
+#else
+    return esp_clk_tree_enable_src(SOC_MOD_CLK_APLL, acquire);
+#endif
+}
+
+esp_err_t espp4_a_panel_create(bool detect_panel, const espp4_a_panel_profile_t **selected,
+                              esp_lcd_panel_handle_t *panel)
+{
+    esp_ldo_channel_handle_t ldo = NULL;
+    const esp_ldo_channel_config_t power = {.chan_id = 3, .voltage_mv = 2500};
+    ESP_RETURN_ON_ERROR(reset_panel(), "espp4_panel", "panel reset");
+    ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&power, &ldo), "espp4_panel", "DSI power");
+    esp_lcd_dsi_bus_handle_t bus = NULL;
+    esp_lcd_panel_io_handle_t io = NULL;
+    const panel_config_t *config = &st7102;
+    bool apll_acquired = false;
+    esp_err_t ret;
+    ESP_GOTO_ON_ERROR(open_dsi(st7102.profile.lane_mbps, &bus, &io), fail, "espp4_panel", "DSI commands");
+    if (detect_panel) config = probe_panel(io);
+    const espp4_a_panel_profile_t *profile = &config->profile;
+    if (profile->lane_mbps != st7102.profile.lane_mbps) {
+        ESP_GOTO_ON_ERROR(esp_lcd_panel_io_del(io), fail, "espp4_panel", "close probe IO");
+        io = NULL;
+        ESP_GOTO_ON_ERROR(esp_lcd_del_dsi_bus(bus), fail, "espp4_panel", "close probe bus");
+        bus = NULL;
+        ESP_GOTO_ON_ERROR(open_dsi(profile->lane_mbps, &bus, &io), fail, "espp4_panel", "%s DSI commands", profile->name);
     }
-    const lcd_init_cmd_t *init = jadard ? jd9165t_init : st7102_init;
-    const size_t count = jadard ? sizeof(jd9165t_init) / sizeof(jd9165t_init[0])
-                                : sizeof(st7102_init) / sizeof(st7102_init[0]);
-    for (size_t i = 0; i < count; ++i) {
-        ESP_GOTO_ON_ERROR(esp_lcd_panel_io_tx_param(io, init[i].cmd, init[i].data, init[i].len),
-                          fail, "espp4_panel", "panel initialization command");
-        if (init[i].delay_ms) vTaskDelay(pdMS_TO_TICKS(init[i].delay_ms));
+    if (profile->jadard_touch) gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
+    for (size_t i = 0; i < config->init_count; ++i) {
+        const lcd_init_cmd_t *command = &config->init[i];
+        ESP_GOTO_ON_ERROR(esp_lcd_panel_io_tx_param(io, command->cmd, command->data, command->len),
+                          fail, "espp4_panel", "%s init command %02x", profile->name, command->cmd);
+        if (command->delay_ms) vTaskDelay(pdMS_TO_TICKS(command->delay_ms));
     }
-    if (jadard) {
+    if (profile->jadard_touch) {
         gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 1);
         vTaskDelay(pdMS_TO_TICKS(120));
     }
-    const esp_lcd_dpi_panel_config_t dpi = {
-        .virtual_channel = 0, .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
-        // With the vendor's 1226 x 709 totals, 52.154 MHz targets 60 Hz.
-        .dpi_clock_freq_mhz = jadard ? 52.15404f : 36.0f,
-        .in_color_format = LCD_COLOR_FMT_RGB565,
-        .out_color_format = jadard ? LCD_COLOR_FMT_RGB888 : LCD_COLOR_FMT_RGB565,
-        .num_fbs = 2,
-        .video_timing = {
-            .h_size = profile->width, .v_size = profile->height,
-            .hsync_pulse_width = jadard ? 2 : 5,
-            .hsync_back_porch = jadard ? 100 : 20,
-            .hsync_front_porch = jadard ? 100 : 60,
-            .vsync_pulse_width = jadard ? 2 : 5,
-            .vsync_back_porch = jadard ? 12 : 6,
-            .vsync_front_porch = jadard ? 95 : 195,
-        },
-    };
+    esp_lcd_dpi_panel_config_t dpi = config->dpi;
+    dpi.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT;
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    if (config == &jd9365da) {
+        // Program and power APLL before the DPI driver reads its registers
+        // to choose a divider. The fixed 240 MHz source rounds up to 80 MHz.
+        ESP_GOTO_ON_ERROR(hold_dpi_apll(true), fail, "espp4_panel", "acquire DPI APLL");
+        apll_acquired = true;
+        uint32_t clock_hz;
+        ESP_GOTO_ON_ERROR(esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_APLL, JD9365DA_PIXEL_CLOCK_HZ, &clock_hz),
+                          fail, "espp4_panel", "set %s pixel clock", profile->name);
+        dpi.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_APLL;
+        dpi.dpi_clock_freq_mhz = clock_hz / 1000000.0f;
+        ESP_LOGI("espp4_panel", "%s DPI clock from APLL: %.3f MHz", profile->name, dpi.dpi_clock_freq_mhz);
+    }
+#endif
+    dpi.in_color_format = LCD_COLOR_FMT_RGB565;
+    dpi.num_fbs = 2;
+    dpi.video_timing.h_size = profile->width;
+    dpi.video_timing.v_size = profile->height;
     ESP_GOTO_ON_ERROR(esp_lcd_new_panel_dpi(bus, &dpi, panel), fail, "espp4_panel", "DPI panel");
+    // The DPI panel owns its own APLL reference once it is created.
+    if (apll_acquired) (void)hold_dpi_apll(false);
     esp_lcd_panel_io_del(io);
+    *selected = profile;
     return ESP_OK;
 
 fail:
+    if (apll_acquired) (void)hold_dpi_apll(false);
     if (io) esp_lcd_panel_io_del(io);
     if (bus) esp_lcd_del_dsi_bus(bus);
     esp_ldo_release_channel(ldo);
-    ldo = NULL;
     return ret;
 }

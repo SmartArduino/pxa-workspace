@@ -267,8 +267,6 @@ static void test_replace_while_rendering(pxa_game_render_backend_t *backend) {
            memory.mailbox_bytes == 0 && memory.probe_bytes == 0);
 }
 
-/* Mimic an asynchronous PPA holding a frame while the raster worker prepares
- * the next one. Two buffers back-pressure safely; three overlap all stages. */
 static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
     pxa_esp_surface_set_raster_ready_callback(raster_ready, &raster_notifications);
     for (unsigned count = 2; count <= 3; ++count) {
@@ -296,6 +294,13 @@ static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
         assert(notifications == before_submit && raster_notifications == before_raster + 1);
         assert(pxa_esp_surface_has_pending_raster_draw());
         assert(!pxa_esp_surface_acquire_prepared(&first, true));
+        pxa_esp_surface_present_info_t info;
+        assert(pxa_esp_surface_get_present_info(&info) &&
+               info.visible && info.unobstructed && info.raster_pending);
+        pxa_esp_surface_runtime_modal_enter();
+        assert(pxa_esp_surface_get_present_info(&info) &&
+               info.visible && !info.unobstructed && info.raster_pending);
+        pxa_esp_surface_runtime_modal_leave();
         pxa_esp_surface_set_presentation_visible(false);
         assert(!pxa_esp_surface_prepare_latest_raster());
         assert(pxa_esp_surface_acquire_current_for_preview(&first));
@@ -307,6 +312,7 @@ static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
         /* Resuming presentation still requires a fresh frame for direct scanout. */
         assert(!pxa_esp_surface_acquire_prepared(&first, true));
         assert(pxa_esp_surface_acquire_prepared(&first, false));
+        assert(pxa_esp_surface_get_present_info(&info) && !info.raster_pending);
         pxa_write_u64(draw + 20, 2);
         pxa_write_u16(draw + PXA_RASTER_DRAW_HEADER_BYTES + 4, 0x2222);
         assert(backend->submit(NULL, surface, draw, sizeof(draw)) == 0);
@@ -314,16 +320,21 @@ static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
         for (unsigned i = 0; i < 16; ++i)
             assert(((const uint16_t *)first.pixels)[i] == 0x1111);
         pxa_esp_surface_release_frame(first.lease);
-        assert(pxa_esp_surface_acquire_prepared(&second, true));
-        assert(second.frame_id == 2);
         pxa_write_u64(draw + 20, 3);
         pxa_write_u16(draw + PXA_RASTER_DRAW_HEADER_BYTES + 4, 0x3333);
         assert(backend->submit(NULL, surface, draw, sizeof(draw)) == 0);
-        assert(pxa_esp_surface_prepare_latest_raster() == (count == 3));
+        if (count == 2) assert(!pxa_esp_surface_prepare_latest_raster());
+        const unsigned before_acquire = raster_notifications;
+        assert(pxa_esp_surface_acquire_prepared(&second, true));
+        assert(second.frame_id == 2 && raster_notifications == before_acquire + 1);
+        assert(pxa_esp_surface_prepare_latest_raster());
+        assert(!pxa_esp_surface_acquire_current_for_preview(&third));
         for (unsigned i = 0; i < 16; ++i)
             assert(((const uint16_t *)second.pixels)[i] == 0x2222);
         pxa_esp_surface_release_frame(second.lease);
-        if (count == 2) assert(pxa_esp_surface_prepare_latest_raster());
+        assert(pxa_esp_surface_acquire_current_for_preview(&first));
+        assert(first.frame_id == 2 && first.pixels == second.pixels);
+        pxa_esp_surface_release_frame(first.lease);
         assert(pxa_esp_surface_acquire_prepared(&third, true));
         assert(third.frame_id == 3);
         for (unsigned i = 0; i < 16; ++i)
@@ -344,7 +355,6 @@ static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
         assert(!pxa_esp_surface_acquire_prepared(&first, false));
         assert(!pxa_esp_surface_acquire_prepared_with_alpha(&first));
         assert(pxa_esp_surface_has_pending_raster_draw());
-        pxa_esp_surface_present_info_t info;
         assert(pxa_esp_surface_get_present_info(&info) && !info.visible);
         // Restoring a gesture snapshot must preserve independent host/lock gates.
         pxa_esp_surface_set_host_visible(false);

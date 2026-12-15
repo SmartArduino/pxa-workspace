@@ -146,6 +146,8 @@ typedef struct {
     uint8_t visible;
     /* Advisory producer hint. Presenters must still check their acquired lease. */
     bool unobstructed;
+    /* A game frame is queued, being rasterized, or ready for acquisition. */
+    bool raster_pending;
 } pxa_esp_surface_present_info_t;
 
 typedef struct {
