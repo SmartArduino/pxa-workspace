@@ -1,6 +1,6 @@
 # DOIT GameKit 2 (V2.0)
 
-维护中的 GameKit 板型，Board ID 为 `doit-gamekit-2`。ESP32-S31、ESP-IDF 6.2、
+维护中的 GameKit 板型，Board ID 为 `doit-gamekit-2`。ESP32-S31、ESP-IDF 6.2 或 6.3、
 16 MiB Flash/PSRAM，默认 CPU 320 MHz、PSRAM 250 MHz。
 硬件依据 [V2.0 原理图](docs/SCH_V2.0_2026-11-10.pdf) 和
 [电池采样参考参数](docs/lQLPJyFyvbjorynNAXzNAXqwZ-qFYo92tusKxAFeuE7wAA_378_380.png_720x720.jpg)。
@@ -96,11 +96,12 @@ SELECT + Y 长按 1.2 秒开启 `DOIT-GameKit-2` Wi-Fi 配网热点。
 
 ## 构建与烧录
 
-GameKit 2 的蓝牙发现固件使用 ESP-IDF Bluedroid 双模协议栈。ESP-IDF 6.2
+GameKit 2 的蓝牙发现固件使用 ESP-IDF Bluedroid 双模协议栈。ESP-IDF
 源码与其固定的蓝牙控制器子模块须配套。原厂布局的应用分区为 5 MiB，
-LittleFS 起点为 `0x510000`。默认固件包含蓝牙，原厂分区的蓝牙构建采用 `-Os`，保留
-H.264、音频解码和字体。系统日志和蓝牙服务状态仍然可用，Bluedroid 的内部
-调试日志关闭。断言仍会终止执行，部分错误宏仅返回错误码。
+LittleFS 起点为 `0x510000`。默认固件包含蓝牙，原厂分区的蓝牙构建对应用和 mbedTLS
+采用 `-Os`，保留 H.264、音频解码和字体。系统日志和蓝牙服务状态仍然可用，
+Bluedroid 的内部调试日志关闭。
+断言仍会终止执行，部分错误宏仅返回错误码。
 定位这类错误时可使用本次构建的 ELF 和回溯地址。这个配置的媒体帧率尚待实测。
 使用独立构建目录可避免沿用旧 sdkconfig：
 

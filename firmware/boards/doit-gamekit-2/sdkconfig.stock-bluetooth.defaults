@@ -1,3 +1,6 @@
 # Retain system status and logs while keeping Bluedroid's internal diagnostic
 # strings out of the 5 MiB app image.
 CONFIG_BT_STACK_NO_LOG=y
+# Apply size optimization to TLS as well as the application.
+# CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF is not set
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_SIZE=y
