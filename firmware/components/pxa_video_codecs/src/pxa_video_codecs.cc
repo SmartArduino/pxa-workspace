@@ -1190,6 +1190,18 @@ pxa_status_t prepare_and_queue(void *context, const uint8_t *au, size_t bytes, u
 #endif
     // The retained DPB token is owned by this caller. Only the next picture
     // slot belongs to the decoder worker after queue_decode signals it.
+#if PXA_GAMEKIT_SHARE_DECODE_CORE
+    // The next AU runs on core 0. Finish packing the previous picture on
+    // core 1 before reconstruction there can hold up the display lease.
+    // Restore normal scheduling on every exit, including queue failure.
+    struct PackPriority {
+        UBaseType_t saved = uxTaskPriorityGet(nullptr);
+        bool raised = saved == CONFIG_PXA_RUNTIME_TASK_PRIORITY &&
+                      xPortGetCoreID() == CONFIG_ESP_OPENH264_DUAL_TASK_CORE;
+        PackPriority() { if (raised) vTaskPrioritySet(nullptr, saved + 2); }
+        ~PackPriority() { if (raised) vTaskPrioritySet(nullptr, saved); }
+    } pack_priority;
+#endif
     const auto previous = d->picture;
     d->picture = {};
     const auto status = queue_decode(d,au,bytes,pts,flags);

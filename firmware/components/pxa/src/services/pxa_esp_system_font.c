@@ -25,7 +25,7 @@ static const FontResource resources[] = {
       0x65,0x05,0x44,0x21,0xc3,0x34,0x71,0x23,0xc1,0x0f,0x95,0xbe,0x07,0x9d,0xcd,0x21}},
 };
 static char selected[384] = CONFIG_PXA_MOUNT_POINT "/system/fonts/" FONT_NAME;
-static bool selected_external;
+static bool selected_verified;
 
 static bool verified(const char *path, const FontResource *resource) {
     unsigned char bytes[4096], hash[32]; size_t count, total = 0;
@@ -62,7 +62,7 @@ static bool copy_resource(const char *source, const char *destination, const cha
     return ok;
 }
 const char *pxa_esp_system_font_path(void) {
-    if (!selected_external) {
+    if (!selected_verified) {
         struct stat st;
         strcpy(selected, resources[0].internal);
         for (size_t i = 0; i < sizeof(resources)/sizeof(resources[0]); ++i) {
@@ -103,8 +103,10 @@ bool pxa_esp_system_font_prepare(const char *mount, bool reclaim_internal) {
                 snprintf(destination, sizeof(destination), "%s/%s", fonts, licenses[j]) >= (int)sizeof(destination)) return false;
             if (stat(destination, &st) != 0 && !copy_resource(source, destination, temporary)) return false;
         }
-        strcpy(selected, font);
-        selected_external = true;
+        // Removable fallback remains useful after the internal copy is
+        // reclaimed. With both copies available, avoid SD seeks on UI draws.
+        strcpy(selected, trusted_internal && !reclaim_internal ? resource->internal : font);
+        selected_verified = true;
         /* Reclaim only the known factory copy, after reopening and hashing SD.
          * An interrupted copy always leaves the internal copy available. */
         if (reclaim_internal && trusted_internal) (void)unlink(resource->internal);

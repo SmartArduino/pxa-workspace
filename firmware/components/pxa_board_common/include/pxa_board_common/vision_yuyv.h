@@ -5,9 +5,10 @@
 #include <cstdint>
 #include <span>
 
+namespace pxa_board_common {
 // JPEG uses full-range BT.601 YCbCr. Keep preview conversion consistent with
 // the JPEG encoder's native YUYV input, including clipping at the gamut edges.
-inline uint16_t PaiTouchYuvRgb565(uint8_t y, uint8_t cb, uint8_t cr) {
+inline uint16_t YuvToRgb565(uint8_t y, uint8_t cb, uint8_t cr) {
     const int u = int(cb) - 128;
     const int v = int(cr) - 128;
     const int luma = int(y) * 256;
@@ -17,7 +18,7 @@ inline uint16_t PaiTouchYuvRgb565(uint8_t y, uint8_t cb, uint8_t cr) {
     return uint16_t(((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3));
 }
 
-inline bool PaiTouchYuyvPreview(std::span<const uint8_t> source, unsigned width,
+inline bool YuyvToRgb565(std::span<const uint8_t> source, unsigned width,
     unsigned height, unsigned divisor, std::span<uint16_t> output) {
     if (!width || (width & 1) || width > 4096 || !height || height > 4096 ||
         !divisor || width % divisor || height % divisor)
@@ -52,8 +53,9 @@ inline bool PaiTouchYuyvPreview(std::span<const uint8_t> source, unsigned width,
         for (unsigned x = 0; x < output_width; ++x) {
             const unsigned pixel = x*divisor;
             const unsigned pair = (pixel & ~1u)*2;
-            output[size_t(y)*output_width+x] = PaiTouchYuvRgb565(row[pixel*2], row[pair+1], row[pair+3]);
+            output[size_t(y)*output_width+x] = YuvToRgb565(row[pixel*2], row[pair+1], row[pair+3]);
         }
     }
     return true;
 }
+} // namespace pxa_board_common

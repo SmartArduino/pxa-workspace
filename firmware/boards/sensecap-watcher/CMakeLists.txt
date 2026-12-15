@@ -24,7 +24,7 @@ idf_component_register(
     INCLUDE_DIRS "include" "vendor/sscma-spi"
     PRIV_INCLUDE_DIRS "${PXSYS_ROOT}/libpxa/adapters/include"
     PRIV_REQUIRES
-        78__esp-wifi-connect
+        pxa_wifi
         esp_adc
         esp_driver_gpio
         esp_driver_i2c

@@ -15,6 +15,7 @@
 #include "pxa_esp_wifi_transfer.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "pxa_esp_store_cache.h"
 #include "pxa_esp_volumes.h"
@@ -38,8 +39,9 @@ typedef struct {
     uint64_t received;
     uint64_t expected;
     uint64_t progress_base;
+    uint64_t feed_us;
     uint8_t hash_enabled;
-    int failed;
+    pxa_status_t status;
 } download_sink_t;
 
 int pxa_esp_store_job_decode_identity(pxa_esp_store_job_t *job,const uint8_t *payload,size_t size) {
@@ -101,19 +103,27 @@ static esp_err_t download_event(esp_http_client_event_t *event) {
      * when an event returns failure; the worker owns close/unlink after perform
      * returns (or its network timeout), never another task racing this FILE. */
     if (sink->job != NULL && __atomic_load_n(&sink->job->cancelled, __ATOMIC_ACQUIRE)) {
-        sink->failed = 1;
+        sink->status = PXA_STATUS_CANCELLED;
         return ESP_FAIL;
     }
     if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0)
         return ESP_OK;
     length = (size_t)event->data_len;
-    if (sink->failed || length > sink->expected - sink->received ||
-        (sink->stream ? pxa_host_container_stream_feed(sink->stream,event->data,length)!=PXA_STATUS_OK
-                      : fwrite(event->data, 1, length, sink->file) != length) ||
-        (sink->hash_enabled && mbedtls_md_update(&sink->sha, event->data, length) != 0)) {
-        sink->failed = 1;
+    if (sink->status != PXA_STATUS_OK) return ESP_FAIL;
+    if (length > sink->expected - sink->received) {
+        sink->status = PXA_STATUS_IO_ERROR;
         return ESP_FAIL;
     }
+    const int64_t start = esp_timer_get_time();
+    if (sink->stream)
+        sink->status = pxa_host_container_stream_feed(sink->stream, event->data, length);
+    else if (fwrite(event->data, 1, length, sink->file) != length)
+        sink->status = errno == ENOSPC ? PXA_STATUS_QUOTA_EXCEEDED : PXA_STATUS_IO_ERROR;
+    if (sink->status == PXA_STATUS_OK && sink->hash_enabled &&
+            mbedtls_md_update(&sink->sha, event->data, length) != 0)
+        sink->status = PXA_STATUS_INTERNAL;
+    sink->feed_us += (uint64_t)(esp_timer_get_time() - start);
+    if (sink->status != PXA_STATUS_OK) return ESP_FAIL;
     sink->received += length;
     if (sink->job != NULL && sink->expected != 0u) {
         uint64_t total=sink->job->total_bytes?sink->job->total_bytes:sink->expected;
@@ -269,22 +279,27 @@ static __attribute__((noinline)) pxa_status_t download_file_once(pxa_esp_store_j
     }
     esp_http_client_config_t config={.url=url,.method=HTTP_METHOD_GET,.timeout_ms=30000,
         .disable_auto_redirect=true,.crt_bundle_attach=esp_crt_bundle_attach,.event_handler=download_event,
-        .user_data=&sink,.buffer_size=1024};
+        .user_data=&sink,.buffer_size=4096};
     client=esp_http_client_init(&config);
     /* Keep the radio awake during the approved bulk transfer. Modem sleep
      * can starve a small TLS receive window long enough to time out. Restore
      * the previous policy before commit, including failed/cancelled transfers;
      * non-Wi-Fi transports simply skip this optional optimization. */
     const bool wifi_lease = client && pxa_esp_wifi_transfer_acquire();
+    const int64_t transfer_start = esp_timer_get_time();
     esp_err_t fetched=client?esp_http_client_perform(client):ESP_FAIL;
     if (wifi_lease) pxa_esp_wifi_transfer_release();
+    ESP_LOGI("PxaStore","Package transfer: bytes=%llu elapsed_ms=%llu feed_ms=%llu",
+        (unsigned long long)sink.received,
+        (unsigned long long)(esp_timer_get_time()-transfer_start)/1000,
+        (unsigned long long)sink.feed_us/1000);
     status=PXA_STATUS_IO_ERROR;
     if(cancelled(job)) {status=PXA_STATUS_CANCELLED;goto done;}
     if(client) {
         int code=esp_http_client_get_status_code(client);
         if(code && code!=200) {*retry=transient_http(code);goto done;}
     }
-    if(sink.failed)goto done; /* Disk error or rejected container; never retry. */
+    if(sink.status!=PXA_STATUS_OK) {status=sink.status;goto done;}
     if(!client || fetched!=ESP_OK) {status=transport_failure(client,fetched,retry);goto done;}
     if(esp_http_client_get_status_code(client)!=200) {*retry=true;goto done;}
     if(sink.received!=bytes) {*retry=true;goto done;}

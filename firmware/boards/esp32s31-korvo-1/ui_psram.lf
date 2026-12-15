@@ -81,7 +81,7 @@ entries:
     boot_screen (korvo_cold_data)
 
 [mapping:korvo_cold_wifi]
-archive: lib78__esp-wifi-connect.a
+archive: libpxa_wifi.a
 entries:
     * (korvo_cold_data)
 

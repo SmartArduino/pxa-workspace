@@ -8,6 +8,6 @@ trap 'rm -f "$binary"' EXIT
     "$source_dir/../src/pai_touch_camera_dma.c" "$source_dir/camera_dma_test.c" -o "$binary"
 "$binary"
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -fno-omit-frame-pointer -I"$source_dir/../include" \
+    -fno-omit-frame-pointer -I"$source_dir/../../../components/pxa_board_common/include" \
     "$source_dir/camera_pixels_test.cpp" -o "$binary"
 "$binary"

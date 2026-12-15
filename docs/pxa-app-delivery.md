@@ -40,6 +40,13 @@ local/app-output/pai-touch/pxa-<app-id>.pxa
 local/app-output/pai-touch/pxa-<app-id>.pxa.provenance.json
 ```
 
+Development, device installs and store releases use separately signed packages.
+With `--target esp32s3,esp32s31,esp32p4`, each target gets its own output
+subdirectory and each native `.pxa` contains AOT code for one architecture.
+For the store's separate Wasm package, add `wasm` to the list or build it with
+`--target wasm`. Use `--allow-universal` only when the user explicitly requests
+a combined package.
+
 Use the `.pxa` container with pxadb. The client uploads it to
 `<CONFIG_PXA_STATE_ROOT>/inbox/`, then invokes the PXA package `install`
 action for the App identity. The firmware validates and commits it into its

@@ -52,7 +52,7 @@
 #include <pxa_board_common/sd_volume.h>
 #include <pxadb/pxadb_service.h>
 #include <pxadb_pointer_samples.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 #ifdef PXA_ESPP4_ROTATION_SELFTEST
 namespace espp4_a {
@@ -60,12 +60,6 @@ bool VerifyHardwareRotation(RotationEngine&, uint16_t*, uint16_t*, uint32_t, uin
 }
 #endif
 
-// Supplier radio supports STA or AP. The shared provisioning controller stops
-// STA before entering AP mode; it must not request unsupported concurrency.
-extern "C" esp_err_t __real_esp_wifi_set_mode(wifi_mode_t);
-extern "C" esp_err_t __wrap_esp_wifi_set_mode(wifi_mode_t mode) {
-    return __real_esp_wifi_set_mode(mode == WIFI_MODE_APSTA ? WIFI_MODE_AP : mode);
-}
 extern "C" BaseType_t __real_xTaskCreatePinnedToCore(TaskFunction_t, const char*, uint32_t,
     void*, UBaseType_t, TaskHandle_t*, BaseType_t);
 namespace {
@@ -450,13 +444,13 @@ bool Board::StartRadio() {
     radio_deadline_us_ = esp_timer_get_time() + 8000000;
     return xTaskCreate([](void* c) {
         auto* b = static_cast<Board*>(c);
-        WifiManagerConfig config; config.ssid_prefix = PXA_ESPP4_WIFI_PREFIX; config.language = "zh-CN";
+        pxa_wifi::Config config; config.ssid_prefix = PXA_ESPP4_WIFI_PREFIX;
         b->wifi_enabled_ = pxa_board_wifi_get_enabled();
-        if (WifiManager::GetInstance().Initialize(config)) {
+        if (pxa_wifi::Manager::GetInstance().Initialize(config)) {
             esp_sntp_config_t clock = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             clock.wait_for_sync = false;
             (void)esp_netif_sntp_init(&clock);
-            if (b->wifi_enabled_) WifiManager::GetInstance().StartStation();
+            if (b->wifi_enabled_) pxa_wifi::Manager::GetInstance().StartStation();
             b->wifi_ready_ = true;
         }
         b->CompleteRadioStartup();
@@ -1428,7 +1422,7 @@ void Board::Status() {
     s.external_power_connected = power.usb_connected;
     s.charging = power.charging;
 #endif
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     const bool connected = wifi_ready_ && wifi.IsConnected();
     s.wifi_supported = wifi_ready_; s.wifi_enabled = wifi_ready_ && wifi_enabled_;
     s.network_connected = s.wifi_connected = connected;
@@ -1443,7 +1437,7 @@ void Board::Status() {
 bool Board::SetWifi(bool enabled) {
     if (!wifi_ready_ || !pxa_board_wifi_set_enabled(enabled)) return false;
     wifi_enabled_ = enabled;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) wifi.StartStation();
     else { wifi.StopConfigAp(); wifi.StopStation(); }
     Status(); return true;

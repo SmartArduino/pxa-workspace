@@ -44,7 +44,7 @@
 #include <pxsys/reference_lvgl.h>
 #include <pxsys/standard_system.h>
 #include <pxsys/task_manager.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 #include "parallel_sw_rotation_flush.h"
 #include "te_sync_panel.h"
@@ -591,20 +591,19 @@ void PaiTouchHardware::InitializeButtons() {
 }
 
 bool PaiTouchHardware::InitializeWifi() {
-    WifiManagerConfig config;
+    pxa_wifi::Config config;
     config.ssid_prefix = "PaiTouch";
-    config.language = "zh-CN";
-    auto& wifi = WifiManager::GetInstance();
-    wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
-        if (event == WifiEvent::Connected && time_sync_initialized_.load()) {
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    wifi.SetEventCallback([this](pxa_wifi::Event event) {
+        if (event == pxa_wifi::Event::Connected && time_sync_initialized_.load()) {
             const esp_err_t result = esp_netif_sntp_start();
             if (result != ESP_OK)
                 ESP_LOGW(kTag, "Unable to start time sync: %s",
                          esp_err_to_name(result));
         }
-        if (event == WifiEvent::Connected || event == WifiEvent::Disconnected ||
-            event == WifiEvent::ConfigModeEnter ||
-            event == WifiEvent::ConfigModeExit) {
+        if (event == pxa_wifi::Event::Connected || event == pxa_wifi::Event::Disconnected ||
+            event == pxa_wifi::Event::ConfigModeEnter ||
+            event == pxa_wifi::Event::ConfigModeExit) {
             ScheduleStatusUpdate();
         }
     });
@@ -669,7 +668,7 @@ void PaiTouchHardware::AttachSystem(pxsys_standard_system_t* system,
 void PaiTouchHardware::SetWifiEnabled(bool enabled) {
     if (!wifi_initialized_.load()) return;
     if (wifi_enabled_.exchange(enabled) == enabled) return;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) {
         wifi.StartStation();
     } else {
@@ -724,7 +723,7 @@ void PaiTouchHardware::PublishStatus() {
         status.battery_percent = level;
         status.charging = battery_->IsCharging();
     }
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     const bool connected = wifi.IsConnected();
     status.network_connected = connected;
     status.network_type = connected ? PXSYS_NETWORK_WIFI : PXSYS_NETWORK_NONE;
@@ -1245,7 +1244,7 @@ void PaiTouchHardware::NavigateHome() {
 void PaiTouchHardware::EnterWifiProvisioning() {
     if (!wifi_initialized_.load()) return;
     wifi_enabled_.store(true);
-    WifiManager::GetInstance().StartConfigAp();
+    pxa_wifi::Manager::GetInstance().StartConfigAp();
     ESP_LOGI(kTag, "Wi-Fi provisioning AP requested (PaiTouch-xxxx)");
 }
 

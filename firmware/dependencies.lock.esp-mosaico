@@ -1,10 +1,4 @@
 dependencies:
-  78/esp-wifi-connect:
-    dependencies: []
-    source:
-      path: components/78__esp-wifi-connect
-      type: local
-    version: 3.1.5
   78/esp_lcd_touch_cst92xx:
     component_hash: 0f15c208ad1af61dd87e732898efb8bdddd777119cfdb7fd8e363d5be14eda30
     dependencies:
@@ -389,7 +383,6 @@ dependencies:
       type: service
     version: 9.6.0~1
 direct_dependencies:
-- 78/esp-wifi-connect
 - 78/esp_lcd_touch_cst92xx
 - espressif/button
 - espressif/cjson
@@ -408,6 +401,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: 1b6f1a5ff39530e05e9dd7e9e5dcf60cbbb08759f8fc14340d2ad759e882c055
+manifest_hash: 230a60d5e7d28c524a63cfc944939330da08d1b4601ab554f8c553c55acf5632
 target: esp32s31
 version: 3.0.0

@@ -49,6 +49,7 @@ uint32_t ulTaskNotifyTake(int clear,TickType_t ticks) {
     waiting_job=NULL;return 1;
 }
 void test_log(const char *tag,const char *format,...) {(void)tag;(void)format;}
+int64_t esp_timer_get_time(void) { static int64_t time_us; return ++time_us; }
 uint32_t esp_random(void) {return ++random_id;}
 void esp_crt_bundle_attach(void) {}
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config) {

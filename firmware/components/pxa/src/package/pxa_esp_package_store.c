@@ -75,6 +75,11 @@ size_t pxa_platform_trusted_namespace_issuers(
 #endif
 
 #define PXA_ESP_PACKAGE_TAG "PxaSignedStore"
+#ifdef CONFIG_PXA_STORE_PREFER_REMOVABLE
+static const bool store_prefers_removable = true;
+#else
+static const bool store_prefers_removable = false;
+#endif
 
 #ifndef CONFIG_PXA_MOUNT_POINT
 #define CONFIG_PXA_MOUNT_POINT "/assets"
@@ -2473,7 +2478,7 @@ static pxa_status_t retain_source_volume(const char *source,uint64_t *epoch) {
 }
 static pxa_status_t installation_path_fits(uint64_t epoch,const char *locator) {
     char home[PXA_POSIX_APP_PATH_BYTES],package[PXA_ESP_PACKAGE_ROOT_BYTES];
-    pxa_status_t status=pxa_esp_publisher_path(epoch,"apps",locator,home,sizeof(home));
+    pxa_status_t status=pxa_esp_publisher_install_path(epoch,"apps",locator,home,sizeof(home));
     if(status!=PXA_STATUS_OK)return status;
     int length=snprintf(package,sizeof(package),"%s/package",home);
     return length<0 || (size_t)length>=sizeof(package)?PXA_STATUS_LIMIT_EXCEEDED:PXA_STATUS_OK;
@@ -2504,13 +2509,17 @@ static pxa_status_t default_install_volume(const pxa_package_manifest_t *manifes
     }
     heap_caps_free(volumes);return *epoch?PXA_STATUS_OK:status;
 }
-static pxa_status_t idle_volume_home(uint64_t epoch,const char *locator) {
+static pxa_status_t idle_volume_install_home(uint64_t epoch,const char *locator,bool new_home) {
     char home[PXA_POSIX_APP_PATH_BYTES];
-    pxa_status_t status=pxa_esp_publisher_path(epoch,"apps",locator,home,sizeof(home));
+    pxa_status_t status=new_home?pxa_esp_publisher_install_path(epoch,"apps",locator,home,sizeof(home)):
+        pxa_esp_publisher_path(epoch,"apps",locator,home,sizeof(home));
     if(status!=PXA_STATUS_OK)return status;
     status=pxa_esp_volumes_bind_app_home(home,epoch);
     if(status==PXA_STATUS_OK)status=pxa_esp_volumes_unbind_private(home,epoch);
     return status;
+}
+static pxa_status_t idle_volume_home(uint64_t epoch,const char *locator) {
+    return idle_volume_install_home(epoch,locator,false);
 }
 static pxa_status_t storage_paths_locked(const char *,int,char *,size_t,char *,size_t);
 typedef struct {
@@ -3293,12 +3302,24 @@ pxa_status_t pxa_esp_package_store_prepare_install(const uint8_t *prefix,size_t 
         pxa_volume_info_t *volume=&volumes[i];
         if(volume->state!=PXA_VOLUME_READY || volume->ambiguous || (volume->capabilities&required)!=required ||
             (existing_epoch && volume->mount_epoch!=existing_epoch))continue;
-        if(!download_only && !approval->legacy_update && !approval->card_update &&
-            installation_path_fits(volume->mount_epoch,approval->locator)!=PXA_STATUS_OK)continue;
         pxa_status_t candidate;
+        if(!download_only && !approval->legacy_update && !approval->card_update) {
+            candidate=installation_path_fits(volume->mount_epoch,approval->locator);
+            if(candidate!=PXA_STATUS_OK) {
+                ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Store destination %s rejected at package path: %ld",
+                    volume->name,(long)candidate);
+                if(status==PXA_STATUS_QUOTA_EXCEEDED)status=candidate;
+                continue;
+            }
+        }
         pxa_esp_install_choice_t *choice=&approval->choices[approval->count];
         candidate=pxa_install_file_allocation(volume,transfer,&choice->temporary_bytes);
-        if(candidate!=PXA_STATUS_OK)continue;
+        if(candidate!=PXA_STATUS_OK) {
+            ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Store destination %s rejected by allocation estimate: %ld",
+                volume->name,(long)candidate);
+            if(status==PXA_STATUS_QUOTA_EXCEEDED)status=candidate;
+            continue;
+        }
         if(download_only) {
             pxa_install_requirements_t requirements={.app_bytes=UINT64_C(5)*volume->allocation_unit,.volume_headroom_bytes=4096};
             candidate=pxa_install_file_allocation(volume,transfer,&requirements.app_temporary_bytes);
@@ -3315,10 +3336,18 @@ pxa_status_t pxa_esp_package_store_prepare_install(const uint8_t *prefix,size_t 
                 .volume_headroom_bytes=UINT64_C(128)*1024};
             candidate=pxa_esp_storage_plan(&required,volume->mount_epoch,0,&choice->estimate);
         }
-        if(candidate!=PXA_STATUS_OK)continue;
+        if(candidate!=PXA_STATUS_OK) {
+            ESP_LOGW(PXA_ESP_PACKAGE_TAG,"Store destination %s rejected by storage plan: %ld",
+                volume->name,(long)candidate);
+            if(status==PXA_STATUS_QUOTA_EXCEEDED)status=candidate;
+            continue;
+        }
         (void)pxa_esp_storage_volume(volume->mount_epoch,&choice->volume);
-        if(!approval->count || ((approval->choices[approval->selected].volume.capabilities&PXA_VOLUME_REMOVABLE) &&
-            !(volume->capabilities&PXA_VOLUME_REMOVABLE)))approval->selected=approval->count;
+        const bool removable = (volume->capabilities & PXA_VOLUME_REMOVABLE) != 0;
+        const bool previous_removable =
+            (approval->choices[approval->selected].volume.capabilities & PXA_VOLUME_REMOVABLE) != 0;
+        if (!approval->count || (removable == store_prefers_removable && removable != previous_removable))
+            approval->selected = approval->count;
         ++approval->count;
     }
     heap_caps_free(volumes);if(approval->count)status=PXA_STATUS_OK;
@@ -3410,6 +3439,8 @@ pxa_status_t pxa_esp_package_store_prepare_resources(pxa_esp_install_approval_t 
         else {
             const uint64_t writable=PXA_VOLUME_READ|PXA_VOLUME_WRITE|PXA_VOLUME_INSTALLABLE;
             if(!manifest || (volume->capabilities&writable)!=writable)continue;
+            if(pxa_esp_publisher_install_path(volume->mount_epoch,"media",approval->locator,
+                    scratch->path,sizeof(scratch->path))!=PXA_STATUS_OK)continue;
             status=pxa_esp_installations_open(volume->mount_epoch,&owner);
             if(status==PXA_STATUS_OK)status=pxa_esp_installations_plan(owner,manifest,transfer,0,&choice->estimate);
             status=close_volume_operation(&owner,status);if(status!=PXA_STATUS_OK)continue;
@@ -3435,8 +3466,9 @@ pxa_status_t pxa_esp_package_store_prepare_resources(pxa_esp_install_approval_t 
                 if(pass==0 && (!approval->expected_generation ||
                     memcmp(approval->media_choices[media].volume.id.bytes,approval->record.media_volume.bytes,16)))continue;
                 if((pass==1 || pass==2) && approval->choices[app].volume.mount_epoch!=approval->media_choices[media].volume.mount_epoch)continue;
-                if(!approval->expected_generation && pass==1 && (approval->choices[app].volume.capabilities&PXA_VOLUME_REMOVABLE))continue;
-                if(!approval->expected_generation && pass==2 && !(approval->choices[app].volume.capabilities&PXA_VOLUME_REMOVABLE))continue;
+                const bool removable=(approval->choices[app].volume.capabilities&PXA_VOLUME_REMOVABLE)!=0;
+                if(!approval->expected_generation && pass==1 && removable!=store_prefers_removable)continue;
+                if(!approval->expected_generation && pass==2 && removable==store_prefers_removable)continue;
                 approval->selected=app;approval->media_selected=media;status=PXA_STATUS_OK;break;
             }
         }
@@ -3697,7 +3729,8 @@ pxa_status_t pxa_esp_package_store_commit_install(const char *source,pxa_esp_ins
         memcmp(entry->install_id,approval->record.install_id,16))) {status=PXA_STATUS_BAD_STATE;goto done;}
     home=heap_caps_calloc(1,sizeof(*home),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!home) {status=PXA_STATUS_RESOURCE_LIMIT;goto done;}
-    status=idle_volume_home(approval->plan.app_mount_epoch,approval->locator);if(status!=PXA_STATUS_OK)goto done;
+    status=idle_volume_install_home(approval->plan.app_mount_epoch,approval->locator,!approval->expected_generation);
+    if(status!=PXA_STATUS_OK)goto done;
     if(!bind_store_result_buffers(&result)) {status=PXA_STATUS_RESOURCE_LIMIT;goto done;}
     status=pxa_esp_installations_open(approval->plan.app_mount_epoch,&owner);
     if(status==PXA_STATUS_OK)status=pxa_esp_installations_install(owner,source,approval->locator,&approval->record,

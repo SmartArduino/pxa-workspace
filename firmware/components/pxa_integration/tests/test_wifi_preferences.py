@@ -47,19 +47,21 @@ int nvs_commit(int) {
 }
 void nvs_close(int) {++closes; has_pending=false;}
 // PREFERENCES
-enum class WifiEvent {Connected};
-struct WifiManagerConfig {std::string ssid_prefix, language;};
-struct WifiManager {
+namespace pxa_wifi {
+enum class Event {Connected};
+struct Config {std::string ssid_prefix, language;};
+struct Manager {
     unsigned starts=0, stops=0, ap_starts=0, ap_stops=0;
     bool initialize_ok=true;
-    static WifiManager& GetInstance() {static WifiManager manager; return manager;}
+    static Manager& GetInstance() {static Manager manager; return manager;}
     template<class F> void SetEventCallback(F) {}
-    bool Initialize(const WifiManagerConfig&) {return initialize_ok;}
+    bool Initialize(const Config&) {return initialize_ok;}
     void StartStation() {assert(pxa_board_wifi_get_enabled()); ++starts;}
     void StopStation() {assert(!pxa_board_wifi_get_enabled()); ++stops;}
     void StartConfigAp() {assert(stored && saved==1); ++ap_starts;}
     void StopConfigAp() {++ap_stops;}
 };
+}
 struct esp_sntp_config_t {bool start, wait_for_sync;};
 #define ESP_NETIF_SNTP_DEFAULT_CONFIG(...) esp_sntp_config_t{true,true}
 int esp_netif_sntp_init(const esp_sntp_config_t*) {return ESP_OK;}
@@ -78,7 +80,7 @@ public:
 // BOARD
 void Boot(Gamekit& board) {board.wifi_ready_=board.InitializeWifi();}
 int main() {
-    auto& radio=WifiManager::GetInstance();
+    auto& radio=pxa_wifi::Manager::GetInstance();
     assert(pxa_board_wifi_get_enabled());
     Gamekit first; Boot(first);
     assert(first.wifi_ready_ && first.wifi_enabled_ && radio.starts==1);

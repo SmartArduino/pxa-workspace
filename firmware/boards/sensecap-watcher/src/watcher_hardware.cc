@@ -34,7 +34,7 @@
 #include <pxsys/reference_lvgl.h>
 #include <pxsys/standard_system.h>
 #include <pxsys/system_status.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 namespace {
 constexpr char kTag[] = "WatcherHw";
@@ -1303,7 +1303,7 @@ void SensecapWatcherHardware::PublishStatus() {
     }
     const bool wifi_initialized = wifi_initialized_.load();
     const bool wifi_enabled = wifi_initialized && wifi_enabled_.load();
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     const bool wifi_connected = wifi_initialized && wifi.IsConnected();
     status.network_connected = wifi_connected;
     status.network_type =
@@ -1323,22 +1323,21 @@ void SensecapWatcherHardware::PublishStatus() {
 }
 
 bool SensecapWatcherHardware::InitializeWifi() {
-    auto& wifi = WifiManager::GetInstance();
-    wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
-        if (event == WifiEvent::Connected && time_sync_initialized_.load()) {
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    wifi.SetEventCallback([this](pxa_wifi::Event event) {
+        if (event == pxa_wifi::Event::Connected && time_sync_initialized_.load()) {
             const auto result = esp_netif_sntp_start();
             if (result != ESP_OK)
                 ESP_LOGW(kTag, "Unable to start time sync: %s", esp_err_to_name(result));
         }
-        if (event == WifiEvent::Connected || event == WifiEvent::Disconnected ||
-            event == WifiEvent::ConfigModeEnter ||
-            event == WifiEvent::ConfigModeExit) {
+        if (event == pxa_wifi::Event::Connected || event == pxa_wifi::Event::Disconnected ||
+            event == pxa_wifi::Event::ConfigModeEnter ||
+            event == pxa_wifi::Event::ConfigModeExit) {
             ScheduleStatusUpdate();
         }
     });
-    WifiManagerConfig config;
+    pxa_wifi::Config config;
     config.ssid_prefix = "SenseCAP-Watcher";
-    config.language = "zh-CN";
     if (!wifi.Initialize(config)) return false;
     esp_sntp_config_t clock = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     clock.start = false;
@@ -1356,7 +1355,7 @@ bool SensecapWatcherHardware::InitializeWifi() {
 void SensecapWatcherHardware::SetWifiEnabled(bool enabled) {
     if (!wifi_initialized_.load()) return;
     if (wifi_enabled_.exchange(enabled) == enabled) return;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) {
         wifi.StartStation();
     } else {
@@ -1369,7 +1368,7 @@ void SensecapWatcherHardware::SetWifiEnabled(bool enabled) {
 void SensecapWatcherHardware::EnterWifiProvisioning() {
     if (!wifi_initialized_.load()) return;
     wifi_enabled_.store(true);
-    WifiManager::GetInstance().StartConfigAp();
+    pxa_wifi::Manager::GetInstance().StartConfigAp();
     ESP_LOGI(kTag, "Wi-Fi provisioning AP requested (SenseCAP-Watcher-xxxx)");
 }
 

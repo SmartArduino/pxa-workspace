@@ -31,7 +31,7 @@
 #include <src/core/lv_refr_private.h>
 #include <src/display/lv_display_private.h>
 #include <src/misc/lv_area_private.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 namespace {
 constexpr char kTag[] = "korvo_hw";
@@ -234,7 +234,7 @@ void Esp32S31Korvo1Hardware::AttachSystem(
 void Esp32S31Korvo1Hardware::SetWifiEnabled(bool enabled) {
     if (!wifi_initialized_.load()) return;
     if (wifi_enabled_.exchange(enabled) == enabled) return;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) {
         wifi.StartStation();
     } else {
@@ -250,20 +250,19 @@ void Esp32S31Korvo1Hardware::SetVolume(uint8_t percent) {
 }
 
 bool Esp32S31Korvo1Hardware::InitializeWifi() {
-    WifiManagerConfig config;
+    pxa_wifi::Config config;
     config.ssid_prefix = "S31-Korvo-1";
     config.station_for_picker = true;
-    config.language = "zh-CN";
-    auto& wifi = WifiManager::GetInstance();
-    wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
-        if (event == WifiEvent::Connected && time_sync_initialized_.load()) {
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    wifi.SetEventCallback([this](pxa_wifi::Event event) {
+        if (event == pxa_wifi::Event::Connected && time_sync_initialized_.load()) {
             const esp_err_t result = esp_netif_sntp_start();
             if (result != ESP_OK)
                 ESP_LOGW(kTag, "Unable to start time sync: %s",
                          esp_err_to_name(result));
         }
-        if (event == WifiEvent::Connected || event == WifiEvent::Disconnected ||
-            event == WifiEvent::ConfigModeEnter || event == WifiEvent::ConfigModeExit) {
+        if (event == pxa_wifi::Event::Connected || event == pxa_wifi::Event::Disconnected ||
+            event == pxa_wifi::Event::ConfigModeEnter || event == pxa_wifi::Event::ConfigModeExit) {
             ScheduleStatusUpdate();
         }
     });
@@ -1249,7 +1248,7 @@ void Esp32S31Korvo1Hardware::PublishStatus() {
     bool connected = false;
     int rssi = -100;
     if (wifi_enabled) {
-        auto& wifi = WifiManager::GetInstance();
+        auto& wifi = pxa_wifi::Manager::GetInstance();
         connected = wifi.IsConnected();
         if (connected) rssi = wifi.GetRssi();
     }

@@ -43,7 +43,7 @@
 #include <tinyusb_cdc_acm.h>
 #include <tinyusb_console.h>
 #include <tinyusb_default_config.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 #include "esp_mosaico_pxa_surface.h"
 #include "esp_mosaico_usb_download.h"
@@ -1809,12 +1809,11 @@ bool EspMosaicoHardware::InitializeWifi() {
     // sets UTC epoch time; TZ affects only local calendar/status formatting.
     setenv("TZ", "CST-8", 1);
     tzset();
-    WifiManagerConfig config;
+    pxa_wifi::Config config;
     config.ssid_prefix = "ESP-Mosaico";
-    config.language = "zh-CN";
-    auto& wifi = WifiManager::GetInstance();
-    wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
-        if (event == WifiEvent::Connected && time_sync_initialized_.load()) {
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    wifi.SetEventCallback([this](pxa_wifi::Event event) {
+        if (event == pxa_wifi::Event::Connected && time_sync_initialized_.load()) {
             const esp_err_t result = esp_netif_sntp_start();
             if (result != ESP_OK)
                 ESP_LOGW(kTag, "Unable to start time sync: %s", esp_err_to_name(result));
@@ -1892,7 +1891,7 @@ void EspMosaicoHardware::ProcessControls() {
     }
     if (provisioning_pending_.exchange(false) && wifi_initialized_) {
         wifi_enabled_ = true;
-        WifiManager::GetInstance().StartConfigAp();
+        pxa_wifi::Manager::GetInstance().StartConfigAp();
     }
     if (power_menu_pending_.exchange(false) && reference_ui_ != nullptr) {
         if (!panel_on_.load()) wake_pending_ = true;
@@ -1912,7 +1911,7 @@ void EspMosaicoHardware::ProcessControls() {
 bool EspMosaicoHardware::SetWifiEnabled(bool enabled) {
     if (!wifi_initialized_) return false;
     if (wifi_enabled_.exchange(enabled) == enabled) return true;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) {
         wifi.StartStation();
     } else {
@@ -2168,7 +2167,7 @@ void EspMosaicoHardware::PublishStatus() {
     status.battery_valid = battery.valid;
     status.battery_percent = battery.percent;
     status.charging = battery.charging;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     const bool connected = wifi_initialized_ && wifi_enabled_.load() && wifi.IsConnected();
     status.network_connected = connected;
     status.network_type = connected ? PXSYS_NETWORK_WIFI : PXSYS_NETWORK_NONE;

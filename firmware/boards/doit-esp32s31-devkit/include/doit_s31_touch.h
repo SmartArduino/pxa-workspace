@@ -15,14 +15,17 @@ struct TouchWindow {
     uint32_t start_us, end_us, transfer_us;
 
     constexpr bool Allows(uint32_t age) const {
-        return start_us && age >= start_us && age - start_us < 150 &&
-               age <= end_us && transfer_us <= end_us - age;
+        return start_us && age >= start_us && age <= end_us && transfer_us <= end_us - age;
     }
 };
 
 constexpr uint32_t TouchReadTimeUs(size_t bytes) {
     // Include both address phases, ACK bits, register bytes and API overhead.
     return ((bytes + 4) * 9 * 1000000 + kTouchBusHz - 1) / kTouchBusHz + 250;
+}
+
+constexpr uint32_t TouchReceiveTimeUs(size_t bytes) {
+    return ((bytes + 1) * 9 * 1000000 + kTouchBusHz - 1) / kTouchBusHz + 125;
 }
 
 constexpr TouchWindow TouchBlankWindow(uint32_t period_us, uint32_t transfer_us) {
@@ -40,11 +43,26 @@ constexpr TouchWindow TouchBlankWindow(uint32_t period_us, uint32_t transfer_us)
     return {period_us - blank_us + (lead < 900 ? lead : 900), period_us - end_guard_us, transfer_us};
 }
 
+constexpr uint32_t TouchFramePeriodUs(uint32_t measured_us) {
+    constexpr uint32_t guard_us = 1000;
+    // A delayed interrupt can change the measured interval without changing
+    // the LCD clock. Discard gaps and predict VFP from the selected timing.
+    return measured_us >= DOIT_S31_LCD_PERIOD_US - guard_us &&
+           measured_us <= DOIT_S31_LCD_PERIOD_US + guard_us ? DOIT_S31_LCD_PERIOD_US : 0;
+}
+
 struct TouchContact {
     uint16_t x = 0, y = 0;
     bool pressed = false;
 };
 using TouchReport = std::array<TouchContact, kTouchPointers>;
+
+constexpr bool SameContacts(const TouchReport& first, const TouchReport& second) {
+    for (size_t i = 0; i < first.size(); ++i) {
+        if (first[i].pressed != second[i].pressed) return false;
+    }
+    return true;
+}
 
 // ST7102 TDDI Interface Protocol V01.01, report-page registers. Register
 // 0x14 contains fixed seven-byte finger slots. Keep their indices: compacting

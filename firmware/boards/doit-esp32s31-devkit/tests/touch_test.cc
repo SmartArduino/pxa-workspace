@@ -6,28 +6,28 @@
 #include <cstdio>
 
 int main() {
-    // At the nominal 60 Hz, a five-point poll fits in one VFP. The largest
-    // report fits on its own and uses a separate frame to read status.
-    constexpr uint32_t line_clocks = DOIT_S31_LCD_WIDTH + DOIT_S31_LCD_HSYNC +
-                                     DOIT_S31_LCD_HBP + DOIT_S31_LCD_HFP;
-    constexpr uint32_t period_us = (uint64_t(line_clocks) * DOIT_S31_LCD_TOTAL_LINES * 1000000) /
-                                   DOIT_S31_LCD_PCLK_HZ;
-    constexpr auto status_us = doit_s31::TouchReadTimeUs(1);
+    static_assert(DOIT_S31_LCD_TOTAL_LINES == 1024 && DOIT_S31_LCD_VFP == 156);
+    constexpr uint32_t period_us = DOIT_S31_LCD_PERIOD_US;
+    static_assert(doit_s31::TouchFramePeriodUs(period_us + 500) == period_us);
+    static_assert(doit_s31::TouchFramePeriodUs(period_us - 500) == period_us);
+    static_assert(!doit_s31::TouchFramePeriodUs(2 * period_us));
     constexpr auto five_us = doit_s31::TouchReadTimeUs(40);
     constexpr auto ten_us = doit_s31::TouchReadTimeUs(75);
     constexpr auto five_points = doit_s31::TouchBlankWindow(period_us, five_us);
     constexpr auto ten_points = doit_s31::TouchBlankWindow(period_us, ten_us);
     static_assert(five_points.Allows(five_points.start_us));
     static_assert(ten_points.Allows(ten_points.start_us));
+    static_assert(ten_points.Allows(ten_points.end_us - ten_us));
     static_assert(!ten_points.Allows(ten_points.end_us - ten_us + 1));
     static_assert(ten_points.start_us < five_points.start_us);
     static_assert(!five_points.Allows(five_points.start_us - 1));
-    static_assert(!five_points.Allows(five_points.start_us + 150));
+    static_assert(five_points.Allows(five_points.start_us + 150));
     static_assert(!doit_s31::TouchBlankWindow(0, ten_us).start_us);
-    constexpr auto combined = doit_s31::TouchBlankWindow(period_us, status_us + five_us);
-    static_assert(combined.Allows(combined.start_us + 149));
-    static_assert(combined.start_us < five_points.start_us);
-    static_assert(!doit_s31::TouchBlankWindow(period_us, status_us + ten_us).start_us);
+#if PXA_DOIT_S31_PANEL_LONG_VFP
+    static_assert(period_us == 20089);
+#else
+    static_assert(period_us == 16668);
+#endif
     constexpr uint8_t zero_header[4]{};
     static_assert(doit_s31::TouchChecksum(zero_header) == 0xa5);
 
@@ -42,13 +42,17 @@ int main() {
     assert(doit_s31::DecodeTouch(bytes, 480, 854, report));
     for (unsigned i = 0; i < 5; ++i)
         assert(report[i].pressed && report[i].x == 20 + i * 100 && report[i].y == 40 + i * 190);
+    const auto all_pressed = report;
     // Lifting the first finger must not transfer the other fingers to slot 0.
     finger(0, 20, 40, false);
     assert(doit_s31::DecodeTouch(bytes, 480, 854, report));
     assert(!report[0].pressed && report[1].pressed && report[1].x == 120);
+    assert(!doit_s31::SameContacts(all_pressed, report));
+    const auto after_lift = report;
     // Crossing coordinates keeps controller identity, rather than nearest XY.
     finger(1, 420, 800, true); finger(4, 120, 230, true);
     assert(doit_s31::DecodeTouch(bytes, 480, 854, report));
+    assert(doit_s31::SameContacts(after_lift, report));
     assert(report[1].x == 420 && report[4].x == 120);
     finger(2, 479, 853, true);
     assert(doit_s31::DecodeTouch(bytes, 480, 854, report));

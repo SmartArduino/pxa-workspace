@@ -1,10 +1,4 @@
 dependencies:
-  78/esp-wifi-connect:
-    dependencies: []
-    source:
-      path: components/78__esp-wifi-connect
-      type: local
-    version: 3.1.5
   espressif/adc_battery_estimation:
     component_hash: 878dd59e1bb60de314d5ecb52dce7e59a83598a41bf48cdbdec60e08e2bb907d
     dependencies:
@@ -186,7 +180,6 @@ dependencies:
       type: service
     version: 9.6.0~1
 direct_dependencies:
-- 78/esp-wifi-connect
 - espressif/adc_battery_estimation
 - espressif/button
 - espressif/cjson
@@ -199,6 +192,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: e406b7cbdfd2823df95e79c76eca8ac088b3b9b6312cb570cf3d127cc8703dca
+manifest_hash: b26c494a2481514b9457e99e3cdb499ccffb2c8da2d09988b689889929ac0013
 target: esp32s3
 version: 3.0.0

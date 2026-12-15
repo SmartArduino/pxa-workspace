@@ -7,6 +7,8 @@
 
 #if defined(PXA_SYSTEM_UI_BITMAP_KORVO)
 extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_korvo_bin_start");
+#elif defined(PXA_SYSTEM_UI_BITMAP_GAMEKIT2)
+extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_gamekit_2_bin_start");
 #elif PXA_SYSTEM_UI_BITMAP_P4
 extern const uint8_t kBitmaps[] asm("_binary_system_ui_glyphs_p4_bin_start");
 #else
@@ -23,6 +25,8 @@ struct BitmapFace {
 
 #if defined(PXA_SYSTEM_UI_BITMAP_KORVO)
 #include "system_ui_font_data_korvo.inc"
+#elif defined(PXA_SYSTEM_UI_BITMAP_GAMEKIT2)
+#include "system_ui_font_data_gamekit_2.inc"
 #elif PXA_SYSTEM_UI_BITMAP_P4
 #include "system_ui_font_data_p4.inc"
 #else

@@ -6,6 +6,10 @@
 using namespace doit_gamekit_2;
 int main() {
     static_assert(kNativeWidth == 240 && kNativeHeight == 320);
+    static_assert(RotateWindow(0, 0, kWidth - 1, kHeight - 1, LandscapeRotation::Deg90) == NativeWindow{});
+    static_assert(RotateWindow(0, 0, kWidth - 1, kHeight - 1, LandscapeRotation::Deg270) == NativeWindow{});
+    static_assert(RotateWindow(23, 42, 59, 111, LandscapeRotation::Deg90) == NativeWindow{42, 260, 70, 37});
+    static_assert(RotateWindow(23, 42, 59, 111, LandscapeRotation::Deg270) == NativeWindow{128, 23, 70, 37});
     for (const auto rotation : {LandscapeRotation::Deg270, LandscapeRotation::Deg90})
     for (int scale : {1, 2, 4}) {
         const int width = kWidth / scale, height = kHeight / scale;

@@ -1,49 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <pxa_ext/wifi_location.h>
-#include "wifi_manager.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_timer.h"
+#include <pxa_wifi/manager.h>
+#include <esp_timer.h>
 #include <algorithm>
 #include <cstring>
-namespace {
-portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-bool busy = false;
-int64_t attempted = 0;
-pxa_status_t last_status = PXA_STATUS_UNAVAILABLE;
-pxa_wl_snapshot_t latest{};
-void scan(void*) {
-    std::vector<WifiNetwork> networks;
-    pxa_wl_snapshot_t result{};
-    auto status = PXA_STATUS_UNAVAILABLE;
-    if (WifiManager::GetInstance().ScanNetworks(&networks,true)) {
-        std::sort(networks.begin(),networks.end(),[](const auto& a,const auto& b){return a.rssi>b.rssi;});
-        const auto now = esp_timer_get_time();
-        for (const auto& ap:networks) {
-            if (result.count==PXA_WL_MAX_APS) break;
-            if (!ap.observed_at_us || now-ap.observed_at_us>30000000 || (ap.bssid[0]&3) ||
-                (ap.ssid.size()>=6 && ap.ssid.compare(ap.ssid.size()-6,6,"_nomap")==0)) continue;
-            auto& out=result.aps[result.count++];
-            std::memcpy(out.bssid,ap.bssid,6); out.rssi=ap.rssi;
-            std::memcpy(out.ssid,ap.ssid.data(),std::min(ap.ssid.size(),sizeof(out.ssid)-1));
-            if (!result.timestamp_us || uint64_t(ap.observed_at_us)<result.timestamp_us) result.timestamp_us=ap.observed_at_us;
+#include <mutex>
+
+extern "C" pxa_status_t pxa_esp_wifi_location_read(void*, pxa_wl_snapshot_t* out) {
+    static std::mutex lock;
+    static uint32_t ticket;
+    static int64_t attempted;
+    static pxa_status_t last_status = PXA_STATUS_UNAVAILABLE;
+    static pxa_wl_snapshot_t latest{};
+    std::lock_guard<std::mutex> guard(lock);
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    const auto now = esp_timer_get_time();
+    if (attempted && now - attempted < 10000000) {
+        *out = latest;
+        return last_status;
+    }
+    // A recent settings scan is already suitable for positioning.
+    if (!ticket) ticket = wifi.RequestScan(false, false);
+    pxa_wifi::Snapshot snapshot;
+    const auto status = wifi.ReadScan(ticket, snapshot);
+    if (status == pxa_wifi::ScanStatus::Waiting) return PXA_STATUS_WOULD_BLOCK;
+    ticket = 0;
+    attempted = now;
+    latest = {};
+    if (status == pxa_wifi::ScanStatus::Ready && snapshot->observed_at_us &&
+        now - snapshot->observed_at_us <= 30000000) {
+        for (size_t i = 0; i < snapshot->count && latest.count < PXA_WL_MAX_APS; ++i) {
+            const auto& ap = snapshot->rows[i];
+            const auto n = std::strlen(ap.ssid);
+            static constexpr uint8_t missing[6]{};
+            if ((ap.bssid[0] & 3) || !std::memcmp(ap.bssid, missing, sizeof(missing)) ||
+                (n >= 6 && !std::strcmp(ap.ssid + n - 6, "_nomap"))) continue;
+            auto& item = latest.aps[latest.count++];
+            std::memcpy(item.bssid, ap.bssid, sizeof(item.bssid));
+            item.rssi = ap.rssi;
+            std::memcpy(item.ssid, ap.ssid, std::min(n, sizeof(item.ssid) - 1));
         }
-        if (result.count>=2) status=PXA_STATUS_OK;
+        latest.timestamp_us = snapshot->observed_at_us;
     }
-    portENTER_CRITICAL(&lock); latest=result; last_status=status; attempted=esp_timer_get_time(); busy=false; portEXIT_CRITICAL(&lock);
-    vTaskDelete(nullptr);
-}
-}
-extern "C" pxa_status_t pxa_esp_wifi_location_read(void*,pxa_wl_snapshot_t* out) {
-    const auto now=esp_timer_get_time();
-    portENTER_CRITICAL(&lock);
-    if (attempted && now-attempted<10000000) {
-        *out=latest; auto status=last_status; portEXIT_CRITICAL(&lock); return status;
-    }
-    if (busy) {portEXIT_CRITICAL(&lock);return PXA_STATUS_WOULD_BLOCK;}
-    busy=true; portEXIT_CRITICAL(&lock);
-    if (xTaskCreate(scan,"pxa-wifi-loc",4096,nullptr,2,nullptr)!=pdPASS) {
-        portENTER_CRITICAL(&lock);busy=false;portEXIT_CRITICAL(&lock);return PXA_STATUS_RESOURCE_LIMIT;
-    }
-    return PXA_STATUS_WOULD_BLOCK;
+    *out = latest;
+    last_status = latest.count >= 2 ? PXA_STATUS_OK : PXA_STATUS_UNAVAILABLE;
+    return last_status;
 }

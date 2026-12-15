@@ -29,13 +29,17 @@
 显示为 320×240 RGB565、125 DPI、无安全边距、默认无底部导航栏。LCD 使用
 ST7789V TN 初始化和 80 MHz SPI，面板按小端 RGB565 接收，保持 240×320 原生扫描顺序。直出视频可用 PPA 一次完成 YUV420 转色、缩放及旋转。普通 RGB565 画面沿用 PPA 旋转，PPA 不可用时使用分块软件旋转。SPI 从两块轮换使用的 PSRAM 输出缓冲区读取。触摸为 FT6336U，地址
 `0x38`，原始 240×320 坐标映射为 `(y, 239-x)`。配置
-`CONFIG_PXA_DOIT2_LCD_FLIP_180` 可同步翻转显示与触摸。
+`CONFIG_PXA_DOIT2_LCD_FLIP_180` 可同步翻转显示与触摸。小范围界面刷新使用
+ST7789V 原生窗口送屏。游戏全帧从 PSRAM 直接传输。
+单绘制单元配置下，LVGL 软件绘制直接在带 FreeRTOS 锁的界面任务中执行。
+可用 `-DPXA_GAMEKIT2_INLINE_DRAW=OFF` 切回 LVGL 的独立绘制线程。
 
 MAX98357A 为 48 kHz、16 位双声道 I2S。SD 卡使用四线 SDMMC，最高协商到
 40 MHz。尝试高速切换后挂载失败会以 20 MHz 重试，挂载日志记录实际频率。
 支持 FAT16/FAT32，显示路径 `/sdcard`，实际挂载 `/pxa/sdcard`，不自动格式化，
 不提供热插拔。内部 LittleFS `pxa_data` 保存系统资源、应用和存档。有 SD 卡时，
 系统可校验并迁移字体及许可证到 `/sdcard/PXA/system/fonts`，再回收内部字体副本。
+商城安装新应用时，确认框优先选择可用且空间充足的 SD 卡。已安装应用在原位置更新。
 LED2 通过 `org.doit.peripherals` 的 `indicator.status` 逻辑端口使用。
 
 默认接入 `org.doit.wifi-location` 的 `wifi.scan` 权限接口，复用现有 Wi-Fi
@@ -124,6 +128,8 @@ PXA_PARTITION_TABLE=firmware/boards/doit-gamekit-2/partitions-large-app.csv \
 ```
 
 此布局将应用容量设为 7104 KiB，9 MiB 的 LittleFS 起点为 `0x700000`。
+大应用固件内置预渲染的常用系统界面字形。工厂文件系统包含完整的
+系统字体与许可文件。启动时会校验 SD 卡副本，界面优先使用内部字体。
 已有设备的默认 LittleFS 起点为 `0x510000`，大应用镜像会覆盖其前部。
 迁移须先导出内部应用、系统资源与用户数据，再按新布局部署和恢复数据。
 下列默认烧录命令与默认文件系统地址用于原厂布局。
@@ -153,6 +159,9 @@ python -m esptool --chip esp32s31 --port /dev/ttyACM0 --baud 2000000 --no-stub \
 H.264 默认使用本地 `esp_openh264`，新配置使用 `MAX_SPEED` 解码档位和
 `BALANCED` 内存配置。使用 `-DPXA_H264_DECODER=generic` 切换到通用解码器。
 组件位置和构建选项见[视频编解码器说明](../../components/pxa_video_codecs/README.md)。
+
+双核调度、画面提交、日志判读和实板复测方法见 [Billy 视频播放调优](docs/billy-video-tuning.md)。
+
 TLS 握手使用 PSRAM。视频配置使用 8 个 Wi-Fi 静态接收缓冲、8 帧 Block Ack 窗口和 34,560 字节 TCP 接收窗口。解码、Wi-Fi 和显示 DMA 共用片内 SRAM，播放配置将音频输出栈和 LCD 提交栈优先放入 PSRAM。已有 `sdkconfig` 可参考
 [`sdkconfig.esp_openh264.defaults`](sdkconfig.esp_openh264.defaults) 更新解码器内存配置。
 

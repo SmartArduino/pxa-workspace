@@ -27,6 +27,7 @@ PROFILES = {
     "esp-mosaico": ("", (18, 21, 24, 36)),
     "espp4-a": ("_p4", (14, 17, 19, 24, 29, 34)),
     "esp32s31-korvo-1": ("_korvo", (13, 15, 17, 22, 26, 30)),
+    "doit-gamekit-2": ("_gamekit_2", (12, 14, 16, 20, 24, 28)),
 }
 
 
@@ -191,7 +192,7 @@ def generate(rasterizer, output, board, cjk_source):
             "};",
         ]
         metrics = ""
-        if board == "espp4-a":
+        if board in ("espp4-a", "doit-gamekit-2"):
             line, baseline = subprocess.check_output(
                 [rasterizer, FONT, str(size), "--metrics"], text=True).split()
             metrics = f", {line}, {baseline}"

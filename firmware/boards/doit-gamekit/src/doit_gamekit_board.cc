@@ -46,7 +46,7 @@
 #include <pxadb/pxadb_service.h>
 #include <pxadb_pointer_samples.h>
 #include <sdmmc_cmd.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 // Kconfig omits disabled boolean symbols from sdkconfig.h.
 #ifndef CONFIG_PXA_DOIT_LCD_INVERT
@@ -793,7 +793,7 @@ void Gamekit::PollInput() {
         SetVolume(uint8_t(std::clamp(int(audio_.volume()) + action.volume_delta, 0, 100)));
     if (action.provision_wifi && wifi_ready_) {
         wifi_enabled_.store(true);
-        WifiManager::GetInstance().StartConfigAp();
+        pxa_wifi::Manager::GetInstance().StartConfigAp();
     }
     auto* scope = NavigationScope();
     const bool cursor_mode = force_pointer_;
@@ -983,13 +983,12 @@ bool Gamekit::ConfigureDiagnostics() {
 }
 
 bool Gamekit::InitializeWifi() {
-    auto& wifi = WifiManager::GetInstance();
-    wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
-        if (event == WifiEvent::Connected && sntp_ready_) (void)esp_netif_sntp_start();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    wifi.SetEventCallback([this](pxa_wifi::Event event) {
+        if (event == pxa_wifi::Event::Connected && sntp_ready_) (void)esp_netif_sntp_start();
     });
-    WifiManagerConfig config;
+    pxa_wifi::Config config;
     config.ssid_prefix = "DOIT-GameKit";
-    config.language = "zh-CN";
     if (!wifi.Initialize(config)) return false;
     esp_sntp_config_t time = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     time.start = false;
@@ -1002,7 +1001,7 @@ bool Gamekit::InitializeWifi() {
 bool Gamekit::SetWifi(bool enabled) {
     if (!wifi_ready_) return false;
     wifi_enabled_.store(enabled);
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) wifi.StartStation();
     else { wifi.StopConfigAp(); wifi.StopStation(); }
     return true;
@@ -1050,7 +1049,7 @@ void Gamekit::PublishStatus() {
     status.volume_percent = audio_.volume();
     status.brightness_supported = 1;
     status.brightness_percent = backlight_.percent();
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     const bool connected = wifi_ready_ && wifi.IsConnected();
     status.wifi_supported = wifi_ready_;
     status.wifi_enabled = wifi_ready_ && wifi_enabled_.load();

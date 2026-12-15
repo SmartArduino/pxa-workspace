@@ -25,6 +25,8 @@
 #include <driver/sdmmc_host.h>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
+#include <esp_heap_caps_init.h>
+#include <esp_attr.h>
 #include <esp_app_desc.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_log.h>
@@ -52,7 +54,7 @@
 #include <pxadb_pointer_samples.h>
 #include <sdmmc_cmd.h>
 #include <sd_protocol_defs.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 
 // Kconfig omits disabled boolean symbols from sdkconfig.h.
 #ifndef CONFIG_PXA_DOIT2_LCD_INVERT
@@ -68,13 +70,15 @@ using namespace doit_gamekit_2;
 constexpr char kTag[] = "doit_gamekit_2";
 constexpr size_t kPixels = kWidth * kHeight;
 constexpr size_t kFrameBytes = kPixels * sizeof(uint16_t);
+// Like Mosaico, present on core 1 while the decoder consumes the next
+// packet on core 0. SPI submissions briefly outrank decoding, then wait on DMA.
+constexpr UBaseType_t kPresentPriority = 5;
+constexpr UBaseType_t kLcdPriority = kPresentPriority + 1;
 constexpr size_t kOutputAlignment = 64;
-// Aligned, immutable PSRAM output frames are read directly by DMA. Keep the
-// requested transfer size below S31's hardware cap; the driver may round its
-// descriptor capacity. TX cache writeback accepts partial cache lines, so a
-// rounded chunk need not share the output buffer's 64-byte base alignment.
+// Reserve a full-frame SPI transfer for direct PSRAM DMA. Bound each color
+// transfer to four lines when the driver needs an internal bounce buffer.
 constexpr bool kDirectDma = CONFIG_PXA_DOIT2_LCD_PSRAM_DMA_DIRECT;
-constexpr size_t kDmaBytes = kNativeWidth * (kDirectDma ? 64 : 4) * sizeof(uint16_t);
+constexpr size_t kDmaBytes = kDirectDma ? kFrameBytes : kNativeWidth * 4 * sizeof(uint16_t);
 #if CONFIG_PXA_DOIT2_LCD_FLIP_180
 constexpr auto kRotation = LandscapeRotation::Deg90;
 #else
@@ -139,10 +143,11 @@ private:
     lv_obj_t* NavigationScope() const;
     void PollPresentation();
     void RotateOutput(const uint16_t* source, size_t stride, uint16_t* output);
-    void DrawPerformanceOverlay(uint16_t* native);
+    bool DrawPerformanceOverlay(uint16_t* native);
     void SubmitFrames();
     uint8_t AcquireOutput();
-    void QueueOutput(uint8_t index, bool content, const pxa_esp_surface_frame_t* frame = nullptr);
+    void QueueOutput(uint8_t index, bool content, const pxa_esp_surface_frame_t* frame = nullptr,
+                     NativeWindow window = {});
     void PublishStatus();
     void ApplyBacklight() { backlight_.Apply(screen_on_ && frame_ready_.load()); }
     static void Flush(lv_display_t*, const lv_area_t*, uint8_t*);
@@ -167,8 +172,10 @@ private:
     pxa::board::LcdRenderTrace ui_trace_;
     pxa::board::LcdTransferTrace transfer_trace_;
     uint16_t* native_frames_[2]{};
+    lv_area_t flush_damage_{};
     struct Output {
         uint8_t index; bool content;
+        NativeWindow window;
         uint64_t frame_id, input_timestamp_us;
         uint32_t raster_ready_tick_us;
     };
@@ -273,6 +280,11 @@ bool Gamekit::Initialize() {
         ESP_LOGW(kTag, "Battery worker unavailable");
     // Own the LVGL clock and timer loop for the custom SPI display. The
     // monotonic clock also keeps input timestamps and idle policy in one domain.
+#ifdef PXA_GAMEKIT2_INLINE_DRAW_ACTIVE
+    constexpr uint32_t ui_stack_size = CONFIG_LV_DRAW_THREAD_STACK_SIZE;
+#else
+    constexpr uint32_t ui_stack_size = 12288;
+#endif
     if (xTaskCreatePinnedToCore([](void* context) {
             auto* self = static_cast<Gamekit*>(context);
             ESP_LOGI(kTag, "LVGL loop started, core=%d tick=%lu",
@@ -295,9 +307,7 @@ bool Gamekit::Initialize() {
                 // for a second 16 ms LVGL polling timer.
                 ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(std::max(delay, uint32_t(1))));
             }
-        /* Compose/rotate the previous Surface while the Guest on core 1
-         * emulates the next frame. Output queue ownership still fences DMA. */
-        }, "gamekit_lvgl", 12288, this, 4, nullptr, 0) != pdPASS) return false;
+        }, "gamekit_lvgl", ui_stack_size, this, kPresentPriority, nullptr, 1) != pdPASS) return false;
     // Product LittleFS has already mounted. Nest the removable volume below
     // it so the existing Files UI and PXADB can access /sdcard without a new
     // storage ABI or replacing installed apps, fonts and private saves.
@@ -366,17 +376,18 @@ bool Gamekit::InitializeDisplay() {
         .lcd_cmd_bits = 8, .lcd_param_bits = 8,
         .flags = {.psram_dma_direct = kDirectDma},
     };
-    if (esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t(SPI2_HOST), &io, &io_) != ESP_OK ||
-        !panel_.Initialize(io_))
+    if (esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t(SPI2_HOST), &io, &io_) != ESP_OK)
         return false;
 
     // Query the SPI master only after the LCD IO has registered its device.
-    size_t dma_chunk_bytes = 0;
-    if (spi_bus_get_max_transaction_len(SPI2_HOST, &dma_chunk_bytes) != ESP_OK ||
-        (kDirectDma && dma_chunk_bytes < kDmaBytes)) {
-        ESP_LOGE(kTag, "LCD DMA capacity is smaller than the requested chunk");
+    size_t max_transfer_bytes = 0;
+    if (spi_bus_get_max_transaction_len(SPI2_HOST, &max_transfer_bytes) != ESP_OK ||
+        max_transfer_bytes < sizeof(uint16_t)) {
+        ESP_LOGE(kTag, "Cannot determine LCD DMA capacity");
         return false;
     }
+    const size_t dma_chunk_bytes = std::min(max_transfer_bytes, kDmaBytes);
+    if (!panel_.Initialize(io_, dma_chunk_bytes)) return false;
     ESP_LOGI(kTag, "LCD DMA: direct_psram=%d chunk=%u frame=%u alignment=%u",
              kDirectDma, unsigned(dma_chunk_bytes), unsigned(kFrameBytes),
              unsigned(kOutputAlignment));
@@ -409,10 +420,10 @@ bool Gamekit::InitializeDisplay() {
     const auto lcd_task = [](void* context) { static_cast<Gamekit*>(context)->SubmitFrames(); };
     bool lcd_started = false;
 #if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
-    lcd_started = xTaskCreatePinnedToCoreWithCaps(lcd_task, "gamekit_lcd", 4096, this, 5,
+    lcd_started = xTaskCreatePinnedToCoreWithCaps(lcd_task, "gamekit_lcd", 4096, this, kLcdPriority,
         nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
 #endif
-    if (!lcd_started && xTaskCreatePinnedToCore(lcd_task, "gamekit_lcd", 4096, this, 5,
+    if (!lcd_started && xTaskCreatePinnedToCore(lcd_task, "gamekit_lcd", 4096, this, kLcdPriority,
         nullptr, 0) != pdPASS) return false;
     display_mutex_ = xSemaphoreCreateRecursiveMutex();
     if (!display_mutex_) return false;
@@ -446,6 +457,7 @@ bool Gamekit::InitializeDisplay() {
                 }
             } else if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
                 self->ui_trace_.Begin();
+                self->flush_damage_ = {kWidth, kHeight, 0, 0};
                 self->direct_active_ = false;
                 self->refresh_.BeginRender();
                 self->surface_acquired_ = pxa_esp_surface_acquire_latest(&self->surface_);
@@ -502,6 +514,9 @@ void Gamekit::ShowInitialFrame() {
 
 void Gamekit::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* bytes) {
     auto* self = static_cast<Gamekit*>(lv_display_get_user_data(display));
+    auto& damage = self->flush_damage_;
+    damage = {std::min(damage.x1, area->x1), std::min(damage.y1, area->y1),
+              std::max(damage.x2, area->x2), std::max(damage.y2, area->y2)};
     if (++self->flush_count_ <= 2)
         ESP_LOGI(kTag, "LCD flush %lu: (%ld,%ld)-(%ld,%ld), last=%d",
                  static_cast<unsigned long>(self->flush_count_), long(area->x1), long(area->y1),
@@ -536,7 +551,8 @@ void Gamekit::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* bytes
     self->RotateOutput(self->frame_, kWidth, self->native_frames_[output]);
     self->ui_trace_.Add(pxa::board::LcdRenderTrace::Rotate, phase);
     self->QueueOutput(output, self->refresh_.content(),
-                      self->surface_acquired_ ? &self->surface_ : nullptr);
+                      self->surface_acquired_ ? &self->surface_ : nullptr,
+                      RotateWindow(damage.x1, damage.y1, damage.x2, damage.y2, kRotation));
     // The source and LVGL tiles are no longer borrowed. SPI owns a separate
     // native output until the submit task has drained every queued chunk.
     lv_display_flush_ready(display);
@@ -548,9 +564,10 @@ uint8_t Gamekit::AcquireOutput() {
     return index;
 }
 
-void Gamekit::QueueOutput(uint8_t index, bool content, const pxa_esp_surface_frame_t* frame) {
-    DrawPerformanceOverlay(native_frames_[index]);
-    const Output output{index, content, frame ? frame->frame_id : 0,
+void Gamekit::QueueOutput(uint8_t index, bool content, const pxa_esp_surface_frame_t* frame,
+                         NativeWindow window) {
+    if (DrawPerformanceOverlay(native_frames_[index]) || frame) window = {};
+    const Output output{index, content, window, frame ? frame->frame_id : 0,
         frame ? frame->input_timestamp_us : 0, frame ? frame->raster_ready_tick_us : 0};
     pending_outputs_.fetch_add(1, std::memory_order_release);
     xQueueSend(ready_outputs_, &output, portMAX_DELAY);
@@ -558,13 +575,18 @@ void Gamekit::QueueOutput(uint8_t index, bool content, const pxa_esp_surface_fra
 
 void Gamekit::SubmitFrames() {
     Output output;
+    bool refresh_entire_panel = true;
     for (;;) {
         xQueueReceive(ready_outputs_, &output, portMAX_DELAY);
         const uint64_t transfer_started = transfer_trace_.Begin();
-        const auto result = panel_.Draw(native_frames_[output.index]);
+        const auto result = panel_.Draw(native_frames_[output.index],
+                                        refresh_entire_panel ? NativeWindow{} : output.window);
         // A no-command parameter transaction drains SPI's queue, including
         // partial submissions on error. Never recycle a buffer before this.
         ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io_, -1, nullptr, 0));
+        // A failed partial update can leave stale panel pixels. The next
+        // output still carries a complete frame and can restore the panel.
+        refresh_entire_panel = result != ESP_OK;
         transfer_trace_.End(kTag, transfer_started, result == ESP_OK);
         if (result == ESP_OK) {
             completed_output_.store(output.index, std::memory_order_release);
@@ -703,8 +725,8 @@ void Gamekit::PollPresentation() {
     direct_active_ = direct;
 }
 
-void Gamekit::DrawPerformanceOverlay(uint16_t* native) {
-    if (!pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY)) return;
+bool Gamekit::DrawPerformanceOverlay(uint16_t* native) {
+    if (!pxa_board_performance_get(PXSYS_REFERENCE_PERFORMANCE_OVERLAY)) return false;
     constexpr int width = PXA_BOARD_PERFORMANCE_OVERLAY_WIDTH;
     constexpr int height = PXA_BOARD_PERFORMANCE_OVERLAY_HEIGHT;
     constexpr int left = (kWidth - width) / 2;
@@ -713,6 +735,7 @@ void Gamekit::DrawPerformanceOverlay(uint16_t* native) {
                                      left, 0, width, height, false);
     RotateRgb565Patch<kWireOrder>(patch, width, native, kWidth, kHeight,
                      left, 0, width, height, kRotation);
+    return true;
 }
 
 bool Gamekit::InitializeSd() {
@@ -785,7 +808,7 @@ bool Gamekit::InitializeSd() {
         if (media != PXA_STATUS_OK)
             ESP_LOGW(kTag, "Fixed app media volume: %ld", long(media));
         ESP_LOGI(kTag, "SD metadata ready at %lu ms", static_cast<unsigned long>(esp_log_timestamp()));
-        if (pxa_esp_system_font_prepare(mount, true))
+        if (pxa_esp_system_font_prepare(mount, !PXA_GAMEKIT2_KEEP_INTERNAL_FONT))
             ESP_LOGI(kTag, "Verified system font: %s", pxa_esp_system_font_path());
     }
     return true;
@@ -1099,11 +1122,16 @@ void Gamekit::PollInput() {
         touch_blocked_ = touch_pressed_;
         CancelTouch();
     }
-    auto* scope = NavigationScope();
+    // Touch-only polls need neither a fresh LVGL layout nor a controller
+    // focus scan. Resolve the scope again before processing any pad input.
+    const bool touch_only = touch_mode_ && !gamepad_buttons;
+    auto* scope = touch_only ? nullptr : NavigationScope();
+    if (touch_only) navigation_.SetInputActive(false);
     const bool cursor_mode = !external_gamepad && force_pointer_;
-    const bool focus_mode = !external_gamepad && doit_gamekit_2::NativeNavigation(cursor_mode,
-        scope != nullptr, pxa_host_accepts_controller_input(),
-        pxa_esp_surface_has_visible_surface());
+    const bool focus_mode = touch_only ? focus_mode_ :
+        !external_gamepad && doit_gamekit_2::NativeNavigation(cursor_mode,
+            scope != nullptr, pxa_host_accepts_controller_input(),
+            pxa_esp_surface_has_visible_surface());
     uint32_t delivered = swallow_until_release_ ? 0 : action.buttons;
     if (cursor_mode != pointer_mode_ || focus_mode != focus_mode_) {
         pointer_mode_ = cursor_mode;
@@ -1287,13 +1315,12 @@ bool Gamekit::ConfigureDiagnostics() {
 
 bool Gamekit::InitializeWifi() {
     wifi_enabled_.store(pxa_board_wifi_get_enabled());
-    auto& wifi = WifiManager::GetInstance();
-    wifi.SetEventCallback([this](WifiEvent event, const std::string&) {
-        if (event == WifiEvent::Connected && sntp_ready_) (void)esp_netif_sntp_start();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
+    wifi.SetEventCallback([this](pxa_wifi::Event event) {
+        if (event == pxa_wifi::Event::Connected && sntp_ready_) (void)esp_netif_sntp_start();
     });
-    WifiManagerConfig config;
+    pxa_wifi::Config config;
     config.ssid_prefix = "DOIT-GameKit-2";
-    config.language = "zh-CN";
     if (!wifi.Initialize(config)) return false;
     esp_sntp_config_t time = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     time.start = false;
@@ -1308,7 +1335,7 @@ bool Gamekit::SetWifi(bool enabled) {
     if (!wifi_ready_) return false;
     if (!pxa_board_wifi_set_enabled(enabled)) return false;
     wifi_enabled_.store(enabled);
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) wifi.StartStation();
     else { wifi.StopConfigAp(); wifi.StopStation(); }
     PublishStatus();
@@ -1318,11 +1345,46 @@ bool Gamekit::SetWifi(bool enabled) {
 void Gamekit::ProvisionWifi() {
     if (!wifi_ready_ || !pxa_board_wifi_set_enabled(true)) return;
     wifi_enabled_.store(true);
-    WifiManager::GetInstance().StartConfigAp();
+    pxa_wifi::Manager::GetInstance().StartConfigAp();
     PublishStatus();
 }
 
+#if CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+// The linker excludes this storage from the main heap. Register it back as
+// normal PSRAM after the permanent display and system buffers are in place.
+// IDF tries the most recently added heap first. A frame (150 KiB) bypasses
+// the small banks, while glyphs and network state get first use of them.
+// No parent allocation is pinned or double-counted by heap statistics.
+static void GroupSmallPsramAllocations() {
+    constexpr size_t kKiB = 1024;
+    static constexpr size_t sizes[] = {512, 128, 128, 128, 32, 32};
+    constexpr size_t bytes = [] {
+        size_t total = 0;
+        for (auto size : sizes) total += size * kKiB;
+        return total;
+    }();
+    alignas(64) EXT_RAM_NOINIT_ATTR static uint8_t storage[bytes];
+    // Match the IDF S31 byte-addressable PSRAM heap, including priorities.
+    constexpr uint32_t caps[] = {MALLOC_CAP_SPIRAM | MALLOC_CAP_DEFAULT, 0,
+                                 MALLOC_CAP_8BIT | MALLOC_CAP_32BIT | MALLOC_CAP_SIMD};
+    intptr_t start = reinterpret_cast<intptr_t>(storage);
+    for (auto size : sizes) {
+        const intptr_t end = start + size * kKiB;
+        const esp_err_t status = heap_caps_add_region_with_caps(caps, start, end);
+        if (status != ESP_OK) {
+            ESP_LOGW(kTag, "Cannot register %u KiB PSRAM bank: %s",
+                     unsigned(size), esp_err_to_name(status));
+        }
+        start = end;
+    }
+}
+#endif
+
 void Gamekit::AttachSystem(pxsys_standard_system_t* system, pxsys_reference_lvgl_t* ui) {
+#if CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+    static const bool grouped = [] { GroupSmallPsramAllocations(); return true; }();
+    (void)grouped;
+#endif
     system_ = system;
     ui_ = ui;
     boot_screen_.Hide();
@@ -1371,7 +1433,7 @@ void Gamekit::PublishStatus() {
     status.volume_percent = audio_.volume();
     status.brightness_supported = 1;
     status.brightness_percent = backlight_.percent();
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     const bool connected = wifi_ready_ && wifi.IsConnected();
     status.wifi_supported = wifi_ready_;
     status.wifi_enabled = wifi_ready_ && wifi_enabled_.load();

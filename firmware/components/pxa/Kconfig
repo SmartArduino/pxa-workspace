@@ -350,6 +350,13 @@ menu "PXA Development Apps"
                 Host only downloads signed PXA containers from this origin.
                 Keep it aligned with the Store App catalog origin.
 
+        config PXA_STORE_PREFER_REMOVABLE
+            bool "Suggest removable storage for new Store installations"
+            default n
+            help
+                Prefer a compatible removable volume in the installation
+                confirmation. Existing applications still update in place.
+
         config PXA_STORE_WORKER_RESERVED_STACK
             bool "Reserve the Store worker's internal RAM stack"
             default n

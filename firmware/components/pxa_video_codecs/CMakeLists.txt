@@ -26,7 +26,11 @@ if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
         INCLUDE_DIRS include PRIV_INCLUDE_DIRS src "../pxa/src/services" ${video_board_linker}
         PRIV_REQUIRES pxa esp_openh264 espressif__esp_audio_codec espressif__esp_new_jpeg
             esp_timer esp_driver_ppa ${video_jpeg_driver})
-    if(video_board MATCHES "^(esp-mosaico|esp32s31-korvo-1)$" AND CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP)
+    if(video_board STREQUAL "doit-gamekit-2")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_GAMEKIT_SHARE_DECODE_CORE=1)
+    endif()
+    if(video_board STREQUAL "doit-gamekit-2" OR
+       (video_board MATCHES "^(esp-mosaico|esp32s31-korvo-1)$" AND CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP))
         target_sources(${COMPONENT_LIB} PRIVATE src/video_thread_stack.c)
         target_link_options(${COMPONENT_LIB} INTERFACE
             "-Wl,--wrap=esp_pthread_set_cfg" "-Wl,--undefined=__wrap_esp_pthread_set_cfg")

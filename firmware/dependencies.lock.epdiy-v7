@@ -1,10 +1,4 @@
 dependencies:
-  78/esp-wifi-connect:
-    dependencies: []
-    source:
-      path: components/78__esp-wifi-connect
-      type: local
-    version: 3.1.5
   espressif/esp_audio_codec:
     component_hash: 16e2880dbdd5a72264051f750f33a6e5a38fd25621c83e3a32a85a152d2d2643
     dependencies:
@@ -162,7 +156,6 @@ dependencies:
       type: service
     version: 9.6.0~1
 direct_dependencies:
-- 78/esp-wifi-connect
 - espressif/esp_audio_codec
 - espressif/esp_lv_decoder
 - espressif/esp_lvgl_port
@@ -171,6 +164,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: 4cab210069edd4f0f5253e24601a0117ba8325c745301809d60c19dcc10877d3
+manifest_hash: 66e0f87e9fc3f1915a6186a3842d83ff18e6f8940bae9833f9d5ce5f4c5c8d88
 target: esp32s3
 version: 2.0.0

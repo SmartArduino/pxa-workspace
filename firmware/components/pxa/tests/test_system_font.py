@@ -55,12 +55,14 @@ int main(int argc,char **argv) {
         (internal / "system").mkdir(parents=True)
         shutil.copytree(original, internal / "system/fonts")
         sd.mkdir()
-    def run(ok, reclaim=True, expected_filename=None, **faults):
+    def run(ok, reclaim=True, expected_filename=None, use_sd=None, **faults):
         result = subprocess.run([str(work / "test"), str(sd), str(int(reclaim))],
             env={**os.environ, **faults}, text=True, capture_output=True, check=True)
         lines = result.stdout.splitlines()
         assert lines[0] == str(int(ok)), result.stdout
-        expected = destination if ok else internal / "system/fonts"
+        if use_sd is None:
+            use_sd = ok and reclaim
+        expected = destination if use_sd else internal / "system/fonts"
         assert lines[1] == str(expected / (expected_filename or filename)), result.stdout
     reset()
     run(True)
@@ -71,7 +73,9 @@ int main(int argc,char **argv) {
     (destination / filename).write_bytes(b"tampered")
     run(False)  # Damaged removable font never becomes a selected resource.
     reset(); run(True, reclaim=False)
-    assert (internal / "system/fonts" / filename).exists()
+    assert (internal / "system/fonts" / filename).read_bytes() == (destination / filename).read_bytes()
+    (internal / "system/fonts" / filename).unlink()
+    run(True, reclaim=False, use_sd=True)
     for fault in ("FAIL_SYNC", "FAIL_RENAME"):
         reset(); run(False, **{fault: "1"})
         assert (internal / "system/fonts" / filename).read_bytes() == (original / filename).read_bytes()

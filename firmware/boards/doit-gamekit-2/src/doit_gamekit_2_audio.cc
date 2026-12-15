@@ -2,11 +2,14 @@
 #include "doit_gamekit_2_config.h"
 #include <algorithm>
 #include <esp_log.h>
+#include <esp_timer.h>
 
 bool DoitGamekit2Audio::Initialize() {
     i2s_chan_config_t config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    config.dma_desc_num = 3;
-    config.dma_frame_num = 320;
+    // Each descriptor carries one mixer block. Four queued blocks cover
+    // about 26.7 ms of scheduling jitter while DMA transmits the fifth.
+    config.dma_desc_num = kDescriptors;
+    config.dma_frame_num = kFrames;
     config.auto_clear = true;
     if (i2s_new_channel(&config, &channel_, nullptr) != ESP_OK) return false;
     const i2s_std_config_t standard = {
@@ -32,13 +35,16 @@ bool DoitGamekit2Audio::Initialize() {
 
 bool DoitGamekit2Audio::Write(const int16_t* pcm, size_t count) {
     if (!pcm || !count || !channel_) return false;
-    const int gain = volume();
-    // MAX98357A has no register interface. Scale mono PCM in software, then
-    // duplicate into both slots so left/right/average strap choices all work.
+    // After an idle period DMA has already played silence. Start from zero
+    // instead of replaying the old gain when volume changed while paused.
+    constexpr int64_t ring_us =
+        1000000LL * kDescriptors * kFrames / doit_gamekit_2::kAudioSampleRate;
+    const int64_t now = esp_timer_get_time();
+    if (now - last_write_us_ > ring_us) gain_ = {};
+    last_write_us_ = now;
     while (count) {
-        const size_t chunk = std::min(count, size_t(320));
-        for (size_t i = 0; i < chunk; ++i)
-            stereo_[2 * i] = stereo_[2 * i + 1] = int32_t(pcm[i]) * gain / 100;
+        const size_t chunk = std::min(count, kFrames);
+        gain_.Render(pcm, stereo_, chunk, volume());
         const size_t bytes = chunk * 2 * sizeof(int16_t);
         size_t written = 0;
         const auto error = i2s_channel_write(channel_, stereo_, bytes, &written, 100);

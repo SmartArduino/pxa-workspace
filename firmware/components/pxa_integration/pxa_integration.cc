@@ -54,8 +54,7 @@
 #include <pxa/pxa_esp_bluetooth.h>
 #include <pxsys/bluetooth_guest.h>
 #endif
-#include "wifi_manager.h"
-#include "ssid_manager.h"
+#include "pxa_wifi/manager.h"
 #include "sdkconfig.h"
 #if PXA_EMBED_SYSTEM_UI_BITMAP
 #include "system_ui_font.h"
@@ -275,7 +274,7 @@ void PollBluetoothGamepad(lv_timer_t* timer) {
 lv_obj_t* g_reference_ui_viewport;
 bool g_display_observer_registered;
 lv_font_t* g_typography_fonts[PXSYS_TYPOGRAPHY_ROLE_COUNT];
-#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4 && !PXA_SYSTEM_UI_BITMAP_GAMEKIT2
 lv_timer_t* g_settings_font_timer;
 struct {
     size_t label;
@@ -767,37 +766,17 @@ bool DeveloperSet(void* context, pxsys_reference_performance_option_t option,
            board->performance_set(board->context, option, enabled);
 }
 
-std::mutex g_wifi_scan_mutex;
-std::vector<WifiNetwork> g_wifi_scan_results;
-bool g_wifi_scan_running = false;
-bool g_wifi_scan_failed = false;
+// The settings page polls on its own UI thread. Keep a single immutable
+// snapshot alive for Network Details while another client refreshes the radio.
+uint32_t g_wifi_scan_ticket;
+pxa_wifi::Snapshot g_wifi_scan_results;
 
-template<bool Refresh>
-void WifiScanTask(void*) {
-    std::vector<WifiNetwork> found;
-    const bool success = WifiManager::GetInstance().ScanNetworks(&found, Refresh);
-    {
-        std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-        if (success) g_wifi_scan_results = std::move(found);
-        g_wifi_scan_failed = !success;
-        g_wifi_scan_running = false;
-    }
-    vTaskDelete(nullptr);
+void StartWifiScan(void*) {
+    g_wifi_scan_ticket = pxa_wifi::Manager::GetInstance().RequestScan(true, true);
 }
-
-void RequestWifiScan(bool refresh) {
-    std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-    if (g_wifi_scan_running) return;
-    g_wifi_scan_running = true;
-    if (xTaskCreate(refresh ? WifiScanTask<true> : WifiScanTask<false>,
-                    "wifi_scan_ui", 6144, nullptr, 4, nullptr) != pdPASS) {
-        g_wifi_scan_running = false;
-        g_wifi_scan_failed = true;
-    }
+void OpenWifiScan(void*) {
+    g_wifi_scan_ticket = pxa_wifi::Manager::GetInstance().RequestScan(false, true);
 }
-
-void StartWifiScan(void*) { RequestWifiScan(true); }
-void OpenWifiScan(void*) { RequestWifiScan(false); }
 
 const char* WifiSecurity(wifi_auth_mode_t auth) {
     switch (auth) {
@@ -822,44 +801,46 @@ const char* WifiSecurity(wifi_auth_mode_t auth) {
 
 size_t ScanWifi(void*, pxsys_reference_wifi_network_t* networks,
                 size_t capacity) {
-    std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-    if (g_wifi_scan_running) return PXSYS_REFERENCE_WIFI_SCANNING;
-    if (g_wifi_scan_failed) return PXSYS_REFERENCE_WIFI_SCAN_FAILED;
-    if (networks == nullptr || capacity == 0) return 0;
-    const size_t count = g_wifi_scan_results.size() < capacity ? g_wifi_scan_results.size() : capacity;
-    for (size_t index = 0; index < count; ++index) {
-        std::snprintf(networks[index].ssid, sizeof(networks[index].ssid), "%s",
-                      g_wifi_scan_results[index].ssid.c_str());
-        networks[index].rssi = g_wifi_scan_results[index].rssi;
-        const auto auth = g_wifi_scan_results[index].authmode;
-        networks[index].secured = auth == WIFI_AUTH_OPEN ? 0 : *WifiSecurity(auth) ? 1 : 2;
+    const auto result = pxa_wifi::Manager::GetInstance().ReadScan(g_wifi_scan_ticket, g_wifi_scan_results);
+    if (result == pxa_wifi::ScanStatus::Waiting) return PXSYS_REFERENCE_WIFI_SCANNING;
+    if (result != pxa_wifi::ScanStatus::Ready) return PXSYS_REFERENCE_WIFI_SCAN_FAILED;
+    if (!networks) return 0;
+    size_t count = 0;
+    // The driver returns strongest first. Location keeps all BSSIDs, while
+    // settings displays just one row for each network.
+    for (size_t i = 0; i < g_wifi_scan_results->count && count < capacity; ++i) {
+        const auto& ap = g_wifi_scan_results->rows[i];
+        size_t j = 0;
+        while (j < count && std::strcmp(networks[j].ssid, ap.ssid)) ++j;
+        if (j != count) continue;
+        auto& row = networks[count++];
+        std::snprintf(row.ssid, sizeof(row.ssid), "%s", ap.ssid);
+        row.rssi = ap.rssi;
+        row.secured = ap.authmode == WIFI_AUTH_OPEN ? 0 : *WifiSecurity(ap.authmode) ? 1 : 2;
     }
     return count;
 }
 
 bool ConnectWifi(void*, const char* ssid, const char* password) {
-    return ssid != nullptr && WifiManager::GetInstance().Connect(
+    return ssid != nullptr && pxa_wifi::Manager::GetInstance().Connect(
         ssid, password != nullptr ? password : "");
 }
 
 bool ConnectSavedWifi(void*, const char* ssid) {
-    return ssid != nullptr && WifiManager::GetInstance().ConnectSaved(ssid);
+    return ssid != nullptr && pxa_wifi::Manager::GetInstance().ConnectSaved(ssid);
 }
 
 bool CurrentWifi(void*, char* ssid, size_t capacity) {
-    wifi_ap_record_t access_point = {};
-    if (ssid == nullptr || capacity == 0) return false;
-    ssid[0] = '\0';
-    if (!WifiManager::GetInstance().IsConnected() ||
-        esp_wifi_sta_get_ap_info(&access_point) != ESP_OK)
-        return false;
-    std::snprintf(ssid, capacity, "%.*s", 32,
-                  reinterpret_cast<const char*>(access_point.ssid));
-    return ssid[0] != '\0';
+    if (!ssid || !capacity) return false;
+    ssid[0] = 0;
+    pxa_wifi::ConnectedAp ap;
+    if (!pxa_wifi::Manager::GetInstance().GetConnectedAccessPoint(&ap)) return false;
+    std::snprintf(ssid, capacity, "%.*s", 32, reinterpret_cast<const char*>(ap.record.ssid));
+    return *ssid != 0;
 }
 
-pxsys_reference_wifi_failure_reason_t WifiFailureReason(const WifiJoinFailure& failure) {
-    using Cause = WifiJoinFailure::Cause;
+pxsys_reference_wifi_failure_reason_t WifiFailureReason(const pxa_wifi::JoinFailure& failure) {
+    using Cause = pxa_wifi::JoinFailure::Cause;
     switch (failure.cause) {
         case Cause::None: return PXSYS_WIFI_FAILURE_NONE;
         case Cause::AssociationTimeout: return PXSYS_WIFI_FAILURE_TIMEOUT;
@@ -890,8 +871,8 @@ pxsys_reference_wifi_failure_reason_t WifiFailureReason(const WifiJoinFailure& f
 }
 
 bool WifiJoinStatus(void*, char* target, size_t capacity, pxsys_reference_wifi_failure_t* out) {
-    WifiJoinFailure failure;
-    if (!WifiManager::GetInstance().ReadJoinTarget(target, capacity, &failure)) return false;
+    pxa_wifi::JoinFailure failure;
+    if (!pxa_wifi::Manager::GetInstance().ReadJoinTarget(target, capacity, &failure)) return false;
     out->reason = WifiFailureReason(failure);
     out->driver_code = failure.code;
     std::snprintf(out->ssid, sizeof(out->ssid), "%s", failure.ssid);
@@ -904,8 +885,8 @@ bool WifiDetails(void*, const char* ssid, pxsys_reference_wifi_details_t* out) {
     wifi_auth_mode_t auth;
     bool used_password = false;
     if (ssid == nullptr) {
-        WifiConnectedAp current;
-        if (!WifiManager::GetInstance().GetConnectedAccessPoint(&current)) return false;
+        pxa_wifi::ConnectedAp current;
+        if (!pxa_wifi::Manager::GetInstance().GetConnectedAccessPoint(&current)) return false;
         const auto& ap = current.record;
         out->bssid_from_scan = current.bssid_from_scan;
         used_password = current.used_password;
@@ -919,11 +900,13 @@ bool WifiDetails(void*, const char* ssid, pxsys_reference_wifi_details_t* out) {
         if (netif && esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0)
             esp_ip4addr_ntoa(&ip.ip, out->ipv4, sizeof(out->ipv4));
     } else {
-        std::lock_guard<std::mutex> lock(g_wifi_scan_mutex);
-        const auto found = std::find_if(g_wifi_scan_results.begin(), g_wifi_scan_results.end(),
-            [ssid](const WifiNetwork& ap) { return ap.ssid == ssid; });
-        if (found == g_wifi_scan_results.end()) return false;
-        std::snprintf(out->ssid, sizeof(out->ssid), "%s", found->ssid.c_str());
+        if (!g_wifi_scan_results) return false;
+        const auto* begin = g_wifi_scan_results->rows;
+        const auto* end = begin + g_wifi_scan_results->count;
+        const auto* found = std::find_if(begin, end,
+            [ssid](const auto& ap) { return std::strcmp(ap.ssid, ssid) == 0; });
+        if (found == end) return false;
+        std::snprintf(out->ssid, sizeof(out->ssid), "%s", found->ssid);
         std::memcpy(out->bssid, found->bssid, sizeof(out->bssid));
         out->channel = found->channel;
         out->rssi = found->rssi;
@@ -936,24 +919,17 @@ bool WifiDetails(void*, const char* ssid, pxsys_reference_wifi_details_t* out) {
 
 size_t ListSavedWifi(void*, pxsys_reference_wifi_saved_t* networks,
                      size_t capacity) {
-    const auto saved = SsidManager::GetInstance().GetSsidNames();
-    if (networks == nullptr) return saved.size();
-    const size_t count = saved.size() < capacity ? saved.size() : capacity;
-    for (size_t index = 0; index < count; ++index)
-        std::snprintf(networks[index].ssid, sizeof(networks[index].ssid), "%s",
-                      saved[index].c_str());
+    auto& manager = pxa_wifi::Manager::GetInstance();
+    if (!networks) return manager.SavedNames(nullptr, 0);
+    pxa_wifi::Manager::Name saved[pxa_wifi::Manager::max_saved];
+    const size_t count = manager.SavedNames(saved, std::min(capacity, std::size(saved)));
+    for (size_t i = 0; i < count; ++i)
+        std::snprintf(networks[i].ssid, sizeof(networks[i].ssid), "%.32s", saved[i]);
     return count;
 }
 
 bool ForgetSavedWifi(void*, const char* ssid) {
-    if (ssid == nullptr || ssid[0] == '\0') return false;
-    if (!SsidManager::GetInstance().RemoveSsid(ssid)) return false;
-    auto& wifi = WifiManager::GetInstance();
-    if (wifi.IsConnected() && wifi.GetSsid() == ssid) {
-        wifi.StopStation();
-        wifi.StartStation();
-    }
-    return true;
+    return pxa_wifi::Manager::GetInstance().Forget(ssid);
 }
 
 pxa_status_t PrimaryVolumeSpace(void*,const char*,uint64_t* total,uint64_t* free_bytes,uint8_t* known) {
@@ -1134,7 +1110,7 @@ void RefreshLauncherApps(void*) {
     lv_unlock();
 }
 
-#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4 && !PXA_SYSTEM_UI_BITMAP_GAMEKIT2
 void WarmSettingsFont(lv_timer_t* timer) {
     static constexpr struct {
         const char* key;
@@ -2058,7 +2034,7 @@ bool CreateSystem(const pxa_board_port_t* board,
         const char* font_path=pxa_esp_font_source_path(g_typography_source);
 #if PXA_EMBED_SYSTEM_UI_BITMAP
         static lv_font_t system_ui_bitmaps[PXSYS_TYPOGRAPHY_ROLE_COUNT];
-#if PXA_SYSTEM_UI_BITMAP_P4
+#if PXA_SYSTEM_UI_BITMAP_P4 || PXA_SYSTEM_UI_BITMAP_GAMEKIT2
         static lv_font_t system_ui_symbols[PXSYS_TYPOGRAPHY_ROLE_COUNT];
 #else
         const bool use_ui_bitmaps = IsFactorySystemUiFont(profile->font_path);
@@ -2074,8 +2050,8 @@ bool CreateSystem(const pxa_board_port_t* board,
 #if CONFIG_LV_FONT_MONTSERRAT_24
             if (size >= 24) fallback = &lv_font_montserrat_24;
 #endif
-            // P4 system text and private-use icons must also work without storage.
-#if PXA_SYSTEM_UI_BITMAP_P4
+            // Embedded system text and icons work before a font volume is available.
+#if PXA_SYSTEM_UI_BITMAP_P4 || PXA_SYSTEM_UI_BITMAP_GAMEKIT2
             system_ui_symbols[i] = *fallback;
             system_ui_symbols[i].fallback = LoadFont(font_path, size, &g_typography_fonts[i], nullptr);
             ui_config.fonts[i] = SystemUiBitmapFont(size, &system_ui_symbols[i], system_ui_bitmaps[i]);
@@ -2210,7 +2186,7 @@ bool CreateSystem(const pxa_board_port_t* board,
             ESP_LOGE(kTag, "Reference UI failed: %s", pxsys_status_name(status));
             return false;
         }
-#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4 && !PXA_SYSTEM_UI_BITMAP_GAMEKIT2
         if (g_typography_fonts[PXSYS_TYPOGRAPHY_BODY] && g_settings_font_timer == nullptr) {
             g_settings_font_warmup = {};
             g_settings_font_timer = lv_timer_create(WarmSettingsFont, 32, nullptr);
@@ -2323,12 +2299,18 @@ extern "C" bool pxa_integration_start(const pxa_product_profile_t* profile) {
     if (initial_display.density_dpi == 0) initial_display.density_dpi = 160;
     lv_lock();
     lv_display_set_dpi(display, initial_display.density_dpi);
-#if PXA_SYSTEM_UI_BITMAP_P4
+#if PXA_SYSTEM_UI_BITMAP_P4 || PXA_SYSTEM_UI_BITMAP_GAMEKIT2
     // Host dialogs and the app keyboard can run before the reference UI exists.
     static lv_font_t builtin_body, builtin_title;
+#if PXA_SYSTEM_UI_BITMAP_GAMEKIT2
+    const unsigned body_px = pxsys_reference_display_scale_px(&initial_display, 16);
+    const unsigned title_px = pxsys_reference_display_scale_px(&initial_display, 24);
+#else
+    constexpr unsigned body_px = 19, title_px = 24;
+#endif
     pxa_host_set_ui_fallback_fonts(
-        SystemUiBitmapFont(19, &lv_font_montserrat_20, builtin_body),
-        SystemUiBitmapFont(24, &lv_font_montserrat_20, builtin_title));
+        SystemUiBitmapFont(body_px, &lv_font_montserrat_20, builtin_body),
+        SystemUiBitmapFont(title_px, &lv_font_montserrat_20, builtin_title));
 #endif
     lv_unlock();
     ESP_LOGI(kTag, "Display prepared for Host: %ux%u dpi=%u",
@@ -2452,7 +2434,7 @@ extern "C" void pxa_integration_stop(void) {
             PublishDisplayProfile);
         g_display_observer_registered = false;
     }
-#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4
+#if CONFIG_LV_USE_FREETYPE && !PXA_SYSTEM_UI_BITMAP_P4 && !PXA_SYSTEM_UI_BITMAP_GAMEKIT2
     if (g_settings_font_timer) {
         lv_timer_delete(g_settings_font_timer);
         g_settings_font_timer = nullptr;

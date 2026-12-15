@@ -363,8 +363,8 @@ RGB565 颜色、对齐和相邻保护区；此检查及其计时日志默认关�
 ## 无线与许可证
 
 无线驱动随源码保存在 `vendor/p4_wireless/`，固定于上述上游提交并保持原样。
-它支持 STA 或 SoftAP，不支持 APSTA。板级链接包装将共享配网页面申请的
-APSTA 转为 AP；配网控制器先停止 STA，再启动 AP，因此不会并行运行两种模式。
+它支持 STA 或 SoftAP，不支持 APSTA。共享的 [pxa_wifi](../../components/pxa_wifi/include/pxa_wifi/manager.h)
+先停止当前模式，再启动另一模式。热点配网提交后，设备关闭热点并尝试连接目标网络。
 日常联网可直接在系统 Wi-Fi 设置中扫描和连接。
 `espp4_a_sdio.cc` 在 SDMMC 公共 API 边界为不满足当前 IDF DMA 对齐要求的
 无线缓冲提供内部 DMA 暂存，保留原始地址、传输长度及错误返回，不修改厂商库。

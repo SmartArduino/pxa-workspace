@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: tools/app.sh build <app-id> [--board <board>] [--target <target>[,<target>...]]
-                           [--source-root <root>] [--output <dir>] [--aot-only]
+                           [--source-root <root>] [--output <dir>] [--aot-only] [--allow-universal]
 
 Build a signed .pxa without configuring firmware. Without --source-root, the
 App is resolved from local/apps.toml, which is intentionally ignored by Git.
@@ -20,13 +20,10 @@ Aliases: xtensa -> esp32s3; riscv32, riscv32-ilp32f -> esp32s31;
          x86, x86_64, linux-x86_64 -> simulator.
 'all' expands to wasm,x86,esp32s3,esp32s31,esp32p4.
 
-The first AOT target signs the package and names the primary artifact; the
-remaining AOT targets are built into the same package as extra architecture
-artifacts. The wasm artifact is included whenever the App declares artifact
-mode "both" (the default) or "wasm" in package.json.
-
---aot-only omits the WASM fallback (including explicit "both") in AOT packages. Explicitly
-declared WASM-only Components remain included.
+Native packages default to AOT only. Multiple targets produce separate signed
+packages under <output>/<target>/. Wasm is a separate portable package.
+--aot-only skips the portable package when selecting multiple targets.
+--allow-universal explicitly requests one combined container instead.
 
 Default target: PXA_BOARD_TARGET from firmware/boards/<board>/board.cmake.
 An explicit --target overrides it; 'all' puts the board's architecture first.
@@ -46,6 +43,7 @@ target_spec=""
 source_root="${PXA_APP_SOURCE_ROOT:-}"
 output_root=""
 aot_only=0
+universal=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --board) board="$2"; shift 2 ;;
@@ -53,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --source-root) source_root="$2"; shift 2 ;;
     --output) output_root="$2"; shift 2 ;;
     --aot-only) aot_only=1; shift ;;
+    --allow-universal) universal=1; shift ;;
     *) usage >&2; exit 2 ;;
   esac
 done
@@ -91,6 +90,7 @@ if [[ -z "$output_root" ]]; then
 fi
 
 targets=()
+wasm_only=0
 requested_wasm=0
 board_target="$(cmake --log-level=ERROR \
   "-DPXA_BOARD_METADATA=$project_root/firmware/boards/$board/board.cmake" \
@@ -133,6 +133,9 @@ if [[ ${#targets[@]} -gt 0 ]]; then
     fi
   done
   targets=("${unique_targets[@]}")
+elif [[ "$requested_wasm" -eq 1 ]]; then
+  wasm_only=1
+  targets=("$board_target")
 else
   targets=("$board_target")
 fi
@@ -145,8 +148,26 @@ if [[ -n "$board_target" && ${#targets[@]} -gt 1 &&
   targets=("$board_target" "${reordered[@]}")
 fi
 primary_target="${targets[0]}"
+export PXA_ALLOW_UNIVERSAL="$universal"
+if (( !universal )); then unset PXA_EXTRA_AOT_DIR; fi
+if (( !universal && !wasm_only )); then
+  variants=("${targets[@]}")
+  if (( requested_wasm && !aot_only )); then variants+=(wasm); fi
+  if (( ${#variants[@]} > 1 )); then
+    if [[ -n "${PXA_CONTAINER_OUTPUT:-}" || -n "${PXA_PROVENANCE_OUTPUT:-}" ]]; then
+      echo "Use --output <directory> for separate target packages." >&2
+      exit 2
+    fi
+    for target in "${variants[@]}"; do
+      "$script_dir/app.sh" build "$app_id" --board "$board" --target "$target" \
+        --source-root "$source_root" --output "$output_root/$target"
+    done
+    exit 0
+  fi
+  aot_only=1
+fi
 memory_targets=("${targets[@]}")
-if [[ "$target_spec" =~ ^[[:space:]]*wasm[[:space:]]*$ ]]; then
+if (( wasm_only )); then
   memory_targets=(wasm)
 elif [[ "$requested_wasm" -eq 1 && "$aot_only" -eq 0 ]]; then
   memory_targets+=(wasm)
@@ -156,7 +177,7 @@ export PXA_PACKAGE_MEMORY_TARGETS="$(IFS=,; echo "${memory_targets[*]}")"
 if [[ "$requested_wasm" -eq 1 && ${#targets[@]} -gt 1 ]]; then
   echo "Building architectures: wasm, ${targets[*]}" >&2
 fi
-if [[ "$target_spec" =~ ^[[:space:]]*wasm[[:space:]]*$ ]]; then
+if (( wasm_only )); then
   if [[ "$aot_only" -eq 1 ]]; then
     echo "--aot-only cannot be used with --target wasm." >&2
     exit 2

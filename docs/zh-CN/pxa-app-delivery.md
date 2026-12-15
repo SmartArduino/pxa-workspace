@@ -37,6 +37,12 @@ local/app-output/pai-touch/pxa-<app-id>.pxa
 local/app-output/pai-touch/pxa-<app-id>.pxa.provenance.json
 ```
 
+开发、真机安装和商城发布默认每个架构单独签名。使用
+`--target esp32s3,esp32s31,esp32p4` 时，输出目录下按目标名分目录，每个
+原生 `.pxa` 只含对应架构的 AOT。商城要求的 Wasm 包用 `--target wasm`
+单独生成，也可将 `wasm` 加入目标列表。只有用户明确要求合包时才使用
+`--allow-universal`。
+
 使用 `.pxa` 单文件容器进行 pxadb 安装。客户端将其上传到
 `<CONFIG_PXA_STATE_ROOT>/inbox/`，随后对该应用身份发起 PXA package `install`
 操作。固件完成验签并将应用提交至受管理的 Package 目录。之后重新编译或烧录固件，

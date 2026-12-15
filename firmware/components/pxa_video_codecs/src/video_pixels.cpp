@@ -69,7 +69,7 @@ extern "C" bool pxa_video_pack_ppa420(const uint8_t *y,const uint8_t *u,const ui
 #if PXA_GAMEKIT_BOX420_360
 #include "pxa_video_box420.hpp"
 #if CONFIG_IDF_TARGET_ESP32S31
-extern "C" void pxa_video_pie_box420_row(const uint8_t *, const uint8_t *,
+extern "C" void pxa_video_pie_box420_360(const uint8_t *, unsigned,
     const uint8_t *, const uint8_t *, uint8_t *, unsigned);
 #endif
 
@@ -84,12 +84,13 @@ uint8_t box_sample(const uint8_t *top, const uint8_t *bottom, unsigned column) {
 
 void pack_box420(const uint8_t *const planes[3], const int32_t strides[3],
                  unsigned width, unsigned height, uint8_t *output, unsigned pitch) {
-    unsigned vector_width = 0;
 #if CONFIG_IDF_TARGET_ESP32S31
     const uintptr_t alignment = uintptr_t(planes[0]) | uintptr_t(planes[1]) |
         uintptr_t(planes[2]) | uintptr_t(output) | strides[0] | strides[1] | strides[2];
-    if (!(alignment & 15u) && !(pitch & 31u) && can_pack_vectors()) {
-        vector_width = width & ~63u;
+    if (width == 640 && height == 360 && pitch == 320 && strides[1] == strides[2] &&
+        !(alignment & 15u) && can_pack_vectors()) {
+        pxa_video_pie_box420_360(planes[0], strides[0], planes[1], planes[2], output, strides[1]);
+        return;
     }
 #endif
     for (unsigned row = 0; row < height / 2; ++row) {
@@ -97,14 +98,8 @@ void pack_box420(const uint8_t *const planes[3], const int32_t strides[3],
         const auto *y = planes[0] + size_t(row * 2) * strides[0];
         // Adjacent output rows carry U and V from the same source chroma pair.
         const auto *c = planes[plane] + size_t(row & ~1u) * strides[plane];
-#if CONFIG_IDF_TARGET_ESP32S31
-        if (vector_width) {
-            pxa_video_pie_box420_row(y, y + strides[0], c, c + strides[plane],
-                                     output, vector_width / 64);
-        }
-#endif
-        auto *dst = output + size_t(vector_width) * 3 / 4;
-        for (unsigned x = vector_width; x < width; x += 4) {
+        auto *dst = output;
+        for (unsigned x = 0; x < width; x += 4) {
             *dst++ = box_sample(c, c + strides[plane], x / 2);
             *dst++ = box_sample(y, y + strides[0], x);
             *dst++ = box_sample(y, y + strides[0], x + 2);

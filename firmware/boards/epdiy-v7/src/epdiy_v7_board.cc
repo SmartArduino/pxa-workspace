@@ -19,7 +19,7 @@
 #include <pxa_board_common/boot_screen.h>
 #include <pxadb/pxadb_service.h>
 #include <pxadb_pointer_samples.h>
-#include <wifi_manager.h>
+#include <pxa_wifi/manager.h>
 extern "C" {
 #include "epd_highlevel.h"
 #include "epd_board.h"
@@ -193,9 +193,9 @@ bool Board::Initialize() {
     // the EPD feeder tasks so it cannot hold up a waveform or input read.
     if (xTaskCreate([](void* context) {
         auto* self = static_cast<Board*>(context);
-        auto& wifi = WifiManager::GetInstance();
-        WifiManagerConfig config;
-        config.ssid_prefix = "EPDiy-V7"; config.language = "zh-CN";
+        auto& wifi = pxa_wifi::Manager::GetInstance();
+        pxa_wifi::Config config;
+        config.ssid_prefix = "EPDiy-V7";
         if (wifi.Initialize(config)) {
             esp_sntp_config_t clock = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             clock.wait_for_sync = false;
@@ -393,7 +393,7 @@ bool Board::Wake() {
 bool Board::SetWifi(bool enabled) {
     if (!wifi_ready_.load()) return false;
     wifi_enabled_ = enabled;
-    auto& wifi = WifiManager::GetInstance();
+    auto& wifi = pxa_wifi::Manager::GetInstance();
     if (enabled) wifi.StartStation();
     else { wifi.StopConfigAp(); wifi.StopStation(); }
     return true;
@@ -425,7 +425,7 @@ void Board::PublishStatus() {
     status.brightness_percent = brightness_;
     status.wifi_supported = wifi_ready_.load(); status.wifi_enabled = wifi_enabled_ && status.wifi_supported;
     if (status.wifi_supported) {
-        auto& wifi = WifiManager::GetInstance();
+        auto& wifi = pxa_wifi::Manager::GetInstance();
         status.wifi_connected = status.network_connected = wifi.IsConnected();
         status.network_type = status.wifi_connected ? PXSYS_NETWORK_WIFI : PXSYS_NETWORK_NONE;
         const int rssi = status.wifi_connected ? wifi.GetRssi() : -100;

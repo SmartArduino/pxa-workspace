@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "pai_touch_camera.h"
-#include "pai_touch_camera_pixels.h"
+#include <pxa_board_common/vision_yuyv.h>
 #include "pai_touch_display_dma.h"
 #include <pxa_board_common/vision_port.h>
 #include <driver/i2c_master.h>
@@ -164,7 +164,7 @@ pxa_status_t Preview(void*, pxa_raster_asset_t** output) {
     auto* destination=reinterpret_cast<uint16_t*>(pixels);
     const auto* source=reinterpret_cast<const uint16_t*>(frame->buf);
     if (frame->format == PIXFORMAT_YUV422) {
-        if (!PaiTouchYuyvPreview({frame->buf, frame->len}, camera.width, camera.height,
+        if (!pxa_board_common::YuyvToRgb565({frame->buf, frame->len}, camera.width, camera.height,
                 divisor, {destination, size_t(width)*height})) {
             pxa_raster_asset_release(*output); *output=nullptr;
             return PXA_STATUS_PROTOCOL_ERROR;

@@ -48,6 +48,7 @@ static lv_timer_t *g_launch_timeout;
 static lv_timer_t *g_toast_timer;
 static uint32_t g_permission_prompt_id;
 static uint32_t g_unresponsive_prompt_id;
+static uint32_t g_pending_unresponsive_prompt_id;
 
 extern const lv_font_t font_puhui_basic_14_1 __attribute__((weak));
 extern const lv_font_t font_puhui_basic_20_4 __attribute__((weak));
@@ -307,6 +308,11 @@ static void unresponsive_response(lv_event_t *event) {
 static void show_unresponsive(void *context) {
     unresponsive_prompt_copy_t *copy =
         (unresponsive_prompt_copy_t *)context;
+    if (copy->prompt.prompt_id != g_pending_unresponsive_prompt_id) {
+        free(copy);
+        return;
+    }
+    g_pending_unresponsive_prompt_id = 0;
     char body[160];
     close_dialog(&g_unresponsive_dialog);
     const bool chinese = pxa_esp_host_locale_is_chinese();
@@ -405,18 +411,29 @@ void pxa_esp_ui_shell_dismiss_permission_prompt(uint32_t prompt_id) {
 int pxa_esp_ui_shell_post_unresponsive_prompt(
     const pxa_esp_ui_unresponsive_prompt_t *prompt) {
     unresponsive_prompt_copy_t *copy;
-    if (prompt == NULL) return 0;
+    if (prompt == NULL || prompt->prompt_id == 0) return 0;
     copy = (unresponsive_prompt_copy_t *)malloc(sizeof(*copy));
     if (copy == NULL) return 0;
     copy->prompt = *prompt;
-    if (schedule_on_lvgl(show_unresponsive, copy) == LV_RESULT_OK) return 1;
+    lv_lock();
+    const lv_result_t result = lv_async_call(show_unresponsive, copy);
+    if (result == LV_RESULT_OK)
+        g_pending_unresponsive_prompt_id = prompt->prompt_id;
+    lv_unlock();
+    if (result == LV_RESULT_OK) return 1;
     free(copy);
     return 0;
 }
 
 void pxa_esp_ui_shell_dismiss_unresponsive_prompt(uint32_t prompt_id) {
-    (void)schedule_on_lvgl(dismiss_unresponsive,
-                           (void *)(uintptr_t)prompt_id);
+    lv_lock();
+    /* Recovery can be queued before LVGL has opened the dialog. Invalidate
+     * the pending show now because LVGL may dispatch newer timers first. */
+    if (prompt_id == g_pending_unresponsive_prompt_id)
+        g_pending_unresponsive_prompt_id = 0;
+    if (prompt_id == g_unresponsive_prompt_id)
+        (void)lv_async_call(dismiss_unresponsive, (void *)(uintptr_t)prompt_id);
+    lv_unlock();
 }
 
 void pxa_esp_ui_shell_post_toast(const char *message, uint32_t duration_ms) {

@@ -27,7 +27,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS ${PXA_RPC701_INCLUDE_DIR}
     PRIV_REQUIRES
-        78__esp-wifi-connect
+        pxa_wifi
         esp_adc
         esp_app_format
         esp_driver_gpio

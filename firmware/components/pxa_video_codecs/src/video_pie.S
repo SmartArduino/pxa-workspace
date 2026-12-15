@@ -270,11 +270,11 @@ pxa_video_pie_chroma8:
     video_byte_avg \dest,q0,q2
     .endm
     .align 4
-/* a0/a1: two luma rows; a2/a3: two chroma rows; a4: packed destination;
- * a5: positive count of 64-column blocks, each producing 48 packed bytes. */
-    .global pxa_video_pie_box420_row
-    .type pxa_video_pie_box420_row,@function
-pxa_video_pie_box420_row:
+/* 640x360 -> 320x180. a0=Y, a1=Y stride, a2=U, a3=V, a4=output,
+ * a5=UV stride. Keep PIE state and averaging mask live across all rows. */
+    .global pxa_video_pie_box420_360
+    .type pxa_video_pie_box420_360,@function
+pxa_video_pie_box420_360:
     esp.movx.r.cfg t4
     mv t3,t4
     andi t3,t3,-241
@@ -285,6 +285,17 @@ pxa_video_pie_box420_row:
     esp.movx.w.sar t3
     la t3,.Lbox420_mask
     esp.vld.128.ip q7,t3,16
+    mv t0,a1
+    mv t1,a5
+    mv t2,a3
+    slli a6,t0,1
+    addi a6,a6,-640
+    slli a7,t1,1
+    addi a7,a7,-320
+    li t3,180
+2:  add a1,a0,t0
+    add a3,a2,t1
+    li a5,10
 1:  video_box16 q5,a0,a1
     video_box16 q6,a0,a1
     esp.vunzip.8 q5,q6
@@ -295,10 +306,18 @@ pxa_video_pie_box420_row:
     esp.vst.128.ip q6,a4,16
     addi a5,a5,-1
     bnez a5,1b
+    /* Advance Y by two rows. Alternate U and V, each advancing two
+     * chroma rows per pair of packed rows, including source padding. */
+    add a0,a0,a6
+    add a3,a2,a7
+    mv a2,t2
+    mv t2,a3
+    addi t3,t3,-1
+    bnez t3,2b
     esp.movx.w.sar t5
     esp.movx.w.cfg t4
     ret
-    .size pxa_video_pie_box420_row,.-pxa_video_pie_box420_row
+    .size pxa_video_pie_box420_360,.-pxa_video_pie_box420_360
     .section .rodata,"a"
     .align 4
 .Lbox420_mask:

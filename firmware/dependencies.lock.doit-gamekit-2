@@ -1,10 +1,4 @@
 dependencies:
-  78/esp-wifi-connect:
-    dependencies: []
-    source:
-      path: components/78__esp-wifi-connect
-      type: local
-    version: 3.1.5
   espressif/cjson:
     component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
     dependencies:
@@ -172,7 +166,6 @@ dependencies:
       type: service
     version: 9.6.0~1
 direct_dependencies:
-- 78/esp-wifi-connect
 - espressif/cjson
 - espressif/esp_audio_codec
 - espressif/esp_lv_decoder
@@ -182,6 +175,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: ced2c0aa84d7af8d8a482031453fbe932ecfb68fb97b4d003fc6c0e63608beb8
+manifest_hash: 7288f237f3930f6ca76024821f5e02a1367131b292b1019773b3a7bd9f4037c4
 target: esp32s31
 version: 3.0.0

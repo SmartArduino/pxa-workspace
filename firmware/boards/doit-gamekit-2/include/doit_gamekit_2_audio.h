@@ -1,4 +1,5 @@
 #pragma once
+#include "doit_gamekit_2_gain.h"
 #include <atomic>
 #include <driver/i2s_std.h>
 #include <pxa/pxa_audio_output.h>
@@ -14,5 +15,9 @@ private:
     i2s_chan_handle_t channel_ = nullptr;
     std::atomic<uint8_t> volume_{65};
     // Only the single PxaAudioOutput worker writes this staging buffer.
-    int16_t stereo_[320 * 2]{};
+    static constexpr size_t kFrames = 320;
+    static constexpr unsigned kDescriptors = 5;
+    doit_gamekit_2::SpeakerGain gain_;
+    int64_t last_write_us_ = 0;
+    int16_t stereo_[kFrames * 2]{};
 };

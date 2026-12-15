@@ -36,9 +36,16 @@ int main() {
     timing.Complete(41500);
     const auto stats = timing.TakeStats();
     assert(stats.scans == 3 && stats.delayed == 1 && stats.max_interval_us == 35000);
+    assert(stats.intervals == 2 && stats.elapsed_us == 51501);
     assert(timing.TakeStats().scans == 0);
     timing.Complete(58000);
     const auto next_stats = timing.TakeStats();
     assert(next_stats.scans == 1 && next_stats.delayed == 0 && next_stats.max_interval_us == 16500);
+    doit_s31::ScanoutClock nominal;
+    nominal.Complete(1000);
+    nominal.Complete(1000 + DOIT_S31_LCD_PERIOD_US);
+    const auto nominal_stats = nominal.TakeStats();
+    assert(nominal_stats.intervals == 1 && nominal_stats.elapsed_us == DOIT_S31_LCD_PERIOD_US);
+    assert(nominal_stats.delayed == 0);
     puts("DOIT-S31: VSYNC completion fences, scan-stall counters and timestamp/counter wraps passed");
 }

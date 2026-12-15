@@ -92,11 +92,21 @@ touch "$3/artifacts/main.$2.aot"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.target_log.read_text().splitlines(), ["esp32s31"])
 
-    def test_all_keeps_new_board_as_primary_target(self) -> None:
+    def test_all_separates_every_native_target_and_wasm(self) -> None:
+        self.declare("esp32s3")
+        output = self.root / "packages"
+        result = self.build("--target", "all", "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({d.name for d in output.iterdir()},
+                         {"wasm", "simulator", "esp32s3", "esp32s31", "esp32p4"})
+        for folder in output.iterdir():
+            self.assertTrue((folder / "pxa-demo" / "artifacts").is_dir())
+
+    def test_explicit_universal_keeps_new_board_as_primary_target(self) -> None:
         for target in ("esp32s31", "esp32s3", "esp32p4"):
             with self.subTest(target=target):
                 self.declare(target)
-                result = self.build("--target", "all")
+                result = self.build("--target", "all", "--allow-universal")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 targets = self.target_log.read_text().splitlines()
                 self.assertEqual(set(targets), {"esp32s3", "esp32s31", "esp32p4", "simulator"})

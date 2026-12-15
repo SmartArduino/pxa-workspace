@@ -352,6 +352,13 @@ static pxa_status_t resource_options(pxa_esp_installations_t *owner,const pxa_in
     if(!record || !(record->flags&PXA_INSTALL_RECORD_MANAGED_MEDIA) ||
         memcmp(record->media_volume.bytes,owner->volume.id.bytes,16))return PXA_STATUS_DENIED;
     if(create && !(owner->volume.capabilities&PXA_VOLUME_WRITE))return PXA_STATUS_DENIED;
+    if(create) {
+        char locator[PXA_POSIX_APP_LOCATOR_BYTES];
+        status=pxa_esp_installations_locator(record->publisher_root,record->app_id,locator,sizeof(locator));
+        if(status==PXA_STATUS_OK)
+            status=pxa_esp_publisher_prepare_home(owner->root,&owner->volume.id,"media",locator);
+        if(status!=PXA_STATUS_OK)return status;
+    }
     status=pxa_esp_installations_media_path(record,relative,sizeof(relative));if(status!=PXA_STATUS_OK)return status;
     int n=snprintf(owner->resource_package,sizeof(owner->resource_package),"%s/%s",owner->root,relative+4);
     if(n<0 || (size_t)n>=sizeof(owner->resource_package))return PXA_STATUS_LIMIT_EXCEEDED;
@@ -581,12 +588,18 @@ pxa_status_t pxa_esp_installations_install(pxa_esp_installations_t *owner,const 
     if(!plan || !digest || !approved || !owner || plan->app_mount_epoch!=owner->volume.mount_epoch)
         return PXA_STATUS_INVALID_ARGUMENT;
     pxa_status_t status=available(owner);if(status!=PXA_STATUS_OK)return status;
-    status=visible(owner,locator);if(status!=PXA_STATUS_OK)return status;
     pxa_esp_volumes_lock();status=pxa_install_plan_validate(pxa_esp_volumes_registry(),plan);pxa_esp_volumes_unlock();
     if(status!=PXA_STATUS_OK)return status;
     char expected_locator[PXA_POSIX_APP_LOCATOR_BYTES];
     status=pxa_esp_installations_locator(approved->publisher_root,approved->app_id,expected_locator,sizeof(expected_locator));
     if(status!=PXA_STATUS_OK || !locator || strcmp(expected_locator,locator))return PXA_STATUS_DENIED;
+    if(!generation) {
+        status=pxa_esp_publisher_prepare_home(owner->root,&owner->volume.id,"apps",locator);
+        if(status==PXA_STATUS_OK && !(approved->flags&PXA_INSTALL_RECORD_HAS_MEDIA))
+            status=pxa_esp_publisher_prepare_home(owner->root,&owner->volume.id,"media",locator);
+        if(status!=PXA_STATUS_OK)return status;
+    }
+    status=visible(owner,locator);if(status!=PXA_STATUS_OK)return status;
     owner->plan=plan;owner->config.media_ready=media?media:pxa_esp_installations_verify_media;owner->config.media_context=media?context:owner;
     owner->config.approved_manifest_sha256=digest;
     /* Only our private download cache transfers ownership. Ordinary file

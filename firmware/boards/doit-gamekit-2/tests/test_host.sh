@@ -4,7 +4,7 @@ test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd "$test_dir/../../../.." && pwd)"
 test_build="${PXA_TEST_OUTPUT:-$project_dir/local/artifacts/doit-gamekit-2/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$test_build"
-for test in input touch wire; do
+for test in input touch wire gain; do
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
     -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa_board_common/include" "$test_dir/${test}_test.cc" -o "$test_build/${test}_test"
@@ -18,4 +18,4 @@ done
 "$test_build/battery_test"
 python3 "$project_dir/firmware/components/pxa_integration/tests/test_wifi_preferences.py"
 PXA_TEST_OUTPUT="$test_build/interaction" python3 "$test_dir/test_interaction.py"
-echo "DOIT GameKit 2 input, touch, native portrait wire and battery tests passed"
+echo "DOIT GameKit 2 input, touch, native portrait wire, gain and battery tests passed"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "doit_s31_config.h"
 #include <array>
 #include <cstdint>
 #include <pxa_board_common/display_completion.h>
@@ -11,6 +12,7 @@ class ScanoutClock {
 public:
     struct Stats {
         uint32_t scans = 0, delayed = 0, max_interval_us = 0;
+        uint32_t intervals = 0, elapsed_us = 0;
     };
     struct Timing {
         uint32_t frame, timestamp_us, period_us;
@@ -21,8 +23,10 @@ public:
         if (have_previous_) {
             const uint32_t interval = timestamp_low - previous_us_;
             period_us_ = interval;
+            ++stats_.intervals;
+            stats_.elapsed_us += interval;
             if (interval > stats_.max_interval_us) stats_.max_interval_us = interval;
-            if (interval > 20000) ++stats_.delayed;
+            if (interval > DOIT_S31_LCD_PERIOD_US + 2000) ++stats_.delayed;
         }
         previous_us_ = timestamp_low; have_previous_ = true; ++stats_.scans;
         timestamps_[++epoch_ % timestamps_.size()] = timestamp_low;

@@ -12,13 +12,17 @@ mkdir -p "$test_build"
     "$test_dir/surface_test.cc" "$test_dir/../src/doit_s31_surface.cc" \
     -o "$test_build/surface_test"
 "$test_build/surface_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa_board_common/include" \
-    "$test_dir/scanout_test.cc" -o "$test_build/scanout_test"
-"$test_build/scanout_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/firmware/components/pxadb/include" \
-    "$test_dir/touch_test.cc" -o "$test_build/touch_test"
-"$test_build/touch_test"
+for long_vfp in 0 1; do
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        -DPXA_DOIT_S31_PANEL_LONG_VFP="$long_vfp" \
+        -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa_board_common/include" \
+        "$test_dir/scanout_test.cc" -o "$test_build/scanout_test-$long_vfp"
+    "$test_build/scanout_test-$long_vfp"
+    "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        -DPXA_DOIT_S31_PANEL_LONG_VFP="$long_vfp" \
+        -I"$test_dir/../include" -I"$project_dir/firmware/components/pxadb/include" \
+        "$test_dir/touch_test.cc" -o "$test_build/touch_test-$long_vfp"
+    "$test_build/touch_test-$long_vfp"
+done

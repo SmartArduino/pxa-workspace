@@ -115,8 +115,8 @@ because PXA Packages use PNG icons and UI assets. See
 [PXA App Delivery](../../../docs/pxa-app-delivery.md) for development installation
 and explicit factory-image creation.
 
-Its `idf_component.yml` owns the board-only managed dependencies: CST826
-touch support, buttons, battery estimation, Wi-Fi provisioning and FreeType.
+Its `idf_component.yml` manages CST826 touch support, buttons, battery estimation and FreeType.
+The shared [pxa_wifi](../../components/pxa_wifi/include/pxa_wifi/manager.h) component handles Wi-Fi and provisioning.
 The cross-board LVGL, LVGL port and LittleFS dependencies remain in
 `firmware/main/idf_component.yml`.
 

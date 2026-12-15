@@ -1,7 +1,6 @@
 dependencies:
   idf:
     version: '>=6.2'
-  78/esp-wifi-connect: ~3.1.5
   espressif/button: ^4.2.1
   espressif/esp_codec_dev: ~1.5.10
   espressif/esp_lcd_touch: ^1.2.1

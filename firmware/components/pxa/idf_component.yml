@@ -1,2 +1,6 @@
 dependencies:
   espressif/esp_audio_codec: "~2.5.0"
+  espressif/cjson:
+    version: "^1.7.19"
+    matches:
+      - if: "idf_version >=6.0"

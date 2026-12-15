@@ -17,7 +17,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "vendor/bmi270" "vendor/bmm150"
     PRIV_REQUIRES
-        78__esp-wifi-connect
+        pxa_wifi
         78__esp_lcd_touch_cst92xx
         efuse
         esp_driver_gpio

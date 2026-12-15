@@ -64,6 +64,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.run_only and not args.probe:
         parser.error("--run-only requires --probe")
+    aliases = {"xtensa": "esp32s3", "esp32-s31": "esp32s31",
+               "riscv32": "esp32s31", "riscv32-ilp32f": "esp32s31",
+               "esp32-p4": "esp32p4", "x86": "simulator", "x86_64": "simulator",
+               "linux-x86_64": "simulator"}
+    targets = {aliases.get(t, t) for t in args.target.split(",") if t}
+    if "all" in targets:
+        targets = {"esp32s3", "esp32s31", "esp32p4", "simulator", "wasm"}
+    if not targets or not targets <= {"esp32s3", "esp32s31", "esp32p4", "simulator", "wasm"}:
+        parser.error("specify a supported target or all")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     report_path = output / "report.json"
@@ -94,7 +103,7 @@ def main() -> int:
             directory.mkdir(parents=True, exist_ok=True)
             metadata = json.loads(manifest.read_text())
             fingerprint = source_fingerprint([manifest.parent], {
-                "sdk": sdk_hash, "target": args.target,
+                "sdk": sdk_hash, "target": args.target, "packaging": "separate-v1",
                 "defines": os.environ.get("PXA_APP_DEFINES", ""),
                 "publisher": hashlib.sha256(public.read_bytes()).hexdigest()})
             row = {"id": metadata["id"], "version": metadata["version"],
@@ -105,11 +114,15 @@ def main() -> int:
                 # The official packager validates Core/service requirements.
                 # Do not reject valid newer/minimum-compatible manifests here
                 # by hard-coding an obsolete release's Core minor version.
-                package = directory / ("pxa-" + name)
+                # Check exactly the requested set. An older run may have left
+                # other targets (or a former combined output) in this folder.
+                variants = {t: (directory / t if len(targets) > 1 else directory) / ("pxa-" + name)
+                            for t in sorted(targets)}
+                package = variants.get("simulator") or variants.get("wasm") or next(iter(variants.values()))
                 old = previous.get("apps", {}).get(identity, {})
                 build_done = (args.resume and old.get("build_passed") and
                               old.get("source_sha256") == fingerprint and
-                              (package / "manifest.pxm").exists())
+                              all((p / "manifest.pxm").is_file() for p in variants.values()))
                 if args.run_only and old.get("source_sha256") != fingerprint:
                     raise ValueError("package source/SDK changed; rebuild before testing")
                 if not args.run_only and not build_done:
@@ -118,10 +131,11 @@ def main() -> int:
                     with (directory / "build.log").open("w") as log:
                         run_logged(command, log, 1800, cwd=workspace,
                                    env=os.environ | {"PXA_SIGNING_KEY": str(key)})
-                if not (package / "manifest.pxm").is_file():
-                    raise FileNotFoundError(package / "manifest.pxm")
+                for variant in variants.values():
+                    if not (variant / "manifest.pxm").is_file():
+                        raise FileNotFoundError(variant / "manifest.pxm")
                 row["build_passed"] = True
-                container = directory / ("pxa-" + name + ".pxa")
+                container = package.parent / ("pxa-" + name + ".pxa")
                 if container.exists():
                     row["package_bytes"] = container.stat().st_size
                     row["package_sha256"] = hashlib.sha256(container.read_bytes()).hexdigest()

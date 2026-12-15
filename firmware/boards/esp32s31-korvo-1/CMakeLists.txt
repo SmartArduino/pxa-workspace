@@ -15,7 +15,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "${PXSYS_ROOT}/libpxa/adapters/include"
     PRIV_REQUIRES
-        78__esp-wifi-connect
+        pxa_wifi
         esp_adc
         esp_driver_gpio
         esp_driver_i2c
@@ -54,9 +54,9 @@ target_link_libraries(${_korvo_led_lib} PRIVATE idf::heap)
 target_compile_options(${_korvo_led_lib} PRIVATE -include esp_heap_caps.h)
 
 option(PXA_KORVO_INLINE_DRAW "Render single-worker LVGL scenes on its existing UI task" ON)
-if(PXA_KORVO_INLINE_DRAW AND CONFIG_LV_OS_FREERTOS AND CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT EQUAL 1
-   AND NOT CONFIG_LV_USE_PARALLEL_DRAW_DEBUG)
-    include("${CMAKE_CURRENT_LIST_DIR}/inline_draw.cmake")
+if(PXA_KORVO_INLINE_DRAW)
+    include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/lvgl_inline_draw.cmake")
+    pxa_lvgl_enable_inline_draw(PXA_KORVO_INLINE_DRAW_ACTIVE)
 endif()
 
 option(PXA_KORVO_TOUCH_TRACE "Log physical touch reports and edges for device verification" OFF)

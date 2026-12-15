@@ -16,6 +16,11 @@ esp_err_t __wrap_esp_pthread_set_cfg(const esp_pthread_cfg_t *cfg)
     const uint32_t main_sram = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
     esp_pthread_cfg_t task = *cfg;
     if (!strcmp(cfg->thread_name, "oh264_worker")) {
+#if PXA_GAMEKIT_SHARE_DECODE_CORE
+        // Keep reconstruction above guest polling but below display submission.
+        if (cfg->pin_to_core == CONFIG_PXA_RUNTIME_TASK_AFFINITY)
+            task.prio = CONFIG_PXA_RUNTIME_TASK_PRIORITY + 1;
+#endif
         task.stack_alloc_caps = main_sram;
 #if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
         if (heap_caps_get_largest_free_block(main_sram) < cfg->stack_size + 256)

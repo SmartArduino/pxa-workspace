@@ -71,8 +71,9 @@ Wi-Fi 获取 IP 地址后，板子会通过 `pool.ntp.org` 校准系统时间。
 因为 PXA Package 使用 PNG 图标与 UI 资源。开发安装与显式出厂镜像生成参见
 [PXA 应用交付](../../../docs/zh-CN/pxa-app-delivery.md)。
 
-`idf_component.yml` 持有仅属于该板子的托管依赖：CST826 触控支持、按键、电池估算、
-Wi-Fi 配网和 FreeType。跨板的 LVGL、LVGL port 与 LittleFS 依赖保留在
+`idf_component.yml` 管理本板的 CST826 触控、按键、电池估算和 FreeType。
+联网与配网由共享组件 [pxa_wifi](../../components/pxa_wifi/include/pxa_wifi/manager.h) 提供。
+跨板的 LVGL、LVGL port 与 LittleFS 依赖保留在
 `firmware/main/idf_component.yml`。
 
 `src/pai_touch_board_port.cc` 是唯一的 PXA 集成 sidecar：它将既有硬件对象映射为

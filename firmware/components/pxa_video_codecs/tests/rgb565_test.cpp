@@ -11,6 +11,36 @@ static uint16_t reference(int y,int u,int v) {
     return uint16_t((clip((298*y+409*v+128)>>8)>>3)<<11|
         (clip((298*y-100*u-208*v+128)>>8)>>2)<<5|(clip((298*y+516*u+128)>>8)>>3));
 }
+// Typical decoder padding. Compare every UYY/VYY triplet, including
+// the final row pair, to a separate 2x2 reference calculation.
+static void check_box420_360() {
+    constexpr int ys = 704, cs = 352;
+    constexpr unsigned bytes = 320 * 180 * 3 / 2;
+    alignas(16) static uint8_t y[360 * ys], u[180 * cs], v[180 * cs], dst[bytes + 16];
+    const uint8_t *planes[] = {y, u, v};
+    const int32_t strides[] = {ys, cs, cs};
+    for (unsigned i = 0; i < sizeof(y); ++i) y[i] = (i * 13 + i / ys * 19) % 251;
+    for (unsigned i = 0; i < sizeof(u); ++i) {
+        u[i] = (i * 5 + i / cs) % 239;
+        v[i] = (i * 11 + i / cs * 7) % 253;
+    }
+    std::fill_n(dst, sizeof(dst), 0xa5);
+    pxa_video::pack_box420(planes, strides, 640, 360, dst, 320);
+    auto sample = [](const uint8_t *p, unsigned pitch) {
+        return (((p[0]+p[1]+1)/2) + ((p[pitch]+p[pitch+1]+1)/2) + 1)/2;
+    };
+    for (unsigned row = 0; row < 180; ++row) {
+        const auto *c = (row % 2 ? v : u) + (row / 2) * 2 * cs;
+        for (unsigned x = 0; x < 160; ++x) {
+            const auto *pixel = dst + row * 480 + x * 3;
+            const auto *luma = y + row * 2 * ys + 4 * x;
+            assert(pixel[0] == sample(c + 2 * x, cs));
+            assert(pixel[1] == sample(luma, ys));
+            assert(pixel[2] == sample(luma + 2, ys));
+        }
+    }
+    for (unsigned i = bytes; i < sizeof(dst); ++i) assert(dst[i] == 0xa5);
+}
 static void check_box420() {
     // Different strides and padded output exercise alternating UYY and VYY
     // rows, rounding at both stages, and the edge of each active rectangle.
@@ -32,6 +62,7 @@ static void check_box420() {
 
 int main() {
     check_box420();
+    check_box420_360();
     for(int u=0;u<256;++u)for(int v=0;v<256;++v)for(int y=0;y<256;++y)
         assert(pxa_video::rgb565_detail::pixel(uint8_t(y),409*(v-128),-100*(u-128)-208*(v-128),516*(u-128))==reference(y,u,v));
     for(unsigned w:{1,2,3,16,17})for(unsigned h:{1,2,3,8,9}) {

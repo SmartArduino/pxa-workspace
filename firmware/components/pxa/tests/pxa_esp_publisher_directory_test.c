@@ -48,7 +48,25 @@ int main(void) {
     assert(pxa_esp_publisher_map(root,&volume,"apps",unclaimed,0,physical,sizeof(physical))==PXA_STATUS_DENIED);
     assert(pxa_esp_publisher_bind(root,&volume,"apps",third,"new-owner")==PXA_STATUS_DENIED);
     assert(!unlink(broken_marker) && !rmdir(broken) && !unlink(note));
+    char foreign_app[512];
+    path(foreign_app,root,"apps/lucinhu/game");
+    assert(!mkdir(foreign_app,0700));
     assert(pxa_esp_publisher_map(root,&foreign,"apps",logical,0,physical,sizeof(physical))==PXA_STATUS_DENIED);
+    assert(pxa_esp_publisher_prepare_home(root,&foreign,"apps",logical)==PXA_STATUS_DENIED);
+    char fresh[130],local[130],local_path[512],local_marker[512];
+    snprintf(fresh,sizeof(fresh),"%.64s/new-game",logical);
+    assert(pxa_esp_publisher_map(root,&foreign,"apps",fresh,0,local,sizeof(local))==PXA_STATUS_DENIED);
+    assert(!pxa_esp_publisher_prepare_home(root,&foreign,"apps",fresh));
+    assert(!pxa_esp_publisher_map(root,&foreign,"apps",fresh,0,local,sizeof(local)));
+    assert(!strncmp(local,"pxa-local-",10) && strstr(local,"/new-game"));
+    assert(!pxa_esp_publisher_prepare_home(root,&foreign,"apps",fresh));
+    assert(!pxa_esp_publisher_map(root,&foreign,"apps",fresh,0,physical,sizeof(physical)) && !strcmp(physical,local));
+    assert(!pxa_esp_publisher_map(root,&foreign,"apps",local,1,reverse,sizeof(reverse)) && !strcmp(reverse,fresh));
+    assert(!pxa_esp_publisher_map(root,&volume,"apps",logical,0,physical,sizeof(physical)) && !strcmp(physical,"lucinhu/game"));
+    *strchr(local,'/')=0;
+    assert(snprintf(local_path,sizeof(local_path),"%s/apps/%s",root,local)<(int)sizeof(local_path));
+    path(local_marker,local_path,".publisher.pxi");
+    assert(!unlink(local_marker) && !rmdir(local_path));
     /* A committed marker at the old full-root directory is the recoverable
      * state immediately before rename. Reverse discovery and retry both work. */
     path(alias,root,"apps/lucinhu");char relative[80];snprintf(relative,sizeof(relative),"apps/%.64s",logical);path(old,root,relative);
@@ -86,7 +104,7 @@ int main(void) {
     assert(pxa_esp_publisher_map(root,&volume,"apps",logical,0,physical,sizeof(physical))==PXA_STATUS_DENIED);
     assert(pxa_esp_publisher_map(root,&volume,"apps","../game",0,physical,sizeof(physical))==PXA_STATUS_INVALID_ARGUMENT);
     assert(pxa_esp_publisher_bind(root,&volume,"apps",first,"../escape")==PXA_STATUS_INVALID_ARGUMENT);
-    assert(!unlink(marker) && !rmdir(alias));
+    assert(!rmdir(foreign_app) && !unlink(marker) && !rmdir(alias));
     path(alias,root,"apps/lucinhu-02000000");path(marker,alias,".publisher.pxi");assert(!unlink(marker) && !rmdir(alias));
     path(alias,root,"apps");assert(!rmdir(alias));
     path(alias,root,"media/lucinhu");path(marker,alias,".publisher.pxi");assert(!unlink(marker) && !rmdir(alias));

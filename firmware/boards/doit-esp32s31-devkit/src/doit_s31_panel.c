@@ -14,7 +14,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-_Static_assert(DOIT_S31_LCD_TOTAL_LINES <= 1024, "ESP32-S31 RGB accepts at most 1024 lines per frame");
+_Static_assert(DOIT_S31_LCD_TOTAL_LINES <= DOIT_S31_LCD_LINE_LIMIT && DOIT_S31_LCD_VFP >= 2,
+    "ST7102 vertical timing must fit in 1024 lines with a valid front porch");
 _Static_assert(DOIT_S31_LCD_VSYNC >= 2 && DOIT_S31_LCD_VBP >= 2,
                "ST7102 requires at least two lines for VSYNC and the vertical back porch");
 
@@ -141,7 +142,7 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
     ESP_RETURN_ON_ERROR(gpio_reset_pin(1), "doit_panel", "release SCL");
     // Preserve the panel sync width and back porch within the S31 frame limit.
     esp_lcd_rgb_panel_config_t rgb = {
-        .clk_src = LCD_CLK_SRC_DEFAULT,
+        .clk_src = LCD_CLK_SRC_PLL160M,
         .timings = {.pclk_hz = DOIT_S31_LCD_PCLK_HZ,
             .h_res = DOIT_S31_LCD_WIDTH, .v_res = DOIT_S31_LCD_HEIGHT,
             .hsync_pulse_width = DOIT_S31_LCD_HSYNC,

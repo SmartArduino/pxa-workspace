@@ -21,7 +21,7 @@ idf_component_register(
         esp_driver_jpeg esp_driver_ppa esp_driver_dma espressif__esp_h264 espressif__esp_new_jpeg
         esp_driver_ledc esp_driver_sdmmc esp_driver_uart esp_lcd esp_hw_support esp_timer
         esp_netif esp_wifi fatfs sdmmc p4_wireless ${espp4_carrier_requires}
-        78__esp-wifi-connect espressif__esp_lcd_touch_st7123
+        pxa_wifi espressif__esp_lcd_touch_st7123
         espressif__esp_codec_dev espressif__esp_lv_decoder espressif__freetype
         pxa pxadb pxa_board_api pxa_board_common pxa_lvgl_memory
         pxa_system_standard pxa_system_reference_ui)
@@ -98,9 +98,6 @@ if(PXA_ESPP4_AUDIO_SELFTEST)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_AUDIO_SELFTEST=1)
 endif()
 
-# The shared provisioning UI requests APSTA. This module supports AP or STA;
-# its board-local wrapper selects AP while provisioning (STA is stopped first).
-target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_wifi_set_mode")
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore")
 foreach(sdio_operation read_bytes write_bytes read_blocks write_blocks read_byte write_byte)
     target_link_options(${COMPONENT_LIB} INTERFACE
