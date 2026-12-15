@@ -54,6 +54,8 @@ tools/firmware.sh doit-gamekit-2 build
 
 更多板级实现见 [firmware/boards](firmware/boards/)。`doit-gamekit`、`doit-gamekit-1` 已停止维护和新固件发布，保留历史源码。
 
+购买 ESPP4-A 开发板：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）。
+
 ## 应用与真机联调
 
 将应用仓库放在工作区的本地目录，从模拟器开始：
