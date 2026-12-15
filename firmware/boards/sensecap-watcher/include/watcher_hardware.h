@@ -90,6 +90,7 @@ private:
         uint64_t input_timestamp_us;
         uint32_t raster_ready_tick_us;
         bool last;
+        uint8_t packed_scale;
         uint16_t snapshot_revision;
     };
     // One pending flush carries metadata in the space formerly reserved for
@@ -106,7 +107,9 @@ private:
     void FlushTask();
     bool PresentDirectFrame();
     void WaitDirectFrame();
-    bool CopyDirectSnapshot(uint16_t* pixels);
+    bool CaptureRgb565Bands(const pxadb::Rgb565Bands& bands, bool after_present,
+                            pxadb::TestControlCaptureInfo* info);
+    bool CopyDirectSnapshot(const pxadb::Rgb565Bands& bands);
     static void TouchReadCallback(lv_indev_t* indev, lv_indev_data_t* data);
     static void IRAM_ATTR TouchInterruptHandler(void* arg);
     static void TouchTaskEntry(void* arg);
@@ -163,7 +166,7 @@ private:
     // completed mirror through snapshot_sem_. The next raster can overlap DMA.
     bool direct_frame_pending_ = false;
     bool direct_snapshot_current_ = false;
-    bool direct_native_current_ = false;
+    uint8_t direct_scale_ = 0;
     std::atomic<bool> ui_flush_done_{true};
     uint64_t direct_lease_ = 0;
     uint32_t flush_error_ms_ = 0;

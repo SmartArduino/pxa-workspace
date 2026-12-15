@@ -117,14 +117,16 @@ struct LcdIo {
                 slot = static_cast<Slot*>(result->user);
             }
             const size_t size = std::min(chunk, bytes - offset);
-            const void* source = static_cast<const uint8_t*>(pixels) + offset;
+            const void* source;
             if (self.scratch) {
                 auto* destination = self.scratch + (slot - self.slots) * chunk;
                 if (self.pack)
                     self.pack(self.pack_context, pixels, destination, offset, size);
                 else
-                    __builtin_memcpy(destination, source, size);
+                    __builtin_memcpy(destination, static_cast<const uint8_t*>(pixels) + offset, size);
                 source = destination;
+            } else {
+                source = static_cast<const uint8_t*>(pixels) + offset;
             }
             slot->last = offset + size == bytes;
             slot->transaction = {};

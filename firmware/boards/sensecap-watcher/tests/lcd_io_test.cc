@@ -110,7 +110,9 @@ int main() {
     for(size_t y=0;y<412;++y)
         for(size_t x=0;x<412;++x)frame[y*412+x]=(y*73+x*13)^0xa55a;
     alignas(64) uint8_t dma[2*412*12*2];
-    for(const size_t rows : {4u,5u,6u,8u,10u,12u}) {
+    std::vector<uint16_t> half(206*206);
+    for(size_t index=0;index<half.size();++index)half[index]=uint16_t(index*31+0xa352);
+    for(const size_t rows : {1u,4u,5u,6u,8u,10u,12u}) {
         const size_t block=412*rows*2;
         bus_max_bytes=block;
         assert(WatcherLcdIoCreate(2,config,&io)==ESP_OK);
@@ -125,6 +127,18 @@ int main() {
         for(size_t pixel=0;pixel<frame.size();++pixel) {
             assert(wire[pixel*2]==uint8_t(frame[pixel]>>8));
             assert(wire[pixel*2+1]==uint8_t(frame[pixel]));
+        }
+        wire.clear();
+        WatcherLcdIoSetPacking(io,[](void*,const void* source,void* destination,
+                                   size_t offset,size_t bytes) {
+            watcher_pxa_surface::PackDoubleRgb565Rows(source,destination,offset/824,bytes/824);
+        },nullptr,dma,block);
+        assert(io->tx_color(io,0x32002c00,half.data(),frame.size()*2)==ESP_OK);
+        assert(wire.size()==frame.size()*2);
+        for(size_t pixel=0;pixel<frame.size();++pixel) {
+            const auto value=half[pixel/824*206+(pixel%412)/2];
+            assert(wire[pixel*2]==uint8_t(value>>8));
+            assert(wire[pixel*2+1]==uint8_t(value));
         }
         assert(pending.empty() && !owned);
         assert(io->del(io)==ESP_OK);

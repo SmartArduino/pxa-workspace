@@ -65,15 +65,19 @@ void PackDisplayBand(void*, const void* source, void* destination,
     watcher_pxa_surface::PackNativeRgb565Band(source, destination, offset, bytes);
 }
 
+template<unsigned Scale>
 void PackNativeFrame(void* timing, const void* source, void* destination,
                      size_t offset, size_t bytes) {
     const int64_t start = timing ? esp_timer_get_time() : 0;
     // Raw pixels are already validated/leased by PresentDirectFrame. Do not
     // manufacture a Surface descriptor: a default visible=false silently
     // skipped composition and left old scratch pixels (including FPS) intact.
-    watcher_pxa_surface::PackNativeRgb565Band(source, destination, offset, bytes);
     const int y = offset / (WATCHER_DISPLAY_WIDTH * 2);
     const int rows = bytes / (WATCHER_DISPLAY_WIDTH * 2);
+    if constexpr (Scale == 2)
+        watcher_pxa_surface::PackDoubleRgb565Rows(source, destination, y, rows);
+    else
+        watcher_pxa_surface::PackNativeRgb565Band(source, destination, offset, bytes);
     DrawPerformanceOverlay(static_cast<uint16_t*>(destination), WATCHER_DISPLAY_WIDTH,
         0, y, WATCHER_DISPLAY_WIDTH, rows, true);
     if (timing)
@@ -576,6 +580,7 @@ void SensecapWatcherHardware::FlushDisplay(lv_display_t* display,
         .input_timestamp_us = composed.input_timestamp_us,
         .raster_ready_tick_us = composed.raster_ready_tick_us,
         .last = last,
+        .packed_scale = 0,
         .snapshot_revision = snapshot,
     };
     self->ui_flush_done_.store(false, std::memory_order_release);
@@ -630,7 +635,9 @@ void SensecapWatcherHardware::FlushTask() {
         uint64_t pack_us = 0;
         // Keep LVGL and the compositor in native RGB565. Convert once when
         // staging for DMA so blending never has to swap the destination.
-        WatcherLcdIoSetPacking(panel_io_, lease != 0 ? PackNativeFrame : PackDisplayBand,
+        const WatcherLcdPack pack = request.packed_scale == 2 ? PackNativeFrame<2> :
+            request.packed_scale == 1 ? PackNativeFrame<1> : PackDisplayBand;
+        WatcherLcdIoSetPacking(panel_io_, pack,
                               trace ? &pack_us : nullptr, scanout_,
                               scanout_ ? kScanoutBlockBytes : 0);
         // LVGL areas include x2; esp_lcd's x_end is exclusive. Never send an
@@ -699,7 +706,7 @@ void SensecapWatcherHardware::FlushTask() {
                 direct_lease_ = 0;
             }
             direct_snapshot_current_ = err == ESP_OK;
-            direct_native_current_ = lease != 0;
+            direct_scale_ = request.packed_scale;
             snapshot_timestamp_us_.store(pxa_board_common::DisplayCompletionTimestamp(
                 static_cast<uint64_t>(esp_timer_get_time()),
                 flush_done_us_low_.load(std::memory_order_acquire)), std::memory_order_relaxed);
@@ -725,9 +732,8 @@ bool SensecapWatcherHardware::PresentDirectFrame() {
         return false;
     }
     const lv_area_t area = {0, 0, WATCHER_DISPLAY_WIDTH - 1, WATCHER_DISPLAY_HEIGHT - 1};
-    const bool native = scanout_ != nullptr &&
-        watcher_pxa_surface::NativeFrameEligible(frame);
-    if (native) {
+    const uint8_t scale = scanout_ ? watcher_pxa_surface::PackedFrameScale(frame) : 0;
+    if (scale) {
         // Pack straight from the leased Surface into two small DMA blocks.
         // Guest-mapped pixels are equally safe: direct_lease_ is released by
         // FlushTask only after the final DMA completion, never after packing
@@ -735,7 +741,7 @@ bool SensecapWatcherHardware::PresentDirectFrame() {
         direct_lease_ = frame.lease;
         (void)xSemaphoreTake(snapshot_sem_, 0);
         const FlushRequest request{nullptr, area, const_cast<uint8_t*>(frame.pixels),
-            frame.frame_id, frame.input_timestamp_us, frame.raster_ready_tick_us, true, 0};
+            frame.frame_id, frame.input_timestamp_us, frame.raster_ready_tick_us, true, scale, 0};
         if (xQueueSend(flush_queue_, &request, portMAX_DELAY) != pdTRUE) {
             direct_lease_ = 0;
             pxa_esp_surface_release_frame(frame.lease);
@@ -762,7 +768,7 @@ bool SensecapWatcherHardware::PresentDirectFrame() {
     (void)xSemaphoreTake(snapshot_sem_, 0);
     const FlushRequest request = {nullptr, area, reinterpret_cast<uint8_t*>(snapshot_),
         composed.frame_id, composed.input_timestamp_us, composed.raster_ready_tick_us,
-        true, 0};
+        true, 0, 0};
     // A previous LVGL transfer may still be in flight. The existing queue
     // serializes panel access. Return after queuing so the next raster overlaps
     // DMA; every mirror reader/writer drains pending before accessing it.
@@ -777,23 +783,31 @@ void SensecapWatcherHardware::WaitDirectFrame() {
     direct_frame_pending_ = false;
 }
 
-bool SensecapWatcherHardware::CopyDirectSnapshot(uint16_t* pixels) {
-    const size_t count = WATCHER_DISPLAY_WIDTH * WATCHER_DISPLAY_HEIGHT;
-    if (direct_native_current_) {
+bool SensecapWatcherHardware::CopyDirectSnapshot(const pxadb::Rgb565Bands& bands) {
+    if (direct_scale_) {
         pxa_esp_surface_frame_t frame{};
         if (!pxa_esp_surface_acquire_current_for_preview(&frame)) return false;
-        if (frame.format != PXA_SURFACE_FORMAT_RGB565 ||
-            frame.width != WATCHER_DISPLAY_WIDTH || frame.height != WATCHER_DISPLAY_HEIGHT ||
-            frame.stride_bytes != WATCHER_DISPLAY_WIDTH * sizeof(uint16_t)) {
+        if (watcher_pxa_surface::PackedFrameScale(frame) != direct_scale_) {
             pxa_esp_surface_release_frame(frame.lease);
             return false;
         }
-        memcpy(pixels, frame.pixels, count * sizeof(uint16_t));
+        if (direct_scale_ == 1) {
+            bands.copy_from(frame.pixels);
+        } else {
+            for (size_t index = 0; index < bands.count; ++index) {
+                const int top = index * bands.rows_per_band;
+                const lv_area_t area{0, top, WATCHER_DISPLAY_WIDTH - 1, top + int(bands.rows(index)) - 1};
+                watcher_pxa_surface::ComposeFrame(frame, &area,
+                    reinterpret_cast<uint8_t*>(bands.pixels[index]));
+            }
+        }
         pxa_esp_surface_release_frame(frame.lease);
-        DrawPerformanceOverlay(pixels, WATCHER_DISPLAY_WIDTH, 0, 0,
-            WATCHER_DISPLAY_WIDTH, WATCHER_DISPLAY_HEIGHT, false);
+        for (size_t index = 0; index < bands.count; ++index) {
+            DrawPerformanceOverlay(bands.pixels[index], bands.width, 0, index * bands.rows_per_band,
+                                   bands.width, bands.rows(index), false);
+        }
     } else {
-        memcpy(pixels, snapshot_, count * sizeof(uint16_t));
+        bands.copy_from(snapshot_);
     }
     return true;
 }
@@ -1558,10 +1572,15 @@ void SensecapWatcherHardware::SnapshotFlushArea(const lv_area_t* area,
 bool SensecapWatcherHardware::CaptureRgb565(
     uint16_t* pixels, size_t pixel_count, bool after_present,
     pxadb::TestControlCaptureInfo* info) {
-    if (pixels == nullptr || snapshot_ == nullptr) return false;
-    const size_t needed =
-        static_cast<size_t>(WATCHER_DISPLAY_WIDTH) * WATCHER_DISPLAY_HEIGHT;
-    if (pixel_count < needed) return false;
+    if (pixel_count < size_t(WATCHER_DISPLAY_WIDTH) * WATCHER_DISPLAY_HEIGHT) return false;
+    return CaptureRgb565Bands({&pixels, 1, WATCHER_DISPLAY_HEIGHT, WATCHER_DISPLAY_WIDTH,
+                               WATCHER_DISPLAY_HEIGHT}, after_present, info);
+}
+
+bool SensecapWatcherHardware::CaptureRgb565Bands(
+    const pxadb::Rgb565Bands& bands, bool after_present, pxadb::TestControlCaptureInfo* info) {
+    if (!bands.valid() || bands.width != WATCHER_DISPLAY_WIDTH ||
+        bands.height != WATCHER_DISPLAY_HEIGHT || snapshot_ == nullptr) return false;
     // Direct games capture their completed Surface or composed mirror. The
     // fallback UI populates the mirror through a fresh completed redraw.
     (void)after_present;
@@ -1573,7 +1592,7 @@ bool SensecapWatcherHardware::CaptureRgb565(
             !pxa_esp_surface_composition_required()) {
             // Export the completed native Surface or composed mirror without
             // forcing a redraw. Both owners are blocked during this copy.
-            if (!CopyDirectSnapshot(pixels)) {
+            if (!CopyDirectSnapshot(bands)) {
                 lv_unlock();
                 lvgl_port_unlock();
                 return false;
@@ -1615,11 +1634,11 @@ bool SensecapWatcherHardware::CaptureRgb565(
     WaitDirectFrame();
     if (direct_snapshot_current_) {
         lv_lock();
-        const bool copied = CopyDirectSnapshot(pixels);
+        const bool copied = CopyDirectSnapshot(bands);
         lv_unlock();
         if (!copied) { lvgl_port_unlock(); return false; }
     } else {
-        memcpy(pixels, snapshot_, needed * sizeof(uint16_t));
+        bands.copy_from(snapshot_);
     }
     if (info != nullptr) {
         info->width = WATCHER_DISPLAY_WIDTH;
@@ -1761,6 +1780,12 @@ bool SensecapWatcherHardware::ConfigurePxadbControls() {
         bool after_present, pxadb::TestControlCaptureInfo* info) {
         return static_cast<SensecapWatcherHardware*>(context)->CaptureRgb565(
             pixels, pixel_count, after_present, info);
+    };
+    adapter.capture_rgb565_bands = [](
+        void* context, const pxadb::Rgb565Bands& bands,
+        bool after_present, pxadb::TestControlCaptureInfo* info) {
+        return static_cast<SensecapWatcherHardware*>(context)->CaptureRgb565Bands(
+            bands, after_present, info);
     };
     const esp_err_t result = pxadb::ConfigureTestControl(&adapter);
     return result == ESP_OK || result == ESP_ERR_NOT_SUPPORTED;

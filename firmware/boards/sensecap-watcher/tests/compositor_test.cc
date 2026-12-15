@@ -44,9 +44,9 @@ void TestEligibilityAndAlpha() {
     std::vector<uint16_t> pixels(412*412, 0x07e0);
     auto frame = Frame(pixels, 412, 412, 824);
     assert(watcher_pxa_surface::DirectFrameEligible(frame));
-    assert(watcher_pxa_surface::NativeFrameEligible(frame));
+    assert(watcher_pxa_surface::PackedFrameScale(frame) == 1);
     frame.flags |= PXA_SURFACE_FLAG_GUEST_MAPPED;
-    assert(watcher_pxa_surface::NativeFrameEligible(frame));
+    assert(watcher_pxa_surface::PackedFrameScale(frame) == 1);
     frame.x = 1;
     assert(!watcher_pxa_surface::DirectFrameEligible(frame));
     frame.x = 0;
@@ -66,7 +66,7 @@ void TestEligibilityAndAlpha() {
     plane.pixel_stride_bytes = 6; plane.alpha_stride_bytes = 3;
     assert(watcher_pxa_surface::DirectFrameEligible(frame));
     const lv_area_t area{49, 50, 53, 50};
-    assert(!watcher_pxa_surface::NativeFrameEligible(frame));
+    assert(!watcher_pxa_surface::PackedFrameScale(frame));
     uint16_t out[5]{};
     watcher_pxa_surface::ComposeFrame(frame, &area,
         reinterpret_cast<uint8_t*>(out));
@@ -79,14 +79,29 @@ void TestEligibilityAndAlpha() {
     assert(!watcher_pxa_surface::DirectFrameEligible(frame));
     frame.suppress_guest_alpha = true;
     assert(watcher_pxa_surface::DirectFrameEligible(frame));
-    assert(watcher_pxa_surface::NativeFrameEligible(frame));
+    assert(watcher_pxa_surface::PackedFrameScale(frame) == 1);
     frame.system_alpha_plane = plane;
     assert(!watcher_pxa_surface::DirectFrameEligible(frame));
     auto small = Frame(pixels, 296, 240, 592);
     assert(!watcher_pxa_surface::DirectFrameEligible(small));
     auto half = Frame(pixels, 206, 206, 412);
     assert(watcher_pxa_surface::DirectFrameEligible(half));
-    assert(!watcher_pxa_surface::NativeFrameEligible(half));
+    assert(watcher_pxa_surface::PackedFrameScale(half) == 2);
+    half.stride_bytes += 2;
+    assert(!watcher_pxa_surface::PackedFrameScale(half));
+    half.stride_bytes -= 2;
+    ++half.pixels;
+    assert(!watcher_pxa_surface::PackedFrameScale(half));
+    --half.pixels;
+    plane.alpha = alpha;
+    half.ui_alpha_plane = plane;
+    assert(!watcher_pxa_surface::PackedFrameScale(half));
+    half.suppress_guest_alpha = true;
+    assert(watcher_pxa_surface::PackedFrameScale(half) == 2);
+    half.system_alpha_plane = plane;
+    assert(!watcher_pxa_surface::PackedFrameScale(half));
+    half.system_alpha_plane.opacity = 0;
+    assert(watcher_pxa_surface::PackedFrameScale(half) == 2);
 }
 
 void TestOverlayMatchesGeneralPath() {
@@ -129,8 +144,8 @@ void TestOverlayMatchesGeneralPath() {
                 assert(full[y*412+x] == pixels[y/scale*width+x/scale]);
         // Rendering in bands must preserve the same pixels as full composition.
         std::vector<uint16_t> bands(412 * 412);
-        for (int y = 0; y < 412; y += 8) {
-            const lv_area_t band{0, y, 411, std::min(y + 7, 411)};
+        for (int y = 0; y < 412; y += 7) {
+            const lv_area_t band{0, y, 411, std::min(y + 6, 411)};
             watcher_pxa_surface::ComposeFrame(frame, &band,
                 reinterpret_cast<uint8_t*>(bands.data() + y * 412));
         }

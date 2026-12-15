@@ -512,16 +512,17 @@ bool DirectFrameEligible(const pxa_esp_surface_frame_t& frame) {
     return true;
 }
 
-bool NativeFrameEligible(const pxa_esp_surface_frame_t& frame) {
+uint8_t PackedFrameScale(const pxa_esp_surface_frame_t& frame) {
     const auto visible = [](const pxa_esp_surface_ui_alpha_plane_t& plane) {
         return plane.visible && plane.opacity;
     };
-    return DirectFrameEligible(frame) &&
-        frame.width == WATCHER_DISPLAY_WIDTH &&
-        frame.height == WATCHER_DISPLAY_HEIGHT &&
-        frame.stride_bytes == WATCHER_DISPLAY_WIDTH * sizeof(uint16_t) &&
-        (frame.suppress_guest_alpha || !visible(frame.ui_alpha_plane)) &&
-        !visible(frame.system_alpha_plane);
+    if (!DirectFrameEligible(frame) || frame.stride_bytes != frame.width * sizeof(uint16_t) ||
+        (!frame.suppress_guest_alpha && visible(frame.ui_alpha_plane)) ||
+        visible(frame.system_alpha_plane)) return 0;
+    if (frame.width == WATCHER_DISPLAY_WIDTH) return 1;
+    if (frame.width * 2 == WATCHER_DISPLAY_WIDTH &&
+        !(reinterpret_cast<uintptr_t>(frame.pixels) & 1u)) return 2;
+    return 0;
 }
 
 ComposedFrameInfo ComposeFrame(const pxa_esp_surface_frame_t& frame,
@@ -534,6 +535,24 @@ void PackNativeRgb565Band(const void* source, void* destination,
                          size_t offset_bytes, size_t size_bytes) {
     SwapRgb565Pixels(static_cast<const uint8_t*>(source) + offset_bytes,
                     static_cast<uint16_t*>(destination), size_bytes / 2);
+}
+
+void PackDoubleRgb565Rows(const void* source, void* destination,
+                         size_t first_row, size_t rows) {
+    constexpr size_t pairs = WATCHER_DISPLAY_WIDTH / 2;
+    const auto* input = static_cast<const uint16_t*>(source) + (first_row / 2) * pairs;
+    auto* output = static_cast<PixelPair*>(destination);
+    while (rows) {
+        const bool repeat = !(first_row & 1u) && rows >= 2;
+        for (size_t column = 0; column < pairs; ++column)
+            output[column] = uint32_t(SwapBytes(input[column])) * UINT32_C(0x00010001);
+        if (repeat) std::memcpy(output + pairs, output, pairs * sizeof(PixelPair));
+        const size_t written = repeat ? 2 : 1;
+        input += pairs;
+        output += written * pairs;
+        first_row += written;
+        rows -= written;
+    }
 }
 
 }  // namespace watcher_pxa_surface

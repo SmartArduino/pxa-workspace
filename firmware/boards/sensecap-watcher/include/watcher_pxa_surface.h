@@ -35,7 +35,7 @@ ComposedFrameInfo ComposeFlushArea(const lv_area_t* area, uint8_t* pixels);
 bool DirectFrameEligible(const pxa_esp_surface_frame_t& frame);
 // Native RGB565 can be packed straight into the SRAM DMA bands. The caller
 // keeps its Surface lease through completion, including guest-mapped frames.
-bool NativeFrameEligible(const pxa_esp_surface_frame_t& frame);
+uint8_t PackedFrameScale(const pxa_esp_surface_frame_t& frame);
 ComposedFrameInfo ComposeFrame(const pxa_esp_surface_frame_t& frame,
                               const lv_area_t* area, uint8_t* pixels);
 
@@ -44,5 +44,7 @@ ComposedFrameInfo ComposeFrame(const pxa_esp_surface_frame_t& frame,
 // this raw-pixel operation does not depend on Surface visibility or UI metadata.
 void PackNativeRgb565Band(const void* source, void* destination,
                          size_t offset_bytes, size_t size_bytes);
+void PackDoubleRgb565Rows(const void* source, void* destination,
+                         size_t first_row, size_t rows);
 
 }  // namespace watcher_pxa_surface
