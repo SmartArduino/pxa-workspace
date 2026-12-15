@@ -8,6 +8,18 @@ An ESP32 firmware workspace for PXA. Connect displays, touch, buttons, audio and
 - **App development**: a desktop simulator for UI and interaction, plus PXADB for device installation, logs and file transfer.
 - **Product delivery**: board-specific system resources and factory presets, with app updates that do not require rebuilding firmware.
 
+## On a real device
+
+<p align="center"><img src="docs/images/pxa-store-install-espp4-a.gif" width="240" alt="ESPP4-A dev board: opening the Store from the desktop, installing the Weather app and confirming its network permission"></p>
+
+Recorded on an ESPP4-A dev board and sped up: open the Store from the desktop, install the Weather app, then confirm its network permission on first use. The clip shows the Chinese UI; an English UI is included.
+
+Get started in three steps:
+
+1. **Get a board**: any supported board, for example the ESPP4-A dev board ([boards and where to buy](#board-guides)).
+2. **Flash from the browser**: connect the board over USB, open [pxa.doit.am/flash](https://pxa.doit.am/flash) (page in Chinese), connect the device and choose an install mode.
+3. **Install apps**: once the device is online, open the Store and install apps. To build your own, start with the [DevKit quick start](https://pxa.doit.am/docs/first-app/).
+
 ## Preview
 
 | System desktop | System settings |

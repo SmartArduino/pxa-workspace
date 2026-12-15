@@ -2,11 +2,25 @@
 
 [English](README.en.md) · [开发文档](https://pxa.doit.am/docs/) · [下载](https://pxa.doit.am/docs/downloads/)
 
+> **PXA Workspace** is the ESP32 firmware workspace for PXA, an Android-like app system for ESP32-class devices. **[Read this page in English →](README.en.md)**
+
 面向 ESP32 设备的 PXA 固件工作区。把显示、触摸、按键、音频和存储接入统一的应用系统，让同一份 PXA 应用在不同板型上运行，并独立于固件安装和更新。
 
 - **板级集成**：每块板子维护自己的驱动、配置、分区和依赖，使用统一命令构建。
 - **应用开发**：桌面模拟器调试界面与交互，PXADB 连接真机安装应用、查看日志和传输文件。
 - **产品交付**：按板型管理系统资源与出厂预置，日常应用迭代无需重新构建固件。
+
+## 真机演示
+
+<p align="center"><img src="docs/images/pxa-store-install-espp4-a.gif" width="240" alt="ESPP4-A 开发板真机：从桌面打开商城，安装天气应用，首次联网时确认权限"></p>
+
+ESPP4-A 开发板真机录制（已加速）：从桌面打开商城，安装天气应用，应用首次联网时弹出权限确认。
+
+三步上手：
+
+1. **准备设备**：任一已适配的板型，例如 ESPP4-A 开发板（[板型与购买链接](#板型入口)）。
+2. **网页烧录**：用 USB 数据线连接电脑，打开 [pxa.doit.am/flash](https://pxa.doit.am/flash)，连接设备后选择安装方式。
+3. **安装应用**：设备联网后打开「商城」安装应用；想自己开发，从 [DevKit 入门](https://pxa.doit.am/docs/first-app/)开始。
 
 ## 界面预览
 
