@@ -41,3 +41,18 @@ released SDK component in the clean offline consumer environment.
 Verify the final archive in an offline, read-only container without the source
 tree: build all four targets, run the simulator and install from its signed
 split manifest. Keep test output and build logs under ignored `local/artifacts`.
+
+## Preparing the 0.13.0 source archives
+
+Export SDL2 from the pinned Git commit. Verify the original curl tarball against
+`upstream_sha256` and its upstream signature before extracting it into an empty
+`curl/` directory. Both build inputs must match `archive_sha256`. Keep the
+upstream copyright and license files in each tree.
+
+```sh
+git -C sdl2 archive --format=tar.gz --prefix=sdl2/ HEAD > sdl2.tar.gz
+mkdir curl
+tar -xzf curl-8.23.0.tar.gz -C curl --strip-components=1
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - curl | gzip -n > curl.tar.gz
+sha256sum sdl2.tar.gz curl.tar.gz libarchive-source.tar.gz
+```

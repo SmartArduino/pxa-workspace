@@ -1,17 +1,18 @@
 {
   "sdl2": {
-    "archive_sha256": "ffb9852b787992e09de7fecbb80c9c9b319109ab237389c8a1cf2d72ee6e3fb4",
+    "archive_sha256": "f84a118ca0b5fcdf718e3940e9ba1e9784eab0e422ef68fd34aa137e2b43f135",
     "version": "2.32.10",
     "commit": "5d249570393f7a37e037abf22cd6012a4cc56a71",
     "upstream": "https://github.com/libsdl-org/SDL"
   },
   "curl": {
-    "archive_sha256": "9f871760972ff64fb7b9a2fcef3f251011159918a6cb81629ff1826304685e8f",
+    "archive_sha256": "1795ff1df064a027a7656f82c5d53dfcb7d7113f7d001c1be68cfa68b4dd0904",
     "version": "8.23.0",
-    "upstream": "https://curl.se/download/curl-8.23.0.tar.gz"
+    "upstream": "https://curl.se/download/curl-8.23.0.tar.gz",
+    "upstream_sha256": "e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49"
   },
-  "builder_base_image": "sha256:477e701d46a679fb422b93bb886e5fce78615baea41cf80a831cda178ae9c543",
-  "builder_image": "441fad417b064e7b05c8dda55b625b61c9e018f59dd8141ffab14b9f1f3d73d0",
+  "builder_base_image": "sha256:e94f3fc5512da33a7710d72f597054a808e434e410fc1bec1f67d62ed157b16e",
+  "builder_image": "64df99c3ec625509022104b6ecb26c54f22461fb92f46762df4c99a9655c23d0",
   "pillow": {
     "version": "10.2.0",
     "sha256": "e87f0b2c78157e12d7686b27d63c070fd65d994e8ddae6f328e0dcf4a0cd007e",
@@ -23,5 +24,5 @@
     "upstream": "https://www.libarchive.org/downloads/libarchive-3.8.11.tar.gz",
     "license": "BSD-2-Clause; BSD-3-Clause subsets; bundled Blake2 uses CC0 option"
   },
-  "intermediate_builder_image": "sha256:369755022788acd4727b124e90044c73b011810e55ef64cae9a92deeb1bf8921"
+  "intermediate_builder_image": "sha256:5ad80c2a0b6e7058257dbda2528992a8f3f29e86ffcfa638f398c2a5e082e636"
 }

@@ -159,7 +159,12 @@ def store_profile_release(header: Path) -> str:
 
 def build_board(args, name: str, version: str) -> dict:
     if not args.skip_build:
-        subprocess.run(['bash', str(ROOT / 'tools/firmware.sh'), name, 'build'], check=True,
+        # Release GameKit 2 images use the large layout. Keep ordinary developer
+        # builds on their selected partition table and reject stale sdkconfig.
+        board_flags = (['-DPXA_GAMEKIT2_LARGE_APP=ON', '-DPXA_BLUETOOTH_DISCOVERY=ON',
+                        '-DPXA_ESP_OPENH264_DECODE_MODE=MAX_SPEED']
+                       if name == 'doit-gamekit-2' else [])
+        subprocess.run(['bash', str(ROOT / 'tools/firmware.sh'), name, 'build', *board_flags], check=True,
                        env={**os.environ, 'PXA_FIRMWARE_BUILD_ROOT': str(args.build_root)})
     board = ROOT / 'firmware/boards' / name
     build = args.build_root / name
@@ -255,6 +260,23 @@ def build_board(args, name: str, version: str) -> dict:
             stream.seek(row['offset'])
             if hashlib.sha256(stream.read(row['size'])).hexdigest() != row['sha256']:
                 raise ValueError(f'Merged image changed {row["file"]}')
+    # Read the final flash bytes back through LittleFS. A signed package in the
+    # staging folder alone does not prove that the installed paths are correct.
+    with tempfile.TemporaryDirectory(prefix='pxa-release-readback-') as tmp:
+        image, extracted = Path(tmp) / 'data.bin', Path(tmp) / 'readback'
+        with merged.open('rb') as source:
+            source.seek(storage['offset'])
+            image.write_bytes(source.read(storage['size']))
+        subprocess.run([str(args.littlefs_python), 'extract', str(image), str(extracted),
+                        '--name-max', str(name_max), '--block-size=4096'], check=True)
+        actual = extracted / package_root / package.name
+        if store_identity(actual, container) != store:
+            raise ValueError(f'Store changed in merged image: {name}')
+        font_dir = extracted / 'system/fonts'
+        for source in [font_source, *(ROOT / 'factory/base/system/fonts' / filename
+                                      for filename in ('NOTICE', 'OFL.txt', 'OFL-Latin.txt'))]:
+            if sha(font_dir / source.name) != sha(source):
+                raise ValueError(f'Font or license changed in merged image: {name}/{source.name}')
     app_region = next(row for row in regions if row['offset'] == int(flash['app']['offset'], 0))
     app_name = f'pxa-firmware-{version}-{name}-app.bin'
     shutil.copyfile(destination / app_region['file'], args.output / app_name)

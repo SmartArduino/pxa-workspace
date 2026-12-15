@@ -123,9 +123,10 @@ def main():
         check.pop('PXA_SIGNING_KEY', None)
         if not (sample / 'package.json').is_file():
             run([sys.executable, '-m', 'pxa_tools', 'init', sample, '--id', 'pxa-windows-smoke'], env=check)
-        run([sys.executable, '-m', 'pxa_tools', 'build', sample, '--offline', '--update-lock',
-             '--aot-only', '--target', 'windows-simulator,esp32s3,esp32s31,esp32p4',
-             '--output', output / 'smoke/universal', '--jobs', args.jobs], env=check)
+        for target in ('windows-simulator', 'esp32s3', 'esp32s31', 'esp32p4', 'wasm'):
+            run([sys.executable, '-m', 'pxa_tools', 'build', sample, '--offline', '--update-lock',
+                 *([] if target == 'wasm' else ['--aot-only']), '--target', target,
+                 '--output', output / 'smoke' / target, '--jobs', args.jobs], env=check)
         run([sys.executable, '-m', 'pxa_tools', 'run', sample, '--offline', '--duration-ms', '1500',
              '--store-screenshots', '--screenshot', output / 'smoke/windows-hello.png',
              '--output', output / 'smoke/native'], env=check)
