@@ -10,9 +10,12 @@ An ESP32 firmware workspace for PXA. Connect displays, touch, buttons, audio and
 
 ## On a real device
 
-<p align="center"><img src="docs/images/pxa-store-install-espp4-a.gif" width="240" alt="ESPP4-A dev board: opening the Store from the desktop, installing the Weather app and confirming its network permission"></p>
+| Install an app | Switch games | Touch controls |
+| :---: | :---: | :---: |
+| <img src="docs/images/pxa-store-install-espp4-a.gif" width="240" alt="Installing Weather from the Store and granting network access"> | <img src="docs/images/pxa-app-switch-esp-mosaico.gif" width="240" alt="Leaving Jump Jump 3D, swiping through the desktop and launching Relic Run"> | <img src="docs/images/pxa-relic-run-esp-mosaico.gif" width="240" alt="Changing lanes and jumping over two logs in Relic Run"> |
+| ESPP4-A · Sped up | ESP-Mosaico · Real time | ESP-Mosaico · Real time |
 
-Recorded on an ESPP4-A dev board and sped up: open the Store from the desktop, install the Weather app, then confirm its network permission on first use. The clip shows the Chinese UI; an English UI is included.
+Weather asks for permission the first time it goes online. On [ESP-Mosaico](firmware/boards/esp-mosaico/README.md), you can return to the desktop from [Jump Jump 3D](https://app.doit.am/apps/jump-jump-3d) and launch [Relic Run](https://app.doit.am/apps/temple-runner) without reflashing the board. The demos show the Chinese UI. An English UI is also available.
 
 Get started in three steps:
 

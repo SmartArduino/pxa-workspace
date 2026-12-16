@@ -12,9 +12,12 @@
 
 ## 真机演示
 
-<p align="center"><img src="docs/images/pxa-store-install-espp4-a.gif" width="240" alt="ESPP4-A 开发板真机：从桌面打开商城，安装天气应用，首次联网时确认权限"></p>
+| 商城安装 | 切换游戏 | 触屏跑酷 |
+| :---: | :---: | :---: |
+| <img src="docs/images/pxa-store-install-espp4-a.gif" width="240" alt="打开商城，安装天气应用并确认联网权限"> | <img src="docs/images/pxa-app-switch-esp-mosaico.gif" width="240" alt="从跳一跳 3D 返回桌面，滑动翻页后打开遗迹疾奔"> | <img src="docs/images/pxa-relic-run-esp-mosaico.gif" width="240" alt="在遗迹疾奔中滑动变道，连续跳过两根横木"> |
+| ESPP4-A · 加速 | ESP-Mosaico · 原速 | ESP-Mosaico · 原速 |
 
-ESPP4-A 开发板真机录制（已加速）：从桌面打开商城，安装天气应用，应用首次联网时弹出权限确认。
+从商城安装「天气」后，应用首次联网时会请求授权。在 [ESP-Mosaico](firmware/boards/esp-mosaico/README.md) 上，从《[跳一跳 3D](https://app.doit.am/apps/jump-jump-3d)》返回桌面就能打开《[遗迹疾奔](https://app.doit.am/apps/temple-runner)》，无需重刷固件。
 
 三步上手：
 
