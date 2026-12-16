@@ -56,6 +56,8 @@ build_and_run() {
   (cd "$build_dir" && "./$name")
 }
 
+build_and_run icon_qoi "${adapter_includes[@]}" "$tests_dir/pxa_esp_icon_qoi_test.c"
+build_and_run launcher_index "${adapter_includes[@]}" "$tests_dir/pxa_esp_launcher_index_test.c" -pthread -lcrypto
 build_and_run resource_policy "$tests_dir/resource_policy_test.c"
 cc "${cc_flags[@]}" "${adapter_includes[@]}" "$tests_dir/pxa_esp_video_abi_test.c" \
   "$component_dir/src/services/pxa_esp_video.c" -o "$build_dir/video_abi"
@@ -73,11 +75,12 @@ build_and_run container_fetch \
   "$component_dir/src/package/pxa_esp_container_fetch.c" \
   "$component_dir/src/services/pxa_esp_wifi_transfer.c" -pthread
 
+profile_version=$(<"$pxa_system_dir/VERSION")
 for target in ESP32S3 ESP32S31 ESP32P4 UNKNOWN; do
   reuse_flags=()
   if [[ $target == ESP32P4 || $target == ESP32S31 ]]; then reuse_flags=(-DPXA_ESP_HTTP_REUSE=1); fi
   build_and_run "net_backend_$target" "${reuse_flags[@]}" "-DCONFIG_IDF_TARGET_$target=1" -DCONFIG_SPIRAM=1 \
-    "${adapter_includes[@]}" "$tests_dir/pxa_esp_net_backend_test.c" \
+    "-DPXA_TEST_PROFILE_VERSION=\"$profile_version\"" "${adapter_includes[@]}" "$tests_dir/pxa_esp_net_backend_test.c" \
     "$component_dir/src/services/pxa_esp_wifi_transfer.c" -pthread \
     "$pxa_system_dir/libpxa/src/services/net/http_stream.c" \
     "$pxa_system_dir/libpxa/src/services/net/socket_stream.c" \
@@ -181,6 +184,14 @@ libpxa_build="$build_dir/libpxa"
 cmake -S "$pxa_system_dir/libpxa" -B "$libpxa_build" \
   -DPXA_BUILD_TESTS=OFF -DPXA_BUILD_ADAPTERS=OFF "${libpxa_options[@]}" >/dev/null
 cmake --build "$libpxa_build" -j2 >/dev/null
+# The launcher reader uses the existing libpxa streaming PNG backend without LVGL.
+image_dir="$pxa_system_dir/libpxa/adapters/image"
+for src in miniz pngle; do
+  cc "${cc_flags[@]}" -c "$image_dir/vendor/$src.c" -o "$build_dir/$src.o"
+done
+build_and_run launcher_reader "${adapter_includes[@]}" -pthread \
+  "$tests_dir/pxa_esp_launcher_reader_test.c" "$image_dir/pxa_stream_png.c" \
+  "$build_dir/pngle.o" "$build_dir/miniz.o" "$libpxa_build/libpxa.a" -lm
 python3 "$tests_dir/test_font_source.py" --libpxa "$libpxa_build/libpxa.a"
 python3 "$tests_dir/test_launch_manifest.py" --libpxa "$libpxa_build/libpxa.a"
 python3 "$tests_dir/test_legacy_update.py" --libpxa "$libpxa_build/libpxa.a"

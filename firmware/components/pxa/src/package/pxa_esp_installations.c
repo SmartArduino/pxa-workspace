@@ -86,7 +86,7 @@ static pxa_status_t probe_receipt_names(int directory) {
 /* Even a damaged or pending receipt quarantines its home. Scan the usual
  * small directory once. For aliases, long directories and enumeration
  * errors, defer to lookups that use the filesystem's own name rules. */
-static pxa_status_t check_transfer_receipts_at(int directory) {
+pxa_status_t pxa_esp_installations_check_transfer_receipts_at(int directory) {
 #ifdef ESP_PLATFORM
     DIR *stream = pxa_esp_opendirat(directory, ".");
 #else
@@ -121,7 +121,7 @@ static pxa_status_t check_transfer_receipts_at(int directory) {
 static pxa_status_t check_transfer_receipts(const char *path) {
     int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(directory<0)return errno==ENOENT?PXA_STATUS_OK:PXA_STATUS_DENIED;
-    pxa_status_t status = check_transfer_receipts_at(directory);
+    pxa_status_t status = pxa_esp_installations_check_transfer_receipts_at(directory);
     if(close(directory)!=0 && status==PXA_STATUS_OK)status=PXA_STATUS_IO_ERROR;
     return status;
 }
@@ -137,7 +137,7 @@ static int filter_visible_home(void *context,int directory) {
     pxa_esp_installations_t *owner=context;
     /* The enumerator has already authenticated the locator and resolved the
      * physical publisher directory for this installed record. */
-    return available(owner)==PXA_STATUS_OK && check_transfer_receipts_at(directory)==PXA_STATUS_OK;
+    return available(owner)==PXA_STATUS_OK && pxa_esp_installations_check_transfer_receipts_at(directory)==PXA_STATUS_OK;
 }
 static pxa_status_t check_space(void *context,const char *home,
     const pxa_package_manifest_t *manifest,size_t manifest_bytes,uint8_t staged) {

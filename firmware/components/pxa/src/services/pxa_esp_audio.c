@@ -186,6 +186,14 @@ static pxa_status_t audio_open_format(void *context, const pxa_audio_format_t *f
         pxa_audio_mixer_reset(voice);
         status = pxa_audio_mixer_configure(voice, format->sample_rate, format->channels, output_rate);
         if (!status && buffered) status = pxa_audio_mixer_buffered(voice);
+#if PXA_AUDIO_MIXER_PACKETS >= 6
+        /* Low-rate game mixers can deliver a whole 1024-frame ring after a
+         * slow frame (93 ms at 11025 Hz). Leave space for that burst plus
+         * the packet being consumed. Use existing slots, without pre-roll. */
+        if (!status && pull && info && !buffered && output_rate == 48000 &&
+            format->sample_rate <= 24000)
+            voice->queue_limit = 6;
+#endif
         if (pull) voice->state.flags = 0;
     }
     audio_lock(audio);
@@ -265,6 +273,10 @@ static pxa_status_t submit_pcm(void *context, uint64_t session, const uint8_t *p
     if (audio != &g_audio) return PXA_STATUS_INVALID_ARGUMENT;
     audio_lock(audio);
     int index = slot_index_locked(audio, session);
+    /* A pull sink keeps rendering until empty. Check under the same mutex
+     * as render so the first packet after a drain cannot lose its wakeup. */
+    const bool needs_wake = !audio->device_wake || index < 0 ||
+        !audio->voices[index]->count || audio->voices[index]->buffered;
     pxa_status_t status = index < 0 ? PXA_STATUS_NOT_FOUND :
         pxa_audio_mixer_write(audio->voices[index], pcm, size);
     if (status == PXA_STATUS_OK) { ++audio->submitted_frames; update_queue_peak(audio); }
@@ -286,7 +298,7 @@ static pxa_status_t submit_pcm(void *context, uint64_t session, const uint8_t *p
 #else
     (void)encoded;
 #endif
-    audio_unlock_and_wake(audio, status == PXA_STATUS_OK);
+    audio_unlock_and_wake(audio, needs_wake && status == PXA_STATUS_OK);
     return status;
 }
 

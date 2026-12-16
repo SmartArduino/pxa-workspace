@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "pxa_integration.h"
 
 #include <algorithm>
@@ -43,6 +44,9 @@
 #include <pxsys/reference_lvgl.h>
 #include <pxsys/standard_system.h>
 
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+extern "C" void pxa_gamekit_launcher_ready(size_t apps, bool preview);
+#endif
 #include "pxa_board_api.h"
 #include "pxa_bluetooth.h"
 #include "pxa_screenshot.h"
@@ -55,7 +59,6 @@
 #include <pxsys/bluetooth_guest.h>
 #endif
 #include "pxa_wifi/manager.h"
-#include "sdkconfig.h"
 #if PXA_EMBED_SYSTEM_UI_BITMAP
 #include "system_ui_font.h"
 #endif
@@ -2127,7 +2130,32 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.resolve_app_metadata = ResolveAppMetadata;
         ui_config.app_icon_context = g_bridge;
         ui_config.resolve_app_icon = ResolveAppIcon;
-#if defined(PXA_LAUNCHER_THUMBNAIL_BYTES)
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+        ui_config.launcher_thumbnail_bytes = 64 * 1024;
+        ui_config.launcher_page_ready = pxa_gamekit_launcher_ready;
+        ui_config.launcher_poll = pxsys_esp_pxa_bridge_launcher_poll;
+        ui_config.launcher_pool_bytes = 384 * 1024;
+        ui_config.launcher_preview = [](void*, size_t index, pxsys_app_identity_t* id,
+                                        const char** name, lv_draw_buf_t* buf) -> size_t {
+            if (!id && !name && !buf) return pxa_host_launcher_preview_count();
+            const auto* row = pxa_host_launcher_preview(index);
+            if (!row) return 0;
+            if (id) {
+                std::memcpy(id->publisher_root, row->publisher_root, sizeof(id->publisher_root));
+                id->app_id = pxsys_string_from_cstr(row->app_id);
+            }
+            if (name) *name = row->name;
+            return !buf || (buf->header.cf == LV_COLOR_FORMAT_ARGB8888 && buf->header.w == buf->header.h &&
+                pxa_host_launcher_preview_icon(index, buf->data, buf->header.w, buf->header.stride));
+        };
+        ui_config.launcher_raster = [](void* context, const pxsys_app_descriptor_t* app,
+                                       lv_draw_buf_t* raster, bool save) {
+            return raster->header.w == raster->header.h &&
+                raster->header.cf == LV_COLOR_FORMAT_ARGB8888 &&
+                pxsys_esp_pxa_bridge_launcher_thumbnail(context, app, raster->data, raster->header.w,
+                                                        raster->header.stride, save);
+        };
+#elif defined(PXA_LAUNCHER_THUMBNAIL_BYTES)
         ui_config.launcher_thumbnail_bytes = PXA_LAUNCHER_THUMBNAIL_BYTES;
 #elif CONFIG_IDF_TARGET_ESP32P4
         ui_config.launcher_thumbnail_bytes = 288 * 1024;

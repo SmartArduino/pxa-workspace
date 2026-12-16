@@ -6,6 +6,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#include "nvs.h"
+#include "esp_log.h"
+#endif
 
 /* Factory resource identity, independent of untrusted removable filenames.
  * Update this digest with the factory resource when changing the font. */
@@ -41,6 +45,43 @@ static bool verified(const char *path, const FontResource *resource) {
          memcmp(hash, resource->sha256, sizeof(hash)) == 0;
     mbedtls_md_free(&md); fclose(f); return ok;
 }
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+/* This hint is private to the fixed, read-only-to-apps factory font.
+ * Never authorize opening a removable font or reclaiming flash from it.
+ * Factory images can have mtime zero, so sample both ends as well. */
+typedef struct {
+    unsigned char factory_hash[32], first[128], last[128];
+    int64_t modified;
+} font_stamp_t;
+static bool font_stamp(const FontResource *resource, font_stamp_t *stamp) {
+    struct stat st;
+    if (stat(resource->internal, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size != (off_t)resource->bytes) return false;
+    FILE *file = fopen(resource->internal, "rb");
+    if (!file) return false;
+    memset(stamp, 0, sizeof(*stamp));
+    memcpy(stamp->factory_hash, resource->sha256, 32);
+    stamp->modified = st.st_mtime;
+    bool ok = fread(stamp->first, 1, sizeof(stamp->first), file) == sizeof(stamp->first) &&
+        fseek(file, -(long)sizeof(stamp->last), SEEK_END) == 0 &&
+        fread(stamp->last, 1, sizeof(stamp->last), file) == sizeof(stamp->last);
+    fclose(file);
+    return ok;
+}
+static bool known_factory_font(const font_stamp_t *current, bool save) {
+    nvs_handle_t handle;
+    if (nvs_open("pxa_font", save ? NVS_READWRITE : NVS_READONLY, &handle) != ESP_OK)
+        return false;
+    font_stamp_t previous;
+    size_t size = sizeof(previous);
+    bool match = nvs_get_blob(handle, "factory_v1", &previous, &size) == ESP_OK &&
+        size == sizeof(previous) && !memcmp(current, &previous, size);
+    if (save && !match && nvs_set_blob(handle, "factory_v1", current, sizeof(*current)) == ESP_OK)
+        match = nvs_commit(handle) == ESP_OK;
+    nvs_close(handle);
+    return match;
+}
+#endif
 static bool directory(const char *path) {
     struct stat st;
     return (mkdir(path, 0775) == 0 || errno == EEXIST) &&
@@ -88,6 +129,17 @@ bool pxa_esp_system_font_prepare(const char *mount, bool reclaim_internal) {
     for (size_t i = 0; i < sizeof(resources)/sizeof(resources[0]); ++i) {
         const FontResource *resource = &resources[i];
         if (snprintf(font, sizeof(font), "%s/%s", fonts, resource->name) >= (int)sizeof(font)) return false;
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+        font_stamp_t stamp;
+        const bool fixed = !reclaim_internal && font_stamp(resource, &stamp);
+        if (fixed && stat(font, &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_size == (off_t)resource->bytes && known_factory_font(&stamp, false)) {
+            strcpy(selected, resource->internal);
+            selected_verified = true;
+            ESP_LOGI("PxaFont", "Internal factory font cache hit");
+            return true;
+        }
+#endif
         bool trusted_internal = verified(resource->internal, resource);
         if (!verified(font, resource)) {
             /* Preserve a different resource rather than overwriting by name. */
@@ -105,6 +157,9 @@ bool pxa_esp_system_font_prepare(const char *mount, bool reclaim_internal) {
         }
         // Removable fallback remains useful after the internal copy is
         // reclaimed. With both copies available, avoid SD seeks on UI draws.
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+        if (fixed && trusted_internal) (void)known_factory_font(&stamp, true);
+#endif
         strcpy(selected, trusted_internal && !reclaim_internal ? resource->internal : font);
         selected_verified = true;
         /* Reclaim only the known factory copy, after reopening and hashing SD.

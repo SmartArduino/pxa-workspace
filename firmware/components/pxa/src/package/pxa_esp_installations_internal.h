@@ -3,6 +3,9 @@
 #include "pxa_esp_installations.h"
 #include "pxa_esp_package_trust.h"
 #include "pxa/pxa_esp_storage.h"
+/* An existing receipt, including a pending one, returns PXA_STATUS_BUSY. */
+pxa_status_t pxa_esp_installations_check_transfer_receipts_at(int directory);
+
 /* Native transfer coordinator only. Normal consumers use the checked public
  * operations; this configuration is never exposed through a Guest ABI. */
 struct pxa_esp_installations {

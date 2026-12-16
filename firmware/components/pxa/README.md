@@ -70,11 +70,12 @@ The ESP32-S3 component includes a WAMR `ComponentEngine`. Launch resolves the
 complete publisher/App identity, loads the managed `current` slot, selects
 an exact AOT Artifact or portable Wasm fallback, then activates the main UI
 Component through `ActivationCoordinator`. Guest callbacks run serially on a
-dedicated pthread with bounded queues and a watchdog deadline. The deadline is
-polled independently of the 5 ms frame clock; its default 50 ms period avoids
-high-frequency idle watchdog callbacks while keeping timeout handling prompt.
-`CONFIG_PXA_CALL_TIMEOUT_MS` defaults to 3000 ms; the existing timeout prompt
-continues to handle callbacks that exceed that deadline.
+dedicated pthread with bounded queues and a watchdog deadline. The default
+guest callback deadline (`CONFIG_PXA_CALL_TIMEOUT_MS`) is 30,000 ms. While
+active, the watchdog polls every 2,000 ms (`CONFIG_PXA_WATCHDOG_PERIOD_MS`),
+independently of the 5 ms frame clock and the ESP task watchdog. An overdue
+callback is detected on the next poll, typically 30–32 seconds after the
+deadline was armed. The same poll checks the IME's separate startup deadline.
 Manifest IPC endpoint names are registered before the main Component starts,
 but their provider Components are activated only when first called. If a
 provider cannot be allocated, only that IPC request fails; the calling

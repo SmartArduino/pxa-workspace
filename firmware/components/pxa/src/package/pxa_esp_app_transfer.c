@@ -814,13 +814,11 @@ pxa_status_t pxa_esp_app_transfer_visit(uint64_t epoch,pxa_esp_app_transfer_visi
             if(pxa_esp_installations_locator(scan->publisher,app->d_name,scan->locator,sizeof(scan->locator))!=PXA_STATUS_OK)continue;
             int home=child(publisher,app->d_name,0);
             if(home<0) {if(errno==ENOTDIR || errno==ELOOP || errno==ENOENT)continue;status=io_error();break;}
-            uint8_t pending=0;const char *names[]={PXA_ESP_TRANSFER_SLOT_0,PXA_ESP_TRANSFER_SLOT_1,
-                PXA_ESP_TRANSFER_SLOT_0 ".pending",PXA_ESP_TRANSFER_SLOT_1 ".pending"};
-            for(unsigned i=0;i<4;++i) {
-                struct stat metadata;
-                if(fstatat(home,names[i],&metadata,AT_SYMLINK_NOFOLLOW)==0) {pending=1;break;}
-                if(errno!=ENOENT) {status=io_error();break;}
-            }
+            /* Use the same bounded directory scan as the catalog. Fall back to
+             * exact filesystem lookups for aliases and incomplete enumeration. */
+            status=pxa_esp_installations_check_transfer_receipts_at(home);
+            const int pending=status==PXA_STATUS_BUSY;
+            if(pending)status=PXA_STATUS_OK;
             if(close(home)!=0 && status==PXA_STATUS_OK)status=io_error();
             if(status!=PXA_STATUS_OK)break;
             if(pending) {++*count;keep_going=visitor(context,scan->locator);if(!keep_going)break;}

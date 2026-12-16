@@ -16,6 +16,13 @@ done
     "$test_dir/battery_test.cc" "$test_dir/../src/doit_gamekit_2_battery.cc" \
     -o "$test_build/battery_test"
 "$test_build/battery_test"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I"$test_dir/panel_stubs" -I"$test_dir/../include" \
+    -I"$project_dir/firmware/components/pxa_board_common/include" \
+    "$test_dir/panel_test.cc" "$test_dir/../src/doit_gamekit_2_panel.cc" \
+    -o "$test_build/panel_test"
+"$test_build/panel_test"
 python3 "$project_dir/firmware/components/pxa_integration/tests/test_wifi_preferences.py"
 PXA_TEST_OUTPUT="$test_build/interaction" python3 "$test_dir/test_interaction.py"
-echo "DOIT GameKit 2 input, touch, native portrait wire, gain and battery tests passed"
+echo "DOIT GameKit 2 input, touch, native portrait wire, LCD recovery, gain and battery tests passed"

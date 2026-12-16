@@ -1,6 +1,6 @@
+#include "sdkconfig.h"
 #include "pxsys/esp_pxa_bridge.h"
 
-#include "sdkconfig.h"
 
 #if CONFIG_PXA_ENABLED
 
@@ -449,6 +449,20 @@ static void refresh_tracked_metadata(pxsys_esp_pxa_bridge_t* bridge,
              locale);
 }
 
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+static const char* launcher_row(void* context, size_t index, pxa_launcher_preview_t* row) {
+    const pxsys_esp_pxa_bridge_t* bridge = context;
+    const tracked_app_t* app = &bridge->tracked[index];
+    if (!app->metadata_valid || !(app->registered_flags & PXSYS_APP_FLAG_ENABLED))
+        return NULL;
+    memcpy(row->publisher_root, app->identity.publisher_root, sizeof(row->publisher_root));
+    snprintf(row->app_id, sizeof(row->app_id), "%s", app->app_id);
+    snprintf(row->name, sizeof(row->name), "%s", app->metadata.name);
+    snprintf(row->icon_path, sizeof(row->icon_path), "%s", app->metadata.icon_path);
+    return app->identity_key;
+}
+#endif
+
 pxsys_status_t pxsys_esp_pxa_bridge_sync(pxsys_esp_pxa_bridge_t* bridge) {
     pxsys_app_registry_t* apps;
     size_t available;
@@ -528,6 +542,10 @@ pxsys_status_t pxsys_esp_pxa_bridge_sync(pxsys_esp_pxa_bridge_t* bridge) {
     }
     bridge->registry_generation = pxsys_app_registry_generation(apps);
     refresh_tracked_metadata(bridge, locale.tag);
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+    if (available <= bridge->capacity)
+        pxa_host_launcher_sync(locale.tag, bridge->tracked_count, bridge, launcher_row);
+#endif
     return available > bridge->capacity ? PXSYS_STATUS_RESOURCE_LIMIT : PXSYS_STATUS_OK;
 }
 
@@ -553,6 +571,32 @@ bool pxsys_esp_pxa_bridge_resolve_app_metadata(
         pxsys_string_from_cstr(bridge->tracked[index].metadata.icon_path);
     return true;
 }
+
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+int pxsys_esp_pxa_bridge_launcher_poll(void* context, const pxsys_app_descriptor_t* app,
+                                       size_t preview_row, uint32_t side, const uint8_t** pixels) {
+    if (!side) return pxa_host_launcher_poll(NULL, NULL, NULL, 0, NULL);
+    if (preview_row) {
+        const pxa_launcher_preview_t* row = pxa_host_launcher_preview(preview_row - 1);
+        return row ? pxa_host_launcher_poll(NULL, row->icon_path, row, side, pixels) : -1;
+    }
+    pxsys_esp_pxa_bridge_t* bridge = context;
+    if (!bridge_valid(bridge) || !app) return -1;
+    size_t i = find_tracked_app(bridge, &app->identity);
+    if (i == SIZE_MAX || !bridge->tracked[i].metadata_valid) return -1;
+    const tracked_app_t* t = &bridge->tracked[i];
+    return pxa_host_launcher_poll(t->identity_key, t->metadata.icon_path, NULL, side, pixels);
+}
+bool pxsys_esp_pxa_bridge_launcher_thumbnail(void* context, const pxsys_app_descriptor_t* app,
+                                             uint8_t* pixels, uint32_t side, uint32_t stride, bool save) {
+    pxsys_esp_pxa_bridge_t* bridge = context;
+    if (!bridge_valid(bridge) || !app) return false;
+    const size_t i = find_tracked_app(bridge, &app->identity);
+    if (i == SIZE_MAX || !bridge->tracked[i].metadata_valid) return false;
+    return pxa_host_launcher_thumbnail(bridge->tracked[i].identity_key, bridge->tracked[i].metadata.icon_path,
+                                       pixels, side, stride, save);
+}
+#endif
 
 bool pxsys_esp_pxa_bridge_resolve_app_icon(
     pxsys_esp_pxa_bridge_t* bridge, const pxsys_app_descriptor_t* app,

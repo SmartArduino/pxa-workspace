@@ -26,7 +26,8 @@ bodies='\n'.join(function(source[source.index("static size_t manifest_size_at_ro
     'bool pxa_esp_package_store_prepare_metadata(', 'bool pxa_esp_package_store_prepare_launch('))
 host_source=(component/'src/runtime/pxa_esp_host.c').read_text()
 bodies+='\n'+'\n'.join(function(host_source,sig) for sig in (
-    'static bool copy_package_metadata_text(', 'bool pxa_esp_host_resolve_package_metadata('))
+    'static bool copy_package_metadata_text(', 'static bool localize_manifest(',
+    'bool pxa_esp_host_resolve_package_metadata('))
 with tempfile.TemporaryDirectory(prefix='pxa-launch-') as temporary:
     temp=Path(temporary);package=temp/'package';(package/'artifacts').mkdir(parents=True)
     (package/'artifacts/main.esp32-s31.aot').write_bytes(b'opaque-aot-fixture')

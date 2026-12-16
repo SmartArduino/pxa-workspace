@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "pxa_esp_ui_shell.h"
+#include "lvgl.h"
+#include "pxa_esp_ui_dispatch.h"
 #include "pxa_esp_system_overlay.h"
 #include "pxa/pxa_esp_storage.h"
 #include "pxa_esp_host.h"
@@ -105,7 +107,7 @@ static void back(void *context) {
 int pxa_esp_ui_shell_post_directory_prompt(const pxa_esp_ui_directory_prompt_t *prompt) {
     if(!prompt || !prompt->prompt_id)return 0;
     pxa_esp_ui_directory_prompt_t *copy=malloc(sizeof(*copy));if(!copy)return 0;
-    *copy=*prompt;lv_lock();lv_result_t result=lv_async_call(show,copy);
+    *copy=*prompt;lv_lock();lv_result_t result=pxa_esp_ui_post(show,copy);
     if(result==LV_RESULT_OK) {g_requested=prompt->prompt_id;g_pending_back=0;}
     lv_unlock();
     if(result!=LV_RESULT_OK)free(copy);
@@ -114,8 +116,8 @@ int pxa_esp_ui_shell_post_directory_prompt(const pxa_esp_ui_directory_prompt_t *
 void pxa_esp_ui_shell_dismiss_directory_prompt(uint32_t id) {
     lv_lock();
     if(g_requested==id) {g_requested=0;g_pending_back=0;}
-    (void)lv_async_call(dismiss,(void *)(uintptr_t)id);lv_unlock();
+    (void)pxa_esp_ui_post(dismiss,(void *)(uintptr_t)id);lv_unlock();
 }
 void pxa_esp_ui_shell_back_directory_prompt(uint32_t id) {
-    lv_lock();(void)lv_async_call(back,(void *)(uintptr_t)id);lv_unlock();
+    lv_lock();(void)pxa_esp_ui_post(back,(void *)(uintptr_t)id);lv_unlock();
 }

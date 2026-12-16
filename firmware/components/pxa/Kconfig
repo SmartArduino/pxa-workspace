@@ -291,8 +291,8 @@ menu "PXA Development Apps"
 
         config PXA_WATCHDOG_PERIOD_MS
             int "Guest callback watchdog poll period in milliseconds"
-            range 10 250
-            default 50
+            range 10 2000
+            default 2000
             help
                 Poll the WAMR call deadline while the runtime is active. This
                 only affects detection latency after PXA_CALL_TIMEOUT_MS; it
@@ -389,7 +389,7 @@ menu "PXA Development Apps"
 
         config PXA_CALL_TIMEOUT_MS
             int "Guest callback deadline in milliseconds"
-            range 10 20000
-            default 3000
+            range 10 30000
+            default 30000
     endif
 endmenu

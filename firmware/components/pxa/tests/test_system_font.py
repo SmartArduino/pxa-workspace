@@ -41,11 +41,12 @@ int main(int argc,char **argv) {
     printf("%d\n%s\n",ok,pxa_esp_system_font_path()); return 0;
 }
 ''')
-    subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+    compile_args = [os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
         "-fsanitize=address,undefined", "-g", "-I"+str(work),
         "-I"+str(ROOT / "firmware/components/pxa/include"),
         str(ROOT / "firmware/components/pxa/src/services/pxa_esp_system_font.c"),
-        str(work / "main.c"), "-Wl,--wrap=fsync", "-Wl,--wrap=rename", "-lcrypto", "-o", str(work / "test")], check=True)
+        str(work / "main.c"), "-Wl,--wrap=fsync", "-Wl,--wrap=rename", "-lcrypto", "-o", str(work / "test")]
+    subprocess.run(compile_args, check=True)
     filename = "noto_sans_cjk_common.ttf"
     original = ROOT / "factory/base/system/fonts"
     destination = sd / "PXA/system/fonts"
@@ -107,4 +108,59 @@ int main(int argc,char **argv) {
     run(True)
     (destination / filename).write_bytes(b"tampered")
     run(False, expected_filename="noto_sans_cjk_common.ttf")
+    # Recompile for GameKit with persistent, process-independent test NVS.
+    (work / "esp_log.h").write_text('#define ESP_LOGI(...) fputs("hit",stderr)\n')
+    (work / "nvs.h").write_text(r'''
+#include <stdio.h>
+typedef int nvs_handle_t;
+#define NVS_READONLY 0
+#define NVS_READWRITE 1
+#define ESP_OK 0
+#define nvs_open(ns,mode,handle) ((*(handle)=1),0)
+#define nvs_close(handle) ((void)(handle))
+#define nvs_commit(handle) 0
+static inline int nvs_get_blob(int h,const char *key,void *data,size_t *size) {
+    (void)h;(void)key;
+    FILE *f=fopen("stamp","rb");
+    if(!f)return -1;
+    size_t n=fread(data,1,*size,f);
+    fclose(f);return n==*size?0:-1;
+}
+static inline int nvs_set_blob(int h,const char *key,const void *data,size_t size) {
+    (void)h;(void)key;
+    FILE *f=fopen("stamp","wb");
+    if(!f)return -1;
+    size_t n=fwrite(data,1,size,f);
+    fclose(f);return n==size?0:-1;
+}
+''')
+    subprocess.run(compile_args + ["-DCONFIG_PXA_DOIT2_LCD_CLOCK_HZ=1"], check=True)
+    filename = "noto_sans_cjk_common.ttf"
+    def prepare(reclaim, hit, selected):
+        r = subprocess.run([str(work / "test"), str(sd), str(int(reclaim))], cwd=work,
+                           text=True, capture_output=True, check=True)
+        assert r.stderr == ("hit" if hit else ""), r.stderr
+        assert r.stdout.splitlines() == ["1", str(selected)], r.stdout
+    reset()
+    factory = internal / "system/fonts" / filename
+    prepare(False, False, factory)
+    prepare(False, True, factory)
+    # A full-size modified SD file must never be selected from the hint.
+    with (destination / filename).open("r+b") as f:
+        f.write(b"changed!")
+    prepare(False, True, factory)
+    run(False, reclaim=True)
+    assert factory.exists()
+    shutil.copyfile(original / filename, destination / filename)
+    times = factory.stat()
+    with factory.open("r+b") as f:
+        f.write(b"changed!")
+    os.utime(factory, ns=(times.st_atime_ns, times.st_mtime_ns))
+    prepare(False, False, destination / filename)
+    shutil.copyfile(original / filename, factory)
+    os.utime(factory, ns=(times.st_atime_ns, times.st_mtime_ns + 5000000000))
+    prepare(False, False, factory)
+    prepare(False, True, factory)
+    prepare(True, False, destination / filename)
+    assert not factory.exists()
 print("System font migration: copy, hash, reboot, tamper, rollback and no-card tests passed")

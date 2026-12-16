@@ -9,6 +9,7 @@
 
 #include "esp_log.h"
 #include "lvgl.h"
+#include "pxa_esp_ui_dispatch.h"
 #include "pxa/lvgl/pxa_lvgl_default_app_icon.h"
 
 #include "pxa_esp_host.h"
@@ -70,7 +71,7 @@ static lv_color_t system_color(uint8_t index) {
 static lv_result_t schedule_on_lvgl(lv_async_cb_t callback, void *context) {
     lv_result_t result;
     lv_lock();
-    result = lv_async_call(callback, context);
+    result = pxa_esp_ui_post(callback, context);
     lv_unlock();
     return result;
 }
@@ -88,7 +89,9 @@ static void refresh_scrolled_overlay(lv_event_t *event) {
     pxa_esp_system_overlay_refresh();
 }
 
+static void board_launch_timeout(void);
 static void close_launch(void) {
+    if (pxa_board_set_ui_alarm) (void)pxa_board_set_ui_alarm(board_launch_timeout, 0);
     if (g_launch_timeout != NULL) {
         lv_timer_delete(g_launch_timeout);
         g_launch_timeout = NULL;
@@ -111,6 +114,7 @@ static void launch_timeout(lv_timer_t *timer) {
         g_requested_launch_identity[0] = '\0';
     close_launch();
 }
+static void board_launch_timeout(void) { launch_timeout(NULL); }
 
 #if CONFIG_PXSYS_REFERENCE_UI_ANIMATIONS
 static void launch_icon_scale(void *object, int32_t scale) {
@@ -172,7 +176,8 @@ static void update_launch(void *context) {
     lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
     lv_anim_start(&animation);
 #endif
-    g_launch_timeout = lv_timer_create(launch_timeout, 30000, NULL);
+    if (!pxa_board_set_ui_alarm || !pxa_board_set_ui_alarm(board_launch_timeout, 30000))
+        g_launch_timeout = lv_timer_create(launch_timeout, 30000, NULL);
     if (g_launch_timeout != NULL)
         lv_timer_set_repeat_count(g_launch_timeout, 1);
     pxa_esp_system_overlay_set_fullscreen_opaque(true);
@@ -180,7 +185,7 @@ static void update_launch(void *context) {
 
 static void schedule_launch_update(void) {
     if (g_launch_update_pending) return;
-    g_launch_update_pending = lv_async_call(update_launch, NULL) == LV_RESULT_OK;
+    g_launch_update_pending = pxa_esp_ui_post(update_launch, NULL) == LV_RESULT_OK;
     if (!g_launch_update_pending) pxa_host_interrupt_launch_animation();
 }
 
@@ -335,17 +340,20 @@ static void dismiss_unresponsive(void *context) {
 }
 
 static void toast_timeout(lv_timer_t *timer) {
-    lv_timer_pause(timer);
+    if (timer) lv_timer_pause(timer);
     if (g_toast == NULL) return;
     lv_obj_set_hidden(g_toast, true);
     pxa_esp_system_overlay_remove(g_toast);
 }
 
+static void board_toast_timeout(void) { toast_timeout(NULL); }
 static void show_toast(void *context) {
     toast_copy_t *copy = (toast_copy_t *)context;
-    if (g_toast_timer == NULL)
+    const bool board_timer = pxa_board_set_ui_alarm &&
+        pxa_board_set_ui_alarm(board_toast_timeout, copy->duration_ms);
+    if (!board_timer && g_toast_timer == NULL)
         g_toast_timer = lv_timer_create(toast_timeout, copy->duration_ms, NULL);
-    if (g_toast_timer == NULL) {
+    if (!board_timer && g_toast_timer == NULL) {
         free(copy);
         return;
     }
@@ -381,9 +389,11 @@ static void show_toast(void *context) {
     } else {
         pxa_esp_system_overlay_refresh();
     }
-    lv_timer_set_period(g_toast_timer, copy->duration_ms);
-    lv_timer_reset(g_toast_timer);
-    lv_timer_resume(g_toast_timer);
+    if (!board_timer) {
+        lv_timer_set_period(g_toast_timer, copy->duration_ms);
+        lv_timer_reset(g_toast_timer);
+        lv_timer_resume(g_toast_timer);
+    }
     free(copy);
 }
 
@@ -416,7 +426,7 @@ int pxa_esp_ui_shell_post_unresponsive_prompt(
     if (copy == NULL) return 0;
     copy->prompt = *prompt;
     lv_lock();
-    const lv_result_t result = lv_async_call(show_unresponsive, copy);
+    const lv_result_t result = pxa_esp_ui_post(show_unresponsive, copy);
     if (result == LV_RESULT_OK)
         g_pending_unresponsive_prompt_id = prompt->prompt_id;
     lv_unlock();
@@ -432,7 +442,7 @@ void pxa_esp_ui_shell_dismiss_unresponsive_prompt(uint32_t prompt_id) {
     if (prompt_id == g_pending_unresponsive_prompt_id)
         g_pending_unresponsive_prompt_id = 0;
     if (prompt_id == g_unresponsive_prompt_id)
-        (void)lv_async_call(dismiss_unresponsive, (void *)(uintptr_t)prompt_id);
+        (void)pxa_esp_ui_post(dismiss_unresponsive, (void *)(uintptr_t)prompt_id);
     lv_unlock();
 }
 

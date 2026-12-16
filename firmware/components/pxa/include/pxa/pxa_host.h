@@ -259,6 +259,28 @@ bool pxa_host_resolve_package_metadata(
     const uint8_t publisher_root[PXA_HOST_PUBLISHER_ROOT_BYTES],
     const char *app_id, const char *locale,
     pxa_host_package_metadata_t *metadata);
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+/* Display-only, owner-thread boot snapshot. It grants no registry entry,
+ * launch, asset access or management action. A sync invalidates borrowed rows. */
+typedef struct {
+    uint8_t publisher_root[32], manifest_sha256[32];
+    char app_id[PXA_HOST_APP_ID_MAX];
+    char name[PXA_HOST_PACKAGE_LOCALIZED_NAME_MAX + 1u];
+    char icon_path[PXA_HOST_PACKAGE_ICON_PATH_MAX + 1u];
+} pxa_launcher_preview_t;
+typedef const char *(*pxa_launcher_row_fn)(void *, size_t, pxa_launcher_preview_t *);
+void pxa_host_launcher_sync(const char *locale, size_t count, void *context, pxa_launcher_row_fn row);
+size_t pxa_host_launcher_preview_count(void);
+const pxa_launcher_preview_t *pxa_host_launcher_preview(size_t index);
+bool pxa_host_launcher_preview_icon(size_t index, uint8_t *pixels, uint32_t side, uint32_t stride);
+void pxa_host_launcher_scan_finished(uint64_t epoch, bool success);
+/* Owner-thread poll. 0 pending, 1 immutable BGRA until the next poll,
+ * -1 unavailable. A zero side cancels a previous catalog generation. */
+int pxa_host_launcher_poll(const char *identity, const char *relative,
+                           const pxa_launcher_preview_t *preview, uint32_t side, const uint8_t **pixels);
+bool pxa_host_launcher_thumbnail(const char *identity,const char *relative,uint8_t *pixels,
+                                 uint32_t side,uint32_t stride,bool save);
+#endif
 bool pxa_host_load_package_icon_path(
     const uint8_t publisher_root[PXA_HOST_PUBLISHER_ROOT_BYTES],
     const char *app_id, const char *icon_path, pxa_host_icon_t *icon);

@@ -148,6 +148,8 @@ typedef struct {
     bool unobstructed;
     /* A game frame is queued, being rasterized, or ready for acquisition. */
     bool raster_pending;
+    /* Host video surfaces share CPU and memory bandwidth with background IO. */
+    bool host_produced;
 } pxa_esp_surface_present_info_t;
 
 typedef struct {

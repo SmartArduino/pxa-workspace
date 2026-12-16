@@ -1,19 +1,39 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <esp_lcd_panel_io.h>
+#include <driver/spi_master.h>
 #include "doit_gamekit_2_rotation.h"
 
 class DoitGamekit2Panel {
 public:
-    bool Initialize(esp_lcd_panel_io_handle_t io, size_t max_color_bytes);
+    bool Initialize();
     esp_err_t DisplayOn();
+    bool Recover();
+    bool CheckStatus();
+    bool pending() const { return active_->pending; }
     esp_err_t Draw(const uint16_t* native, doit_gamekit_2::NativeWindow window);
 private:
+    // An unretired DMA transaction owns all three buffers, including the
+    // descriptor itself. A fault on SPI2 must not alias any SPI3 storage.
+    struct Bus {
+        spi_device_handle_t io = nullptr;
+        spi_transaction_t transfer{};
+        uint8_t parameters[16]{};
+        uint16_t* staging = nullptr;
+        size_t rows = 0;
+        bool pending = false;
+        bool direct = false;
+    };
+    static bool Open(Bus& bus, spi_host_device_t host, bool direct);
+    static esp_err_t Finish(Bus& bus, uint32_t wait_ms);
+    bool Configure();
+    esp_err_t Transfer(bool data, const void* bytes, size_t length, bool read, bool color);
+    esp_err_t Command(uint8_t command, const void* data = nullptr, size_t length = 0,
+                      bool read = false, bool color = false);
     esp_err_t SetWindow(doit_gamekit_2::NativeWindow window);
-    esp_lcd_panel_io_handle_t io_ = nullptr;
-    size_t max_color_pixels_ = 0;
+    Bus primary_, spare_;
+    Bus* active_ = &primary_;
+    bool waited_for_result_ = false;
     doit_gamekit_2::NativeWindow active_window_{};
     bool window_valid_ = false;
-    uint16_t* patch_ = nullptr;
 };

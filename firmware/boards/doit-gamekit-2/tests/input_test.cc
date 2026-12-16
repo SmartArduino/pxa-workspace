@@ -1,10 +1,53 @@
 #include "doit_gamekit_2_input.h"
+#include "doit_gamekit_2_recovery.h"
+#include "doit_gamekit_2_refresh.h"
 #include <cassert>
 #include <cstdint>
 
 using namespace doit_gamekit_2;
 
 int main() {
+    BoardUiQueue jobs;
+    static int calls;
+    auto count = [](void* arg) { ++*static_cast<int*>(arg); };
+    for (unsigned i=0; i<16; ++i) assert(jobs.Post(count, &calls));
+    assert(!jobs.Post(count, &calls));
+    auto alarm = [] { calls += 100; };
+    assert(jobs.Schedule(alarm, 20, 10));
+    jobs.Drain(25);
+    assert(calls==16);
+    assert(jobs.Schedule(alarm, 26, 20));
+    jobs.Drain(30);
+    assert(calls==16);
+    jobs.Drain(46);
+    jobs.Drain(47);
+    assert(calls==116);
+    assert(jobs.Schedule(alarm, 47, 20));
+    assert(jobs.Schedule(alarm, 48, 0));
+    jobs.Drain(70);
+    assert(calls==116);
+    BoardDeadline input_timer, status_timer;
+    assert(!input_timer.Remaining(1));
+    input_timer.Arm(UINT32_MAX-2, 5);
+    status_timer.Arm(UINT32_MAX-2, 1000);
+    assert(input_timer.Remaining(1)==1 && !input_timer.Remaining(2));
+    assert(status_timer.Remaining(2)==995);
+    DirectUiPacing pacing;
+    assert(!pacing.Quiet(0, false, false));
+    assert(!pacing.Quiet(47, true, false));
+    assert(pacing.Quiet(48, true, false));
+    assert(!pacing.Quiet(49, true, true));
+    assert(!pacing.Quiet(96, true, false));
+    assert(pacing.Quiet(97, true, false));
+    assert(!pacing.Quiet(98, false, false));
+    RefreshTracker refresh;
+    assert(refresh.pending());
+    refresh.BeginRender();
+    refresh.Invalidated();
+    refresh.EndRender();
+    assert(!refresh.pending());
+    refresh.Invalidated();
+    assert(refresh.pending());
     // A paused emulator hides its Surface but retains a root controller listener.
     assert(!NativeNavigation(false, false, true, false));
     assert(!NativeNavigation(false, false, true, true));
@@ -28,6 +71,38 @@ int main() {
     assert(wrapping.Update(Return, UINT32_MAX - 5) == 0);
     assert(wrapping.Update(Return, 6) == Return);
     assert(wrapping.Update(Return | (1u << 31), 7) == Return);
+
+    Shortcuts lcd;
+    (void)lcd.Update(Menu, 0, false);
+    assert(!lcd.Update(Menu | Start, 20, false).recover_lcd);
+    assert(!lcd.Update(Menu | Start, 1219, false).home);
+    auto reset = lcd.Update(Menu | Start, 1220, false);
+    assert(reset.recover_lcd && !reset.home && !reset.recents && !reset.buttons);
+    assert(!lcd.Update(Menu | Start, 3100, false).recover_lcd);
+    assert(!lcd.Update(Start, 3200, false).buttons);
+    assert(!lcd.Update(0, 3300, false).recents);
+    assert(lcd.Update(Start, 3310, false).buttons == Start);
+    (void)lcd.Update(0, 3311);
+    (void)lcd.Update(Menu | Start, 3500);
+    assert(!lcd.Update(Menu, 3800).home);
+    assert(!lcd.Update(0, 5200).recents);
+    (void)lcd.Update(Menu | Start, UINT32_MAX - 399);
+    assert(lcd.Update(Menu | Start, 800).recover_lcd);
+    assert(!lcd.Update(0, 810).recents);
+
+    PanelHealth health;
+    assert(PanelHealth::Valid(0x9c, 0x05, 0, 0));
+    assert(!PanelHealth::Valid(0x98, 0x05, 0, 0));
+    assert(!PanelHealth::Valid(0x9c, 0x06, 0, 0));
+    assert(!PanelHealth::Valid(0x9c, 0x05, 8, 0));
+    for (unsigned i = 0; i < 100; ++i) assert(!health.Observe(false));
+    assert(!health.Observe(true) && !health.armed());
+    assert(!health.Observe(true) && health.armed());
+    assert(!health.Observe(false) && !health.Observe(false));
+    assert(!health.Observe(true));
+    assert(!health.Observe(false) && !health.Observe(false) && health.Observe(false));
+    assert(!health.armed());
+    for (unsigned i = 0; i < 100; ++i) assert(!health.Observe(false));
 
     Shortcuts system;
     auto result = system.Update(Menu | Return | A, 100);

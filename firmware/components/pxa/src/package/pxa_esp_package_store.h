@@ -77,6 +77,8 @@ typedef struct {
     char root[PXA_ESP_PACKAGE_ROOT_BYTES];
     char relative_path[PXA_ESP_PACKAGE_ICON_PATH_BYTES];
     bool declared_only;
+    bool cacheable;
+    uint8_t manifest_sha256[32];
 } pxa_esp_package_icon_source_t;
 
 typedef struct {

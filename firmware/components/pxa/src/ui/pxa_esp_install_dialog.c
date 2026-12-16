@@ -8,6 +8,7 @@
 #include "pxa/pxa_esp_surface.h"
 #include "esp_heap_caps.h"
 #include "lvgl.h"
+#include "pxa_esp_ui_dispatch.h"
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
@@ -116,7 +117,7 @@ static void popup(lv_event_t *event) {
         lv_obj_set_style_max_height(list,height-2*margin,0);lv_obj_update_layout(list);
         lv_obj_set_pos(list,pxa_esp_dialog_limit(area.x1,margin,width-margin-lv_obj_get_width(list)),
             pxa_esp_dialog_limit(area.y1,margin,height-margin-lv_obj_get_height(list)));
-        (void)lv_async_call(refresh,NULL);
+        (void)pxa_esp_ui_post(refresh,NULL);
     } else pxa_esp_system_overlay_refresh();
 }
 static void scrolled(lv_event_t *event) {(void)event;pxa_esp_system_overlay_refresh();}
@@ -250,7 +251,7 @@ int pxa_esp_ui_shell_post_install_prompt(const pxa_esp_ui_install_prompt_t *prom
     if(!copy)return 0;
     *copy=*prompt;
     lv_lock();g_requested_prompt=prompt->prompt_id;g_requested_busy=0;
-    lv_result_t result=lv_async_call(show,copy);
+    lv_result_t result=pxa_esp_ui_post(show,copy);
     if(result!=LV_RESULT_OK)g_requested_prompt=0;
     lv_unlock();
     if(result!=LV_RESULT_OK)free(copy);
@@ -258,7 +259,7 @@ int pxa_esp_ui_shell_post_install_prompt(const pxa_esp_ui_install_prompt_t *prom
 }
 void pxa_esp_ui_shell_dismiss_install_prompt(uint32_t id) {
     lv_lock();if(g_requested_prompt==id)g_requested_prompt=0;
-    (void)lv_async_call(dismiss,(void *)(uintptr_t)id);lv_unlock();
+    (void)pxa_esp_ui_post(dismiss,(void *)(uintptr_t)id);lv_unlock();
 }
 
 enum { PROGRESS_MOVE,PROGRESS_INSTALL,PROGRESS_VERIFY };
@@ -327,7 +328,7 @@ static int post_progress(uint32_t id,const char *name,uint8_t install,uint8_t re
     notice->id=id;notice->install=install;notice->resources_only=resources_only;
     snprintf(notice->name,sizeof(notice->name),"%s",name);
     lv_lock();g_requested_prompt=id;g_requested_busy=install+1u;
-    lv_result_t result=lv_async_call(move_notice,notice);
+    lv_result_t result=pxa_esp_ui_post(move_notice,notice);
     if(result!=LV_RESULT_OK)g_requested_prompt=0;
     lv_unlock();
     if(result!=LV_RESULT_OK)free(notice);
@@ -338,7 +339,7 @@ static void post_result(uint32_t id,int32_t status,uint8_t install) {
     if(!notice) {pxa_esp_ui_shell_dismiss_install_prompt(id);return;}
     notice->id=id;notice->status=status;notice->install=install;
     lv_lock();if(g_requested_prompt==id)g_requested_prompt=0;
-    lv_result_t result=lv_async_call(move_notice,notice);lv_unlock();
+    lv_result_t result=pxa_esp_ui_post(move_notice,notice);lv_unlock();
     if(result!=LV_RESULT_OK) {free(notice);pxa_esp_ui_shell_dismiss_install_prompt(id);}
 }
 int pxa_esp_ui_shell_post_move_progress(uint32_t id,const char *name) {return post_progress(id,name,PROGRESS_MOVE,0);}

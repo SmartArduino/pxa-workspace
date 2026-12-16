@@ -345,7 +345,9 @@ int main(void) {
     assert(pxa_esp_audio_set_pull_device(48000, device_wake, &device_wakes));
     f = (pxa_audio_format_t){22050, 2, 20};
     assert(!b.open_pcm(b.context, &f, &info, &a));
-    assert(info.sink_rate == 48000 && info.sink_channels == 1 && info.queue_frames == 1764);
+    const unsigned live_packets = PXA_AUDIO_MIXER_PACKETS >= 6 ? 6 : 4;
+    assert(info.sink_rate == 48000 && info.sink_channels == 1 &&
+           info.queue_frames == live_packets * 441);
     assert(g_audio.initialized && !g_audio.task); /* No extra internal task stack. */
     assert(!pxa_esp_audio_set_pull_device(16000, device_wake, &device_wakes));
     assert(!b.commit(b.context, a, &g));
@@ -360,6 +362,29 @@ int main(void) {
     while ((count += pxa_esp_audio_render(rendered, 320)), g_audio.voices[0]->count) {}
     assert(count == 160u*48000u/22050u);
     assert(!b.query(b.context, a, &state) && state.accepted_samples == 160 && !state.queued_samples);
+    b.close(b.context, a);
+    /* A burst wakes the pull task once. Full queues must reject writes
+     * without counting them, and the next burst after drain must wake it. */
+    f = (pxa_audio_format_t){11025, 2, 20};
+    assert(!b.open_pcm(b.context, &f, &info, &a));
+    assert(info.queue_frames == live_packets * 220);
+    assert(!b.commit(b.context, a, &g));
+    const unsigned wakes_before = device_wakes;
+    uint8_t batch[220 * 4] = {0};
+    for (unsigned i = 0; i < live_packets; ++i)
+        assert(!b.submit(b.context, a, batch, sizeof(batch)));
+    assert(b.submit(b.context, a, batch, sizeof(batch)) == PXA_STATUS_WOULD_BLOCK);
+    assert(device_wakes == wakes_before + 1);
+    assert(!b.query(b.context, a, &state) && state.queued_samples == info.queue_frames);
+    count = 0;
+    while (g_audio.voices[0]->count) {
+        size_t n = pxa_esp_audio_render(rendered, 320);
+        assert(n);
+        count += n;
+    }
+    assert(count == info.queue_frames * 48000u / 11025u);
+    assert(!b.submit(b.context, a, batch, sizeof(batch)));
+    assert(device_wakes == wakes_before + 2);
     b.close(b.context, a);
     pxa_esp_audio_deinitialize();
     assert(pxa_esp_audio_set_pull_device(16000,device_wake,&device_wakes));

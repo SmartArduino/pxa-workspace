@@ -359,11 +359,11 @@ static void test_store_profile(pxa_net_backend_t *backend) {
     for (unsigned i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i)
         assert(!pxa_store_host_profile_url(rejected[i]));
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    const char *expected = "esp32-s3-pxa-0.12.0";
+    const char *expected = "esp32-s3-pxa-" PXA_TEST_PROFILE_VERSION;
 #elif defined(CONFIG_IDF_TARGET_ESP32S31)
-    const char *expected = "esp32-s31-pxa-0.12.0";
+    const char *expected = "esp32-s31-pxa-" PXA_TEST_PROFILE_VERSION;
 #elif defined(CONFIG_IDF_TARGET_ESP32P4)
-    const char *expected = "esp32-p4-pxa-0.12.0";
+    const char *expected = "esp32-p4-pxa-" PXA_TEST_PROFILE_VERSION;
 #else
     const char *expected = "";
 #endif

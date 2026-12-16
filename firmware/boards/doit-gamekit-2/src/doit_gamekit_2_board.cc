@@ -23,12 +23,11 @@
 #include <driver/gpio.h>
 #include <driver/ledc.h>
 #include <driver/sdmmc_host.h>
-#include <driver/spi_master.h>
 #include <esp_heap_caps.h>
 #include <esp_heap_caps_init.h>
 #include <esp_attr.h>
 #include <esp_app_desc.h>
-#include <esp_lcd_panel_io.h>
+#include "doit_gamekit_2_recovery.h"
 #include <esp_log.h>
 #include <esp_littlefs.h>
 #include <esp_partition.h>
@@ -56,14 +55,15 @@
 #include <sd_protocol_defs.h>
 #include <pxa_wifi/manager.h>
 
-// Kconfig omits disabled boolean symbols from sdkconfig.h.
-#ifndef CONFIG_PXA_DOIT2_LCD_INVERT
-#define CONFIG_PXA_DOIT2_LCD_INVERT 0
-#endif
-
-#ifndef CONFIG_PXA_DOIT2_LCD_PSRAM_DMA_DIRECT
-#define CONFIG_PXA_DOIT2_LCD_PSRAM_DMA_DIRECT 0
-#endif
+// The UI owner marks only the next LVGL output. Direct/replay frames cannot
+// consume this marker. The submitter reports it after the LCD transfer drains.
+static int pending_launcher;
+extern "C" void pxa_gamekit_launcher_ready(size_t apps, bool preview) {
+    static bool reported[2];
+    if (reported[preview]) return;
+    reported[preview] = true;
+    pending_launcher = preview ? -int(apps) : int(apps);
+}
 
 namespace {
 using namespace doit_gamekit_2;
@@ -75,10 +75,6 @@ constexpr size_t kFrameBytes = kPixels * sizeof(uint16_t);
 constexpr UBaseType_t kPresentPriority = 5;
 constexpr UBaseType_t kLcdPriority = kPresentPriority + 1;
 constexpr size_t kOutputAlignment = 64;
-// Reserve a full-frame SPI transfer for direct PSRAM DMA. Bound each color
-// transfer to four lines when the driver needs an internal bounce buffer.
-constexpr bool kDirectDma = CONFIG_PXA_DOIT2_LCD_PSRAM_DMA_DIRECT;
-constexpr size_t kDmaBytes = kDirectDma ? kFrameBytes : kNativeWidth * 4 * sizeof(uint16_t);
 #if CONFIG_PXA_DOIT2_LCD_FLIP_180
 constexpr auto kRotation = LandscapeRotation::Deg90;
 #else
@@ -125,6 +121,15 @@ public:
         return true;
     }
 
+    bool PostUi(BoardUiQueue::Callback fn, void* arg) {
+        if (!ui_jobs_.Post(fn, arg)) return false;
+        WakeUi();
+        return true;
+    }
+    bool ScheduleUi(BoardUiQueue::Alarm fn, uint32_t delay) {
+        return ui_jobs_.Schedule(fn, uint32_t(esp_timer_get_time() / 1000), delay);
+    }
+
 private:
     bool InitializeDisplay();
     bool InitializeButtons();
@@ -138,6 +143,18 @@ private:
     bool InitializeWifi();
     void ProvisionWifi();
     void PollInput();
+    void WakeInput() {
+        input_pending_.store(true, std::memory_order_release);
+        if (auto task = ui_task_.load(std::memory_order_acquire)) xTaskNotifyGive(task);
+    }
+    void WakeUi() {
+        const auto task = ui_task_.load(std::memory_order_acquire);
+        if (task && task == xTaskGetCurrentTaskHandle() && handling_lvgl_) return;
+        ui_pending_.store(true, std::memory_order_release);
+        if (task && task != xTaskGetCurrentTaskHandle()) xTaskNotifyGive(task);
+    }
+    uint32_t ServiceDisplay();
+    static uint32_t ReadButtons();
     void ReportController(uint32_t buttons, uint32_t now);
     void Back();
     lv_obj_t* NavigationScope() const;
@@ -147,7 +164,7 @@ private:
     void SubmitFrames();
     uint8_t AcquireOutput();
     void QueueOutput(uint8_t index, bool content, const pxa_esp_surface_frame_t* frame = nullptr,
-                     NativeWindow window = {});
+                     NativeWindow window = {}, int launcher = 0);
     void PublishStatus();
     void ApplyBacklight() { backlight_.Apply(screen_on_ && frame_ready_.load()); }
     static void Flush(lv_display_t*, const lv_area_t*, uint8_t*);
@@ -157,12 +174,13 @@ private:
     std::atomic<bool> audio_ready_{false}, wifi_ready_{false};
     std::atomic<bool> sntp_ready_{false};
     std::atomic<bool> wifi_enabled_{true};
-    bool screen_on_ = true, swallow_until_release_ = false, backlight_started_ = false;
+    std::atomic<bool> screen_on_{true}, recover_lcd_{false};
+    bool swallow_until_release_ = false, backlight_started_ = false;
     pxa_board_common::LedcBacklight backlight_;
     pxa_board_common::BootScreen boot_screen_;
     DoitGamekit2Panel panel_;
     ppa_client_handle_t rotation_client_ = nullptr;
-    esp_lcd_panel_io_handle_t io_ = nullptr;
+
     esp_lv_decoder_handle_t decoder_ = nullptr;
     SemaphoreHandle_t display_mutex_ = nullptr;
     lv_display_t* display_ = nullptr;
@@ -178,6 +196,7 @@ private:
         NativeWindow window;
         uint64_t frame_id, input_timestamp_us;
         uint32_t raster_ready_tick_us;
+        int launcher;
     };
     StaticQueue_t free_queue_storage_{}, ready_queue_storage_{};
     uint8_t free_items_[2]{}, ready_items_[2 * sizeof(Output)]{};
@@ -187,7 +206,11 @@ private:
     std::atomic<int> completed_output_{-1};
     std::atomic<bool> frame_ready_{false};
     std::atomic<TaskHandle_t> ui_task_{nullptr};
-    bool direct_active_ = false;
+    bool direct_active_ = false, handling_lvgl_ = false, quiet_last_ = false;
+    std::atomic<bool> input_pending_{false}, ui_pending_{true};
+    BoardDeadline input_timer_, touch_timer_, status_timer_, lvgl_timer_;
+    BoardUiQueue ui_jobs_;
+    DirectUiPacing pacing_;
     std::atomic<bool> surface_dirty_{true};
     pxa_esp_surface_frame_t surface_{};
     bool surface_acquired_ = false;
@@ -295,10 +318,7 @@ bool Gamekit::Initialize() {
                 uint32_t delay = 5;
                 if (self->LockDisplay(20)) {
                     if (first) ESP_LOGI(kTag, "Entering first LVGL timer handler");
-                    lv_lock();
-                    self->PollPresentation();
-                    lv_unlock();
-                    delay = std::min(lv_timer_handler(), uint32_t(10));
+                    delay = self->ServiceDisplay();
                     if (first) ESP_LOGI(kTag, "First LVGL timer handler returned");
                     first = false;
                     self->UnlockDisplay();
@@ -364,33 +384,7 @@ bool Gamekit::InitializeDisplay() {
         return false;
     backlight_.Configure(LEDC_CHANNEL_0, 1023, 75);
 
-    const spi_bus_config_t bus = {
-        .mosi_io_num = kLcdMosi, .miso_io_num = -1, .sclk_io_num = kLcdClock,
-        .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = int(kDmaBytes),
-    };
-    if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
-    const esp_lcd_panel_io_spi_config_t io = {
-        .cs_gpio_num = gpio_num_t(kLcdCs), .dc_gpio_num = gpio_num_t(kLcdDc), .spi_mode = 0,
-        .pclk_hz = CONFIG_PXA_DOIT2_LCD_CLOCK_HZ, .trans_queue_depth = 4,
-        .user_ctx = this,
-        .lcd_cmd_bits = 8, .lcd_param_bits = 8,
-        .flags = {.psram_dma_direct = kDirectDma},
-    };
-    if (esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t(SPI2_HOST), &io, &io_) != ESP_OK)
-        return false;
-
-    // Query the SPI master only after the LCD IO has registered its device.
-    size_t max_transfer_bytes = 0;
-    if (spi_bus_get_max_transaction_len(SPI2_HOST, &max_transfer_bytes) != ESP_OK ||
-        max_transfer_bytes < sizeof(uint16_t)) {
-        ESP_LOGE(kTag, "Cannot determine LCD DMA capacity");
-        return false;
-    }
-    const size_t dma_chunk_bytes = std::min(max_transfer_bytes, kDmaBytes);
-    if (!panel_.Initialize(io_, dma_chunk_bytes)) return false;
-    ESP_LOGI(kTag, "LCD DMA: direct_psram=%d chunk=%u frame=%u alignment=%u",
-             kDirectDma, unsigned(dma_chunk_bytes), unsigned(kFrameBytes),
-             unsigned(kOutputAlignment));
+    if (!panel_.Initialize()) return false;
 
     ppa_client_config_t rotation_config{};
     rotation_config.oper_type = PPA_OPERATION_SRM;
@@ -429,6 +423,10 @@ bool Gamekit::InitializeDisplay() {
     if (!display_mutex_) return false;
     lv_init();
     lv_tick_set_cb([]() -> uint32_t { return uint32_t(esp_timer_get_time() / 1000); });
+    // Wake for asynchronous lifecycle work and third-party LVGL timers.
+    lv_timer_handler_set_resume_cb([](void* context) {
+        static_cast<Gamekit*>(context)->WakeUi();
+    }, this);
     if (!LockDisplay(1000)) return false;
     lv_lock();
     display_ = lv_display_create(kWidth, kHeight);
@@ -448,6 +446,7 @@ bool Gamekit::InitializeDisplay() {
             auto* self = static_cast<Gamekit*>(lv_event_get_user_data(event));
             if (lv_event_get_code(event) == LV_EVENT_INVALIDATE_AREA) {
                 self->refresh_.Invalidated();
+                if (self->direct_active_) self->WakeUi();
                 if (self->direct_active_) {
                     // Direct scanout bypasses frame_, so its untouched tiles
                     // are stale. The first trusted overlay must compose the
@@ -483,7 +482,7 @@ bool Gamekit::InitializeDisplay() {
     const bool ready = display_ && esp_lv_decoder_init(&decoder_) == ESP_OK;
     lv_unlock();
     UnlockDisplay();
-    ESP_ERROR_CHECK(panel_.DisplayOn());
+    if (panel_.DisplayOn() != ESP_OK) return false;
     ESP_LOGI(kTag, "Native portrait: logical=%dx%d output=%dx%d, "
              "%s rotation, double-buffered %d MHz SPI, no TE",
              kWidth, kHeight, kNativeWidth, kNativeHeight, rotation_client_ ? "PPA" : "tiled",
@@ -552,7 +551,9 @@ void Gamekit::Flush(lv_display_t* display, const lv_area_t* area, uint8_t* bytes
     self->ui_trace_.Add(pxa::board::LcdRenderTrace::Rotate, phase);
     self->QueueOutput(output, self->refresh_.content(),
                       self->surface_acquired_ ? &self->surface_ : nullptr,
-                      RotateWindow(damage.x1, damage.y1, damage.x2, damage.y2, kRotation));
+                      RotateWindow(damage.x1, damage.y1, damage.x2, damage.y2, kRotation),
+                      pending_launcher);
+    pending_launcher = 0;
     // The source and LVGL tiles are no longer borrowed. SPI owns a separate
     // native output until the submit task has drained every queued chunk.
     lv_display_flush_ready(display);
@@ -565,30 +566,58 @@ uint8_t Gamekit::AcquireOutput() {
 }
 
 void Gamekit::QueueOutput(uint8_t index, bool content, const pxa_esp_surface_frame_t* frame,
-                         NativeWindow window) {
+                         NativeWindow window, int launcher) {
     if (DrawPerformanceOverlay(native_frames_[index]) || frame) window = {};
     const Output output{index, content, window, frame ? frame->frame_id : 0,
-        frame ? frame->input_timestamp_us : 0, frame ? frame->raster_ready_tick_us : 0};
+        frame ? frame->input_timestamp_us : 0, frame ? frame->raster_ready_tick_us : 0, launcher};
     pending_outputs_.fetch_add(1, std::memory_order_release);
     xQueueSend(ready_outputs_, &output, portMAX_DELAY);
 }
 
 void Gamekit::SubmitFrames() {
     Output output;
+    PanelHealth health;
     bool refresh_entire_panel = true;
+    int64_t probe_at = 0, retry_at = 0;
     for (;;) {
-        xQueueReceive(ready_outputs_, &output, portMAX_DELAY);
+        const bool received = xQueueReceive(ready_outputs_, &output, pdMS_TO_TICKS(500)) == pdTRUE;
+        const int64_t now = esp_timer_get_time();
+        if (screen_on_ && frame_ready_ && now >= probe_at && !retry_at) {
+            const bool armed = health.armed();
+            const bool valid = panel_.CheckStatus();
+            if (health.Observe(valid) || panel_.pending()) {
+                ESP_LOGW(kTag, "LCD status lost, requesting full recovery");
+                recover_lcd_ = true;
+            }
+            if (!armed && health.armed()) ESP_LOGI(kTag, "LCD status monitoring enabled");
+            // Some batches always return zero. Avoid toggling clocks and
+            // reversing the data pin every two seconds of video there.
+            probe_at = now + (valid ? 2000000 : health.armed() ? 500000 : 30000000);
+        }
+        if (retry_at && now >= retry_at) recover_lcd_ = true;
+        if (!received) continue;
         const uint64_t transfer_started = transfer_trace_.Begin();
-        const auto result = panel_.Draw(native_frames_[output.index],
-                                        refresh_entire_panel ? NativeWindow{} : output.window);
-        // A no-command parameter transaction drains SPI's queue, including
-        // partial submissions on error. Never recycle a buffer before this.
-        ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io_, -1, nullptr, 0));
-        // A failed partial update can leave stale panel pixels. The next
-        // output still carries a complete frame and can restore the panel.
+        auto* native = native_frames_[output.index];
+        const bool requested = recover_lcd_.exchange(false);
+        esp_err_t result = ESP_ERR_INVALID_STATE;
+        if (!requested && !retry_at) {
+            result = panel_.Draw(native, refresh_entire_panel ? NativeWindow{} : output.window);
+        }
+        if (requested || (result != ESP_OK && !retry_at)) {
+            ESP_LOGW(kTag, "LCD recovery: %s", requested ? "requested" : esp_err_to_name(result));
+            health = {};
+            result = panel_.Recover() ? panel_.Draw(native, {}) : ESP_FAIL;
+            retry_at = result == ESP_OK ? 0 : esp_timer_get_time() + 2000000;
+            probe_at = esp_timer_get_time() + 500000;
+            if (result == ESP_OK) ESP_LOGI(kTag, "LCD recovered, full frame sent");
+            else ESP_LOGE(kTag, "LCD still unavailable, retry scheduled");
+        }
         refresh_entire_panel = result != ESP_OK;
         transfer_trace_.End(kTag, transfer_started, result == ESP_OK);
         if (result == ESP_OK) {
+            if (output.launcher)
+                ESP_LOGI(kTag, "Launcher LCD %s apps=%d", output.launcher < 0 ? "preview" : "live",
+                         output.launcher < 0 ? -output.launcher : output.launcher);
             completed_output_.store(output.index, std::memory_order_release);
             const uint64_t completed_us = esp_timer_get_time();
             completed_us_low_.store(uint32_t(completed_us));
@@ -601,7 +630,7 @@ void Gamekit::SubmitFrames() {
             completed_frames_.fetch_add(1, std::memory_order_release);
             if (output.content) completed_content_frames_.fetch_add(1, std::memory_order_release);
             frame_ready_.store(true, std::memory_order_release);
-        } else ESP_LOGE(kTag, "LCD submission failed: %s", esp_err_to_name(result));
+        }
         xQueueSend(free_outputs_, &output.index, portMAX_DELAY);
         pending_outputs_.fetch_sub(1, std::memory_order_release);
         xSemaphoreGive(dma_done_);
@@ -651,7 +680,81 @@ void Gamekit::RotateOutput(const uint16_t* source, size_t stride, uint16_t* outp
     RotateRgb565<kWireOrder>(source, stride, output, kWidth, kHeight, kRotation);
 }
 
+uint32_t Gamekit::ReadButtons() {
+    uint32_t raw = 0;
+    for (size_t i = 0; i < kButtonPins.size(); ++i)
+        if (!gpio_get_level(gpio_num_t(kButtonPins[i]))) raw |= 1u << i;
+    return raw;
+}
+
+// Called only by the display owner. Keep LVGL mutations under its lock, but
+// schedule board work from the monotonic clock even when LVGL is asleep.
+uint32_t Gamekit::ServiceDisplay() {
+    const auto now_ms = [] { return uint32_t(esp_timer_get_time() / 1000); };
+    const uint32_t now = now_ms();
+    lv_lock();
+    ui_jobs_.Drain(now_ms());
+    const bool injected = input_pending_.exchange(false, std::memory_order_acq_rel);
+    const bool input_due = injected || !input_timer_.Remaining(now);
+    const bool status_due = !status_timer_.Remaining(now);
+    if (!direct_active_ || surface_dirty_.load(std::memory_order_acquire) ||
+        recover_lcd_ || status_due) PollPresentation();
+
+    const bool direct = direct_active_ && !pointer_mode_ && !refresh_.pending() && screen_on_;
+    const bool physical = direct && input_due && (ReadButtons() ||
+        (touch_ready_ && !gpio_get_level(gpio_num_t(kTouchInterrupt))));
+    const bool active = physical || injected || previous_raw_ || touch_pressed_ ||
+        touch_samples_.active() || pointer_down_ || (remote_controller_.load() & 4095u);
+    const bool quiet = pacing_.Quiet(now, direct, active);
+    // Retain a bounded fallback for short touch interrupt pulses between samples.
+    const bool touch_due = touch_ready_ && (!touch_timer_.Remaining(now) ||
+        (physical && !gpio_get_level(gpio_num_t(kTouchInterrupt))));
+    if (touch_due) {
+        PollTouch(now);
+        touch_timer_.Arm(now, touch_pressed_ || !quiet ? 10 : 20);
+    }
+    if (input_due || touch_due) {
+        if (!quiet || touch_due || now - input_tick_ >= 20) PollInput();
+        input_timer_.Arm(now, quiet && !touch_pressed_ ? 10 : 5);
+    }
+    if (status_due) {
+        PublishStatus();
+        status_timer_.Arm(now, 1000);
+    }
+    const bool ui_event = ui_pending_.exchange(false, std::memory_order_acq_rel);
+    const bool service_ui = ui_event || !lvgl_timer_.Remaining(now) ||
+        (quiet_last_ && !quiet) || (direct_active_ && refresh_.pending());
+    quiet_last_ = quiet;
+    lv_unlock();
+    if (service_ui) {
+        handling_lvgl_ = true;
+        const uint32_t next = lv_timer_handler();
+        handling_lvgl_ = false;
+        // The page manager has a periodic poll even with no visible UI.
+        // External timer changes, invalidation and input bypass this limit.
+        const uint32_t interval = quiet && !ui_event && direct_active_ ?
+            std::clamp(next, uint32_t(32), uint32_t(100)) : std::min(next, uint32_t(10));
+        lvgl_timer_.Arm(now_ms(), interval);
+    }
+    const uint32_t end = now_ms();
+    return std::min({input_timer_.Remaining(end), status_timer_.Remaining(end),
+                     touch_ready_ ? touch_timer_.Remaining(end) : UINT32_MAX,
+                     lvgl_timer_.Remaining(end)});
+}
+
 void Gamekit::PollPresentation() {
+    // The UI is the sole producer. An idle surface (including paused direct
+    // scanout) may never invalidate again, so replay the last complete frame.
+    if (recover_lcd_ && !pending_outputs_.load(std::memory_order_acquire)) {
+        const int last = completed_output_.load(std::memory_order_acquire);
+        if (last >= 0) {
+            const uint8_t replay = AcquireOutput();
+            if (replay != last) std::memcpy(native_frames_[replay], native_frames_[last], kFrameBytes);
+            QueueOutput(replay, false);
+        } else {
+            lv_obj_invalidate(lv_display_get_screen_active(display_));
+        }
+    }
     // NVS, logging and FPS sampling belong on the UI task, never in the DMA ISR.
     const uint32_t completed = completed_content_frames_.load(std::memory_order_acquire);
     while (sampled_content_frames_ != completed) {
@@ -809,7 +912,7 @@ bool Gamekit::InitializeSd() {
             ESP_LOGW(kTag, "Fixed app media volume: %ld", long(media));
         ESP_LOGI(kTag, "SD metadata ready at %lu ms", static_cast<unsigned long>(esp_log_timestamp()));
         if (pxa_esp_system_font_prepare(mount, !PXA_GAMEKIT2_KEEP_INTERNAL_FONT))
-            ESP_LOGI(kTag, "Verified system font: %s", pxa_esp_system_font_path());
+            ESP_LOGI(kTag, "Selected system font: %s", pxa_esp_system_font_path());
     }
     return true;
 }
@@ -901,12 +1004,6 @@ bool Gamekit::InitializeButtons() {
         lv_obj_set_hidden(cursor_, true);
         lv_indev_set_cursor(pointer_, cursor_);
     }
-    auto* poll = lv_timer_create([](lv_timer_t* timer) {
-        static_cast<Gamekit*>(lv_timer_get_user_data(timer))->PollInput();
-    }, 5, this);
-    auto* status = lv_timer_create([](lv_timer_t* timer) {
-        static_cast<Gamekit*>(lv_timer_get_user_data(timer))->PublishStatus();
-    }, 1000, this);
     const bool navigation_ready = navigation_.Initialize(display_);
     navigation_.SetTextActivation(this, [](void* context, lv_obj_t* object) {
         auto* self = static_cast<Gamekit*>(context);
@@ -914,7 +1011,7 @@ bool Gamekit::InitializeButtons() {
     });
     lv_unlock();
     UnlockDisplay();
-    return pointer_ && remote_ready && poll && status && navigation_ready;
+    return pointer_ && remote_ready && navigation_ready;
 }
 
 bool Gamekit::InitializeTouch() {
@@ -1008,10 +1105,7 @@ void Gamekit::PollInput() {
     const uint32_t elapsed = now - input_tick_;
     input_tick_ = now;
     WakeRemotePointers();
-    PollTouch(now);
-    uint32_t raw = 0;
-    for (size_t i = 0; i < kButtonPins.size(); ++i)
-        if (!gpio_get_level(gpio_num_t(kButtonPins[i]))) raw |= 1u << i;
+    const uint32_t raw = ReadButtons();
     const uint32_t physical = raw | (touch_pressed_ || touch_samples_.active() ? 1u << 31 : 0);
     physical_active_.store(physical != 0);
     if (physical && !previous_raw_) {
@@ -1094,6 +1188,7 @@ void Gamekit::PollInput() {
         NavigationScope() != nullptr, pxa_host_accepts_controller_input(),
         pxa_esp_surface_has_visible_surface()));
     const auto action = shortcuts_.Update(gamepad_buttons, now, system_shortcuts);
+    if (action.recover_lcd) recover_lcd_ = true;
     if (action.back) {
         navigation_.Cancel();
         Back();
@@ -1252,7 +1347,10 @@ bool Gamekit::ConfigureDiagnostics() {
         const bool accepted = !self->physical_active_.load() &&
             self->remote_samples_.Push(id, x, y, pressed);
         portEXIT_CRITICAL(&self->remote_lock_);
-        if (accepted) self->remote_pointer_wakes_.fetch_or(1u << id, std::memory_order_release);
+        if (accepted) {
+            self->remote_pointer_wakes_.fetch_or(1u << id, std::memory_order_release);
+            self->WakeInput();
+        }
         return accepted;
     };
     adapter.cancel_pointer = [](void* context, uint8_t id) {
@@ -1260,12 +1358,17 @@ bool Gamekit::ConfigureDiagnostics() {
         portENTER_CRITICAL(&self->remote_lock_);
         const bool accepted = self->remote_samples_.Cancel(id);
         portEXIT_CRITICAL(&self->remote_lock_);
-        if (accepted) self->remote_pointer_wakes_.fetch_or(1u << id, std::memory_order_release);
+        if (accepted) {
+            self->remote_pointer_wakes_.fetch_or(1u << id, std::memory_order_release);
+            self->WakeInput();
+        }
         return accepted;
     };
     adapter.route_key = [](void* context, pxadb::TestControlKey key) {
         auto* self = static_cast<Gamekit*>(context);
-        return xQueueSend(self->remote_keys_, &key, 0) == pdTRUE;
+        if (xQueueSend(self->remote_keys_, &key, 0) != pdTRUE) return false;
+        self->WakeInput();
+        return true;
     };
     adapter.inject_controller = [](void* context, uint8_t controller,
                                     bool connected, uint32_t buttons) {
@@ -1274,10 +1377,13 @@ bool Gamekit::ConfigureDiagnostics() {
         self->remote_controller_.store((1u << 16) |
             (connected ? (1u << 17) : 0) | buttons);
         self->wake_requested_.store(true);
+        self->WakeInput();
         return true;
     };
     adapter.cancel_controller = [](void* context) {
-        static_cast<Gamekit*>(context)->remote_controller_.store(0);
+        auto* self = static_cast<Gamekit*>(context);
+        self->remote_controller_.store(0);
+        self->WakeInput();
     };
     adapter.set_input_takeover_callback = [](void* context, pxadb::TestControlTakeoverCallback callback, void* argument) {
         auto* self = static_cast<Gamekit*>(context);
@@ -1488,4 +1594,10 @@ const pxa_board_port_t kPort = {
 };
 }
 
+extern "C" bool pxa_board_post_ui(void (*callback)(void*), void* context) {
+    return g_board.PostUi(callback, context);
+}
+extern "C" bool pxa_board_set_ui_alarm(void (*callback)(void), uint32_t delay_ms) {
+    return g_board.ScheduleUi(callback, delay_ms);
+}
 extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&kPort); }

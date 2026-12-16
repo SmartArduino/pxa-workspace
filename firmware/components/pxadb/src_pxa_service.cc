@@ -2654,6 +2654,11 @@ void SendPackages(unsigned long sequence) {
             sent = false;
             break;
         }
+#if CONFIG_IDF_TARGET_ESP32S31
+        // Leave time for media and Wi-Fi work between bursts on a busy UART.
+        if ((index & 3u) == 3u && index + 1 < count && TransportIsUart(CurrentSession().transport))
+            vTaskDelay(1);
+#endif
     }
     heap_caps_free(apps);
     if (sent) SendFrame(sequence, "OK", "");
@@ -3583,8 +3588,23 @@ void PxadbTask(void*) {
         if (received) {
             idle_ticks = 1;
         } else {
-            vTaskDelay(idle_ticks);
-            idle_ticks = std::min(max_idle_ticks, idle_ticks + 1);
+            TickType_t limit = max_idle_ticks;
+#if CONFIG_PXA_ENABLED && CONFIG_IDF_TARGET_ESP32S31
+            // The dual-core software decoder is sensitive to frequent cold
+            // USB, UART and network polls. Back off only on a quiet link.
+            // Keep bulk transfers and interactive commands on the fast path.
+            if (idle_ticks >= max_idle_ticks) {
+                bool transferring = false;
+                for (const auto& session : s_sessions)
+                    transferring |= session.enabled && (session.bulk.bytes || session.bulk.draining);
+                pxa_esp_surface_present_info_t surface{};
+                if (!transferring && pxa_esp_surface_get_present_info(&surface) &&
+                    surface.visible && (surface.host_produced || surface.unobstructed))
+                    limit = std::max(max_idle_ticks, pdMS_TO_TICKS(surface.host_produced ? 24 : 12));
+            }
+#endif
+            vTaskDelay(std::min(limit, idle_ticks));
+            idle_ticks = std::min(limit, idle_ticks + 1);
         }
     }
     for (auto& session : s_sessions) {

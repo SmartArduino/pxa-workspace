@@ -3127,6 +3127,7 @@ bool pxa_esp_surface_get_present_info(
     info->x = surface->layer.x;
     info->y = surface->layer.y;
     info->format = surface->format;
+    info->host_produced = (surface->flags & PXA_SURFACE_FLAG_HOST_PRODUCED) != 0;
     info->unobstructed = !surface->opaque_ui_region_count && !g_system_overlay_visible &&
                          !g_power_overlay_visible && !g_runtime_modal_count;
     info->visible = surface->layer.visible && g_host_visible &&

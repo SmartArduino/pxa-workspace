@@ -153,6 +153,15 @@ typedef struct {
     uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
 } pxa_esp_package_entry_t;
 
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+enum { METADATA_HANDOFF_SLOTS = 64 };
+typedef struct {
+    uint64_t revision;
+    char locale[64];
+    pxa_host_package_metadata_t value;
+} metadata_handoff_t;
+#endif
+
 typedef struct {
     uint8_t legacy_ready;
     bool transfer_cleanup_pending;
@@ -187,6 +196,9 @@ typedef struct {
     void *sync_callback_user_data;
     uint32_t builtin_scan_generation;
     uint64_t last_metadata_revision;
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+    metadata_handoff_t *handoff[METADATA_HANDOFF_SLOTS];
+#endif
     pxa_esp_installations_t *pending_volume_owner;
 } pxa_esp_package_store_t;
 
@@ -345,6 +357,9 @@ static void release_store(void) {
     if (g_store->sync_lock != NULL) vSemaphoreDelete(g_store->sync_lock);
     if (g_store->installer != NULL)
         pxa_posix_installer_deinit(g_store->installer);
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+    for (size_t i = 0; i < METADATA_HANDOFF_SLOTS; ++i) heap_caps_free(g_store->handoff[i]);
+#endif
     heap_caps_free(g_store->entries);
     heap_caps_free(g_store->manifest_workspace);
     heap_caps_free(g_store->encoded);
@@ -741,6 +756,38 @@ static void update_entry_metadata(pxa_esp_package_entry_t *entry,
     }
 }
 
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+/* Copy from the just-authenticated manifest, never its scratch pointers.
+ * A collision, locale switch or allocation failure simply costs one read. */
+static void handoff_metadata(const pxa_esp_package_entry_t *entry,
+                             const pxa_package_manifest_t *manifest) {
+    metadata_handoff_t **slot = &g_store->handoff[entry->metadata_revision % METADATA_HANDOFF_SLOTS];
+    if (!*slot) *slot = heap_caps_malloc(sizeof(**slot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!*slot) return;
+    memset(*slot, 0, sizeof(**slot));
+    if (pxa_esp_host_localize_manifest(manifest, (*slot)->locale, &(*slot)->value))
+        (*slot)->revision = entry->metadata_revision;
+}
+
+bool pxa_esp_package_store_take_metadata(const char *identity, const char *locale,
+                                         pxa_host_package_metadata_t *metadata) {
+    if (!store_is_initialized() || !take_lock(g_store->metadata_lock)) return false;
+    const pxa_esp_package_entry_t *entry = find_entry(identity);
+    bool ok = false;
+    if (entry && entry->installed && !entry->ambiguous && entry->volume_local && entry->metadata_revision) {
+        metadata_handoff_t **slot = &g_store->handoff[entry->metadata_revision % METADATA_HANDOFF_SLOTS];
+        if (*slot && (*slot)->revision == entry->metadata_revision) {
+            ok = !strcmp((*slot)->locale, locale);
+            if (ok) *metadata = (*slot)->value;
+            heap_caps_free(*slot);
+            *slot = NULL;
+        }
+    }
+    release_lock(g_store->metadata_lock);
+    return ok;
+}
+#endif
+
 static void update_installed_metadata(
     pxa_esp_package_entry_t *entry,
     const pxa_package_manifest_t *manifest) {
@@ -1123,10 +1170,33 @@ static pxa_status_t card_read_update(pxa_esp_card_candidate_t *item,
     return PXA_STATUS_NOT_FOUND;
 }
 
+/* The volume catalog has already authenticated these local installations.
+ * A match can only exclude a redundant restore candidate. Other paths and
+ * reinserted cards still go through the signed import and consent checks. */
+static bool catalog_contains_local_source(const pxa_esp_card_candidate_t *item) {
+    for(size_t i=0;i<g_store->entry_count;++i) {
+        const pxa_esp_package_entry_t *entry=&g_store->entries[i];
+        if(entry->volume_local && entry->installed && !entry->card_app &&
+           entry->mount_epoch==item->epoch && !strcmp(entry->id,item->app) &&
+           !strcmp(entry->root,item->source))return true;
+    }
+    return false;
+}
+
 pxa_status_t pxa_esp_card_inspect(pxa_esp_card_candidate_t *item) {
     pxa_posix_installer_result_t result={0},variant_result={0},update_result={0};
     pxa_package_manifest_t *manifest=NULL;
     if(!take_lock(g_store->transaction_lock))return PXA_STATUS_BUSY;
+    if(!take_lock(g_store->metadata_lock)) {
+        release_lock(g_store->transaction_lock);
+        return PXA_STATUS_BUSY;
+    }
+    const bool local=catalog_contains_local_source(item);
+    release_lock(g_store->metadata_lock);
+    if(local) {
+        release_lock(g_store->transaction_lock);
+        return PXA_STATUS_BAD_STATE;
+    }
     pxa_status_t status=card_read_signed(item,false,&result,&manifest);
     if(status==PXA_STATUS_OK) {
         status=card_check_runtime(manifest);
@@ -1223,6 +1293,9 @@ pxa_status_t pxa_esp_card_publish(const pxa_esp_card_candidate_t *item,bool cons
             strcpy(entry->storage_key,home.locator);strcpy(entry->root,item->source);
             entry->enabled=!!(home.record.flags&PXA_INSTALL_RECORD_ENABLED);entry->installed=1;entry->has_private_data=1;
             update_installed_metadata(entry,manifest);
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+            handoff_metadata(entry,manifest);
+#endif
             if(!icon_ok)entry->icon_path[0]=0;
         }
         release_lock(g_store->metadata_lock);
@@ -1811,6 +1884,9 @@ static int catalog_volume_home(void *context,const pxa_posix_app_home_t *home) {
     snprintf(entry->storage_key,sizeof(entry->storage_key),"%s",home->locator);
     if(!archived) {
         update_installed_metadata(entry,manifest);
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+        handoff_metadata(entry,manifest);
+#endif
         snprintf(entry->root,sizeof(entry->root),"%s",root);
         catalog_publisher_handle(scan,entry,manifest);
     } else {
@@ -5155,6 +5231,8 @@ bool pxa_esp_package_store_icon_source(
         root = entry->root;
         relative_path = entry->icon_path;
         source->declared_only=entry->card_app && !entry->card_verified;
+        source->cacheable=entry->volume_local && !entry->ambiguous;
+        memcpy(source->manifest_sha256,entry->manifest_sha256,32);
     } else if (variant == PXA_ESP_PACKAGE_ICON_STAGED && entry != NULL &&
                !entry->installed && entry->staged &&
                entry->staged_assets_available &&

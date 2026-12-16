@@ -32,7 +32,7 @@ struct InputActions {
     uint32_t buttons = 0;
     bool home = false, toggle_pointer = false, provision_wifi = false;
     bool back = false, recents = false;
-    bool screenshot = false;
+    bool screenshot = false, recover_lcd = false;
     int volume_delta = 0;
 };
 
@@ -46,6 +46,25 @@ public:
         // Dedicated system keys work in games too and never enter controller 0.
         const bool menu_down = (buttons & Menu) != 0;
         const bool was_menu_down = (previous_system_ & Menu) != 0;
+        // MENU+START is reserved even inside games. Consume both releases
+        // so recovery cannot also open Recents, go Home or send START.
+        if (!lcd_chord_ && buttons == (Menu | Start) &&
+            (!was_menu_down || (!menu_home_ && !menu_volume_ && !menu_pointer_ && !menu_screenshot_))) {
+            lcd_chord_ = true;
+            lcd_since_ = now_ms;
+            lcd_done_ = false;
+        }
+        if (lcd_chord_) {
+            if (buttons != (Menu | Start)) lcd_done_ = true;
+            if (!lcd_done_ && now_ms - lcd_since_ >= 1200) {
+                result.recover_lcd = true;
+                lcd_done_ = true;
+            }
+            if (!(buttons & (Menu | Start))) lcd_chord_ = false;
+            previous_system_ = buttons & (Menu | Return | Y);
+            result.buttons = 0;
+            return result;
+        }
         result.back = (buttons & Return) && !(previous_system_ & Return);
         if (menu_down && !was_menu_down) {
             menu_since_ = now_ms;
@@ -123,5 +142,7 @@ private:
     uint32_t volume_direction_ = 0, volume_since_ = 0;
     bool menu_home_ = false, menu_volume_ = false, menu_pointer_ = false;
     bool menu_screenshot_ = false;
+    bool lcd_chord_ = false, lcd_done_ = false;
+    uint32_t lcd_since_ = 0;
 };
 }

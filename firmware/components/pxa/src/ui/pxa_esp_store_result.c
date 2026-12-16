@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "lvgl.h"
+#include "pxa_esp_ui_dispatch.h"
 
 #include "pxa_esp_host.h"
 #include "pxa_esp_dialog_layout.h"
@@ -161,7 +162,7 @@ int pxa_esp_ui_shell_post_store_result(const pxa_esp_ui_store_result_t *result) 
     if (copy == NULL) return 0;
     *copy = *result;
     lv_lock();
-    status = lv_async_call(show_result, copy);
+    status = pxa_esp_ui_post(show_result, copy);
     lv_unlock();
     if (status == LV_RESULT_OK) return 1;
     free(copy);
@@ -170,7 +171,7 @@ int pxa_esp_ui_shell_post_store_result(const pxa_esp_ui_store_result_t *result) 
 
 void pxa_esp_ui_shell_dismiss_store_result(uint32_t prompt_id) {
     lv_lock();
-    (void)lv_async_call(dismiss_result, (void *)(uintptr_t)prompt_id);
+    (void)pxa_esp_ui_post(dismiss_result, (void *)(uintptr_t)prompt_id);
     lv_unlock();
 }
 

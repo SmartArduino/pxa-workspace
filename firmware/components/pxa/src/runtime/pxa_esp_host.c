@@ -139,10 +139,10 @@
 #define CONFIG_PXA_HOST_MANAGED_HEAP_SIZE (16 * 1024)
 #endif
 #ifndef CONFIG_PXA_CALL_TIMEOUT_MS
-#define CONFIG_PXA_CALL_TIMEOUT_MS 3000
+#define CONFIG_PXA_CALL_TIMEOUT_MS 30000
 #endif
 #ifndef CONFIG_PXA_WATCHDOG_PERIOD_MS
-#define CONFIG_PXA_WATCHDOG_PERIOD_MS 50
+#define CONFIG_PXA_WATCHDOG_PERIOD_MS 2000
 #endif
 #define PXA_ESP_HOST_WATCHDOG_PERIOD_US \
     ((uint64_t)CONFIG_PXA_WATCHDOG_PERIOD_MS * UINT64_C(1000))
@@ -6696,11 +6696,39 @@ static bool copy_package_metadata_text(char *output, size_t capacity,
     return true;
 }
 
+static bool localize_manifest(const pxa_package_manifest_t *manifest, const char *locale,
+                              pxa_host_package_metadata_t *metadata) {
+    pxa_package_metadata_t resolved;
+    if (pxa_package_metadata_resolve(
+            manifest,
+            (pxa_bytes_t){(const uint8_t *)locale, strlen(locale)},
+            &resolved) != PXA_STATUS_OK) {
+        return false;
+    }
+    return copy_package_metadata_text(
+                  metadata->name, sizeof(metadata->name), resolved.name) &&
+              copy_package_metadata_text(metadata->description,
+                                         sizeof(metadata->description),
+                                         resolved.description) &&
+              copy_package_metadata_text(metadata->icon_path,
+                                         sizeof(metadata->icon_path),
+                                         resolved.icon_path);
+}
+
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+bool pxa_esp_host_localize_manifest(const pxa_package_manifest_t *manifest,
+                                    char locale[64], pxa_host_package_metadata_t *metadata) {
+    portENTER_CRITICAL(&g_process_state_lock);
+    memcpy(locale, g_host.locale, sizeof(g_host.locale));
+    portEXIT_CRITICAL(&g_process_state_lock);
+    return locale[0] && localize_manifest(manifest, locale, metadata);
+}
+#endif
+
 bool pxa_esp_host_resolve_package_metadata(
     const char *identity, const char *locale,
     pxa_host_package_metadata_t *metadata) {
     pxa_package_manifest_t *manifest = NULL;
-    pxa_package_metadata_t resolved;
     char root[PXA_ESP_HOST_MAX_PATH];
     pxa_posix_installer_result_t loaded = {
         .struct_size = sizeof(loaded), .root = root,
@@ -6712,23 +6740,13 @@ bool pxa_esp_host_resolve_package_metadata(
         return false;
     }
     memset(metadata, 0, sizeof(*metadata));
+#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+    if (pxa_esp_package_store_take_metadata(identity, locale, metadata)) return true;
+#endif
     /* Catalog localization uses the same single-read manifest snapshot as
      * launch preparation. Measure and parse under one installation lease. */
-    if (!pxa_esp_package_store_prepare_metadata(identity, &loaded) ||
-        pxa_package_metadata_resolve(
-            manifest,
-            (pxa_bytes_t){(const uint8_t *)locale, strlen(locale)},
-            &resolved) != PXA_STATUS_OK) {
-        goto done;
-    }
-    success = copy_package_metadata_text(
-                  metadata->name, sizeof(metadata->name), resolved.name) &&
-              copy_package_metadata_text(metadata->description,
-                                         sizeof(metadata->description),
-                                         resolved.description) &&
-              copy_package_metadata_text(metadata->icon_path,
-                                         sizeof(metadata->icon_path),
-                                         resolved.icon_path);
+    if (!pxa_esp_package_store_prepare_metadata(identity, &loaded)) goto done;
+    success = localize_manifest(manifest, locale, metadata);
 done:
     free(loaded.manifest_workspace);
     free(loaded.encoded);

@@ -56,6 +56,11 @@ bool pxa_esp_host_set_ui_palette_extended(const uint32_t rgba[32]);
 bool pxa_esp_host_set_ui_metrics(uint16_t base_spacing_px, uint16_t base_radius_px);
 void pxa_esp_host_ui_metrics(uint16_t *base_spacing_px, uint16_t *base_radius_px);
 bool pxa_esp_host_set_locale(const char *locale, uint8_t text_direction);
+/* Single-use, revision-bound handoff from discovery to the UI owner. */
+bool pxa_esp_host_localize_manifest(const pxa_package_manifest_t *manifest,
+                                    char locale[64], pxa_host_package_metadata_t *metadata);
+bool pxa_esp_package_store_take_metadata(const char *identity, const char *locale,
+                                         pxa_host_package_metadata_t *metadata);
 bool pxa_esp_host_locale_is_chinese(void);
 bool pxa_esp_host_set_window_insets(const pxa_window_insets_t *safe_insets,
                                     const pxa_window_insets_t *system_bar_insets);

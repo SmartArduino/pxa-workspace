@@ -296,7 +296,7 @@ static void test_prepared_pipeline(pxa_game_render_backend_t *backend) {
         assert(!pxa_esp_surface_acquire_prepared(&first, true));
         pxa_esp_surface_present_info_t info;
         assert(pxa_esp_surface_get_present_info(&info) &&
-               info.visible && info.unobstructed && info.raster_pending);
+               info.visible && info.unobstructed && info.raster_pending && !info.host_produced);
         pxa_esp_surface_runtime_modal_enter();
         assert(pxa_esp_surface_get_present_info(&info) &&
                info.visible && !info.unobstructed && info.raster_pending);
@@ -587,6 +587,8 @@ static void check_inline_slots(pxa_surface_backend_t *backend) {
     assert(!backend->create(NULL, &desc, &handle, &stride) &&
            !backend->configure(NULL, handle, &layer));
     pxa_esp_surface_t *surface = (void *)(uintptr_t)handle;
+    pxa_esp_surface_present_info_t info;
+    assert(pxa_esp_surface_get_present_info(&info) && info.host_produced && info.visible);
     inline_case_t test = {.frame = 0x12, .bytes = 32};
     pxa_surface_region_fill_t region = {fill_inline_test, &test, {1, 1, 2, 2}, NULL};
     assert(!backend->stage(NULL, handle, pxa_surface_fill_region, &region) && test.inlined);
