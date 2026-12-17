@@ -124,7 +124,8 @@ void pxa_host_catalog_bootstrapped(bool success) {
         pxa_esp_package_store_set_sync_callback(package_store_synced, NULL);
     __atomic_store_n(&g_catalog_status,
         success ? PXA_STATUS_OK : PXA_STATUS_UNAVAILABLE, __ATOMIC_RELEASE);
-    if (success) notify_catalog_changed();
+    /* Also wake managers that are waiting for initial discovery to finish. */
+    notify_catalog_changed();
 }
 
 pxa_status_t pxa_host_package_catalog_status(void) {

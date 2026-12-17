@@ -69,7 +69,7 @@
 #include "pxa/wasi.h"
 #include "pxa/window.h"
 #include "pxa_host_window_metrics.h"
-#include "pxa_board_api.h"
+#include "pxa/pxa_port.h"
 #include "pxa/wire.h"
 #include "pxa_esp_package_store.h"
 #include "pxa_esp_card_apps.h"
@@ -2605,7 +2605,7 @@ static void release_window_orientation(void) {
     /* A busy display can reject the switch. Retry from lifecycle maintenance
      * even after the guest and its Window service have been destroyed. */
     g_host.window_orientation_restore_pending =
-        !pxa_board_display_set_orientation(PXA_ORIENTATION_SYSTEM);
+        !pxa_port_set_orientation(PXA_ORIENTATION_SYSTEM);
 }
 
 static pxa_status_t apply_guest_window_configuration(
@@ -2614,14 +2614,14 @@ static pxa_status_t apply_guest_window_configuration(
     void *callback_context;
     if (configuration == NULL) return PXA_STATUS_INVALID_ARGUMENT;
     if (foreground) {
-        if (!pxa_board_display_set_orientation(configuration->orientation_preference))
+        if (!pxa_port_set_orientation(configuration->orientation_preference))
             return PXA_STATUS_UNSUPPORTED;
         g_host.window_orientation_foreground = 1;
         g_host.window_orientation_restore_pending = 0;
     } else {
-        pxa_board_display_state_t state;
+        pxa_port_display_t state;
         uint8_t resolved;
-        if (!pxa_board_display_get_state(&state) ||
+        if (!pxa_port_get_display(&state) ||
             !pxa_display_resolve_rotation(state.native_width, state.native_height, 0,
                 state.rotation, configuration->orientation_preference,
                 state.supported_rotations, &resolved)) return PXA_STATUS_UNSUPPORTED;
@@ -2709,8 +2709,8 @@ static int host_window_snapshot(pxa_window_snapshot_t *snapshot) {
     }
     snapshot->focused = 1;
     {
-        pxa_board_display_state_t state;
-        if (pxa_board_display_get_state(&state)) {
+        pxa_port_display_t state;
+        if (pxa_port_get_display(&state)) {
             snapshot->rotation = state.rotation;
             snapshot->supported_rotations = state.supported_rotations;
             snapshot->native_width = state.native_width;
@@ -3180,6 +3180,7 @@ static void native_move_decide(bool approved,uint8_t encoded_choice) {
 }
 
 #include "pxa_host_file_install.inc"
+#include "pxa_host_management.inc"
 
 static pxa_status_t host_cooperate(void *context, pxa_component_t component,
                                    uint64_t deadline_us);
@@ -5265,6 +5266,7 @@ static pxa_status_t host_cooperate(void *context, pxa_component_t component,
             continue;
         }
         switch (command.type) {
+        case PXA_ESP_HOST_CMD_MANAGE: management_execute(command.payload.manage); break;
         case PXA_ESP_HOST_CMD_INSTALL_FILE: native_file_prepare(command.payload.install_file);break;
         case PXA_ESP_HOST_CMD_MOVE_PACKAGE: native_move_prepare(command.payload.identity.identity);break;
         case PXA_ESP_HOST_CMD_MOVE_RESOURCES: native_resources_prepare(command.payload.identity.identity);break;
@@ -5399,6 +5401,9 @@ static void run(void) {
                 (pxa_esp_host_command_type_t)command.type);
             portEXIT_CRITICAL(&g_process_state_lock);
             switch (command.type) {
+            case PXA_ESP_HOST_CMD_MANAGE:
+                management_execute(command.payload.manage);
+                break;
             case PXA_ESP_HOST_CMD_INSTALL_FILE:
                 native_file_prepare(command.payload.install_file);
                 break;
@@ -5604,9 +5609,7 @@ static void *thread_main(void *arg) {
     /* Start after the shell's first frame and reuse the existing internal
      * stack. Catalog readers stay out until discovery has authenticated the
      * homes and resolved duplicate identities. */
-    const pxa_board_port_t *board = pxa_board_current();
-    if (board != NULL && board->prepare_catalog_storage != NULL)
-        board->prepare_catalog_storage(board->context);
+    pxa_port_prepare_catalog_storage();
     const bool catalog_discovered = pxa_esp_package_store_discover();
     if (catalog_discovered) {
         size_t recovered=0,pending=0;
@@ -6096,16 +6099,30 @@ void pxa_esp_host_guest_timers(bool *maintenance, bool *watchdog) {
     *watchdog = esp_timer_is_active(g_host.watchdog_timer);
 }
 
-bool pxa_esp_host_request_install_package_file(const char *source) {
-    if(!g_host.initialized || !source || !source[0] || strlen(source)>=sizeof(((pxa_esp_file_install_t *)0)->source))return false;
-    pxa_esp_host_public_state_t state;public_state_snapshot(&state);if(state.package_active)return false;
-    pxa_native_file_t *job=heap_caps_calloc(1,sizeof(*job),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!job)return false;
-    strcpy(job->file.source,source);
-    pxa_esp_host_command_t command={.type=PXA_ESP_HOST_CMD_INSTALL_FILE};command.payload.install_file=job;
-    if(post_command(&command))return true;
-    native_file_dispose(job);return false;
+pxa_status_t pxa_host_submit_install(const char *source, pxa_host_completion_fn completion,
+                                     void *context) {
+    if (!source || !*source || strlen(source) >= sizeof(((pxa_esp_file_install_t *)0)->source))
+        return PXA_STATUS_INVALID_ARGUMENT;
+    if (!g_host.initialized) return PXA_STATUS_UNAVAILABLE;
+    pxa_esp_host_public_state_t state;
+    public_state_snapshot(&state);
+    if (state.package_active) return PXA_STATUS_BUSY;
+    pxa_native_file_t *job = heap_caps_calloc(1, sizeof(*job), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!job) return PXA_STATUS_RESOURCE_LIMIT;
+    job->completion = completion;
+    job->context = context;
+    strcpy(job->file.source, source);
+    pxa_esp_host_command_t command = {.type = PXA_ESP_HOST_CMD_INSTALL_FILE};
+    command.payload.install_file = job;
+    if (post_command(&command)) return PXA_STATUS_OK;
+    native_file_dispose(job);
+    return PXA_STATUS_BUSY;
 }
+
+bool pxa_esp_host_request_install_package_file(const char *source) {
+    return pxa_host_submit_install(source, NULL, NULL) == PXA_STATUS_OK;
+}
+
 bool pxa_esp_host_request_move_package(const char *identity) {
     if(!g_host.initialized || !identity || !identity[0] || strlen(identity)>=PXA_HOST_COMMAND_MAX_IDENTITY_BYTES)return false;
     pxa_esp_host_public_state_t state;public_state_snapshot(&state);

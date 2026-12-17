@@ -16,13 +16,20 @@ import tempfile
 
 SCHEMA = "pxa-esp-host-sdk-1"
 LOCK_SCHEMA = "pxa-esp-host-sdk-lock-1"
-COMPONENTS = (
-    "pxa", "pxa_system_core", "pxa_system_native", "pxa_system_pxa",
-    "pxa_system_standard", "pxa_system_esp", "pxa_system_renderer_lvgl",
-    "pxa_system_renderer_headless", "pxa_system_reference_ui", "pxa_lvgl_input",
-    "pxa_lvgl_memory", "pxadb", "page_manager",
-    "pxa_render_accel", "pxa_board_api", "pxa_system_clock",
-)
+
+def component_paths(workspace: Path, system: Path) -> dict[str, str]:
+    inventory = json.loads((workspace / "host/esp-idf/components.json").read_text())
+    paths = {}
+    for group in inventory.values():
+        for directory, names in group.items():
+            for name in names:
+                path = str(relative_path(f"{directory}/{name}"))
+                source = (system / path.removeprefix("deps/pxa-system/")
+                          if path.startswith("deps/pxa-system/") else workspace / path)
+                if name in paths or not (source / "CMakeLists.txt").is_file():
+                    raise ValueError(f"Duplicate or missing SDK component: {path}")
+                paths[name] = path
+    return paths
 
 
 def digest(data: bytes) -> str:
@@ -115,6 +122,9 @@ def install(lock_path: Path, archive_path: Path | None, destination: Path | None
 def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple[Path, Path]:
     workspace_commit = require_clean(workspace)
     system_commit = require_clean(system)
+    if git(workspace, "ls-tree", "HEAD", "deps/pxa-system").split()[2] != system_commit:
+        raise ValueError("Workspace and pxa-system commit differ")
+    components = component_paths(workspace, system)
     version = (system / "VERSION").read_text().strip()
     wamr_config = json.loads((system / "config/wamr.json").read_text())
     pins = {}
@@ -134,7 +144,10 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
         raise ValueError(f"Refusing to overwrite an immutable SDK archive: {archive_path}")
     with tempfile.TemporaryDirectory(prefix="pxa-host-sdk-") as temporary:
         root = Path(temporary)
-        export_git(workspace, root, [*(f"firmware/components/{name}" for name in COMPONENTS),
+        export_git(workspace, root, [*(path for path in components.values()
+                                        if path.startswith("firmware/")),
+                                    "host/esp-idf", "firmware/cmake/bluetooth", "firmware/components/lz4",
+                                    "cmake/pxa.cmake",
                                     "tools/host-sdk", "tools/audit-codec-memory.py",
                                     "tools/test-audit-codec-memory.py", "cmake/pxa_host_sdk.cmake",
                                     "docs/pxa-esp-host-sdk.zh-CN.md"])
@@ -165,7 +178,7 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
                    "wamr": pins["wamr"], "page_manager": pins["ui/backends/lvgl/page_manager"]}
         manifest = {"schema": SCHEMA, "version": kit_version, "pxa_version": version,
                     "engine_abi": wamr_config["engine_abi"], "sources": sources,
-                    "components": list(COMPONENTS), "files": files}
+                    "components": list(components), "component_paths": components, "files": files}
         manifest_data = json_bytes(manifest)
         (root / "host-sdk.json").write_bytes(manifest_data)
         verify(root)

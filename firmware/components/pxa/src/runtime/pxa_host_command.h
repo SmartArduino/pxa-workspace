@@ -39,6 +39,7 @@ typedef enum {
     PXA_ESP_HOST_CMD_MOVE_PACKAGE,
     PXA_ESP_HOST_CMD_INSTALL_FILE,
     PXA_ESP_HOST_CMD_MOVE_RESOURCES,
+    PXA_ESP_HOST_CMD_MANAGE,
 } pxa_esp_host_command_type_t;
 
 typedef struct {
@@ -150,6 +151,7 @@ typedef union {
     pxa_host_store_install_command_t store_install;
     void *move_data;
     void *install_file;
+    void *manage;
 } pxa_esp_host_command_payload_t;
 
 typedef struct {

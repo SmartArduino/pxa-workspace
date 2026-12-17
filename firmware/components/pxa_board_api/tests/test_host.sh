@@ -9,7 +9,7 @@ for autostart in 0 1; do
   -DCONFIG_PXADB_AUTOSTART="$autostart" \
   -ffunction-sections -fdata-sections -Wl,--gc-sections \
   -fsanitize=address,undefined -fno-omit-frame-pointer \
-  -I"$tests_dir/stubs" -I"$tests_dir/../include" \
+  -I"$project_dir/host/esp-idf/components/pxa_port/include" -I"$tests_dir/stubs" -I"$tests_dir/../include" \
   -I"$project_dir/deps/pxa-system/libpxa/include" \
   -I"$project_dir/firmware/components/pxa_bluetooth/include" \
   -I"$project_dir/firmware/components/pxa_system_clock/include" \

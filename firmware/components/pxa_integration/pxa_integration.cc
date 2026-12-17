@@ -39,6 +39,8 @@
 #include <pxa/version.h>
 #include <pxadb/pxadb_service.h>
 #include <pxsys/esp_pxa_bridge.h>
+#include <pxa/pxa_embed_system.h>
+#include <pxa/pxa_embed.h>
 #include <pxsys/lvgl_renderer.h>
 #include <pxsys/reference_layout.h>
 #include <pxsys/reference_lvgl.h>
@@ -935,46 +937,6 @@ bool ForgetSavedWifi(void*, const char* ssid) {
     return pxa_wifi::Manager::GetInstance().Forget(ssid);
 }
 
-pxa_status_t PrimaryVolumeSpace(void*,const char*,uint64_t* total,uint64_t* free_bytes,uint8_t* known) {
-    size_t capacity=0,used=0;
-    *known=0;
-    if(esp_littlefs_info(CONFIG_PXA_STORAGE_PARTITION_LABEL,&capacity,&used)!=ESP_OK || used>capacity)
-        return PXA_STATUS_IO_ERROR;
-    *total=capacity;*free_bytes=capacity-used;
-    *known=PXA_VOLUME_TOTAL_KNOWN|PXA_VOLUME_FREE_KNOWN;
-    return PXA_STATUS_OK;
-}
-
-void RegisterPrimaryVolume() {
-    uint8_t physical_id[32]={};
-    const auto* partition=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-        ESP_PARTITION_SUBTYPE_DATA_LITTLEFS,CONFIG_PXA_STORAGE_PARTITION_LABEL);
-    if(!partition || !partition->erase_size)return;
-    if(esp_efuse_mac_get_default(physical_id)!=ESP_OK) {
-        ESP_LOGW(kTag,"Primary volume device identity unavailable");return;
-    }
-    std::memcpy(physical_id+6,"onboard-spi-flash",16);
-    pxa_esp_storage_volume_config_t config={};
-    config.struct_size=sizeof(config);config.mount_path=CONFIG_PXA_MOUNT_POINT;
-    config.name="Internal storage";config.device_identity=physical_id;
-    config.device_identity_bytes=sizeof(physical_id);
-    config.capabilities=PXA_VOLUME_READ|PXA_VOLUME_WRITE|PXA_VOLUME_RANDOM_READ|
-        PXA_VOLUME_INSTALLABLE|PXA_VOLUME_PRIVATE_NATIVE;
-    config.max_file_bytes=INT32_MAX;config.allocation_unit=partition->erase_size;
-    config.link_free=1;config.query_space=PrimaryVolumeSpace;
-    // LittleFS returns its mounted geometry directly when used_bytes is null.
-    // Counting used blocks walks the filesystem, so leave that to query_space.
-    size_t capacity = 0;
-    if (esp_littlefs_info(CONFIG_PXA_STORAGE_PARTITION_LABEL, &capacity, nullptr) == ESP_OK) {
-        config.total_bytes = capacity;
-        config.space_known = PXA_VOLUME_TOTAL_KNOWN;
-    }
-    uint64_t epoch=0;
-    const auto status=pxa_esp_storage_register_volume_cached(&config,&epoch);
-    if(status!=PXA_STATUS_OK)
-        ESP_LOGW(kTag,"Primary volume registration: %ld; existing storage is preserved",long(status));
-}
-
 #if defined(CONFIG_PXA_STORAGE_GROW_ON_MOUNT) && defined(CONFIG_PXA_STORAGE_FORMAT_IF_MOUNT_FAILED)
 bool IsErasedPxaPartition(const esp_partition_t* partition) {
     uint8_t bytes[1024];
@@ -1029,7 +991,9 @@ bool MountPxaStorage() {
 #endif
     if (result == ESP_OK || (result == ESP_ERR_INVALID_STATE &&
                             esp_littlefs_mounted(CONFIG_PXA_STORAGE_PARTITION_LABEL))) {
-        RegisterPrimaryVolume();
+        const auto status = pxa_embed_register_littlefs();
+        if (status != PXA_STATUS_OK)
+            ESP_LOGW(kTag, "Primary volume registration failed (%ld), preserving storage", long(status));
         return true;
     }
     ESP_LOGW(kTag, "Cannot mount PXA storage '%s' at '%s': %s",
@@ -2009,7 +1973,7 @@ bool CreateSystem(const pxa_board_port_t* board,
     bridge_config.task_destroyed = [](pxsys_instance_ref_t instance) {
         pxsys_reference_lvgl_task_destroyed(g_reference_ui, instance);
     };
-    status = pxsys_esp_pxa_bridge_create(&bridge_config, &g_bridge);
+    status = pxa_embed_attach_system(&bridge_config, &g_bridge);
     if (status != PXSYS_STATUS_OK) {
         ESP_LOGE(kTag, "PXA bridge failed: %s", pxsys_status_name(status));
         return false;
@@ -2477,7 +2441,7 @@ extern "C" void pxa_integration_stop(void) {
         g_reference_ui_viewport = nullptr;
     }
     if (g_bridge != nullptr) {
-        (void)pxsys_esp_pxa_bridge_destroy(g_bridge);
+        (void)pxa_embed_detach_system(g_bridge);
         g_bridge = nullptr;
     }
     if (g_system != nullptr) {

@@ -35,14 +35,10 @@ set(IDF_TARGET "${PXA_BOARD_TARGET}" CACHE STRING "ESP-IDF target" FORCE)
 
 add_compile_options(-Wno-missing-field-initializers)
 
-include("${PXSYS_ROOT}/cmake/PxaWamrSource.cmake")
-set(pxa_wamr_source "${CMAKE_BINARY_DIR}/pxa-wamr-source/wamr")
-pxa_prepare_wamr_source("${PXSYS_ROOT}/wamr" "${pxa_wamr_source}" esp-idf)
-# Board components are selected before ESP-IDF discovers components.  This is
-# intentionally a CMake choice rather than a global CONFIG_BOARD_TYPE choice.
-list(APPEND EXTRA_COMPONENT_DIRS
-    "${CMAKE_CURRENT_LIST_DIR}/boards/${PXA_BOARD}"
-    "${pxa_wamr_source}")
+get_filename_component(pxa_workspace "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+include("${pxa_workspace}/host/esp-idf/cmake/components.cmake")
+pxa_collect_idf_components(pxa_components "${pxa_workspace}" "${PXSYS_ROOT}" PRODUCT)
+list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/boards/${PXA_BOARD}" ${pxa_components})
 
 set(SDKCONFIG_DEFAULTS
     "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults"

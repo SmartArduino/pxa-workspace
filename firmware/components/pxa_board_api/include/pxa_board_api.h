@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include <lvgl.h>
+#include <pxa/pxa_port.h>
 #include <pxsys/reference_lvgl.h>
 #include <pxsys/standard_system.h>
 #include <pxa_system_clock.h>
@@ -64,10 +65,7 @@ typedef struct {
     bool (*wake_for_gamepad)(void* context);
 } pxa_board_port_t;
 
-typedef struct {
-    uint32_t native_width, native_height;
-    uint8_t rotation, supported_rotations;
-} pxa_board_display_state_t;
+typedef pxa_port_display_t pxa_board_display_state_t;
 bool pxa_board_display_get_state(pxa_board_display_state_t* output);
 bool pxa_board_display_set_orientation(uint8_t preference);
 void pxa_board_display_attach_system(pxsys_standard_system_t* system);

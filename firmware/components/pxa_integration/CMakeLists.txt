@@ -19,7 +19,7 @@ endif()
 idf_component_register(SRCS "pxa_integration.cc" "pxa_screenshot.cc" ${system_ui_bitmap_sources}
     EMBED_FILES ${system_ui_bitmap_assets}
     INCLUDE_DIRS "include"
-    REQUIRES esp_app_format esp_timer joltwallet__littlefs lvgl nvs_flash pxa
+    REQUIRES pxa_embed esp_app_format esp_timer joltwallet__littlefs lvgl nvs_flash pxa
              pxa_board_api pxa_system_esp pxa_system_reference_ui
              pxa_system_renderer_lvgl pxa_system_standard
              espressif__esp_lvgl_port pxadb pxa_wifi

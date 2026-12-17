@@ -1,0 +1,20 @@
+{
+  "common": {
+    "host/esp-idf/components": ["pxa_port", "pxa_embed"],
+    "firmware/components": ["pxa", "pxa_system_esp", "pxa_lvgl_input", "pxa_render_accel"],
+    "deps/pxa-system/platforms/esp-idf/components": [
+      "pxa_system_core", "pxa_system_native", "pxa_system_pxa",
+      "pxa_system_standard", "pxa_system_renderer_lvgl", "pxa_lvgl_ime"
+    ]
+  },
+  "product": {
+    "host/esp-idf/components": ["pxa_product"],
+    "firmware/components": [
+      "pxa_integration", "pxa_board_api", "pxa_board_common", "pxa_bluetooth",
+      "pxa_wifi", "pxa_system_clock", "pxa_lvgl_memory", "pxadb"
+    ],
+    "deps/pxa-system/platforms/esp-idf/components": [
+      "pxa_system_reference_ui", "pxa_system_renderer_headless", "page_manager"
+    ]
+  }
+}

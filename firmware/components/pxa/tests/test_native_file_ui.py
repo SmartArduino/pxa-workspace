@@ -83,23 +83,30 @@ pxa_status_t pxa_esp_file_install_commit(pxa_esp_file_install_t *file,size_t app
     ++committed;++reserved;file->placement.plan.reserved=1;return commit_status;
 }
 // PRODUCTION
-static pxa_native_file_t *job() {auto *p=static_cast<pxa_native_file_t*>(calloc(1,sizeof(pxa_native_file_t)));assert(p);strcpy(p->file.source,"/sd/package.pxa");return p;}
+static unsigned submitted, completed;
+static pxa_status_t outcome;
+static void finish(void *context, pxa_status_t status) {
+    assert(context == &outcome && completed < submitted);
+    ++completed;
+    outcome=status;
+}
+static pxa_native_file_t *job() {auto *p=static_cast<pxa_native_file_t*>(calloc(1,sizeof(pxa_native_file_t)));assert(p);++submitted;p->completion=finish;p->context=&outcome;strcpy(p->file.source,"/sd/package.pxa");return p;}
 int main() {
-    g_host.cooperative_active=true;native_file_prepare(job());assert(!prepared && !refs);g_host.cooperative_active=false;
+    g_host.cooperative_active=true;native_file_prepare(job());assert(!prepared && !refs && outcome==PXA_STATUS_BUSY);g_host.cooperative_active=false;
     g_host.shutdown_complete=true;native_file_prepare(job());assert(!prepared);g_host.shutdown_complete=false;
     prepare_progress_ok=false;native_file_prepare(job());assert(!prepared && !g_native_file && !modal);prepare_progress_ok=true;
     native_file_prepare(job());assert(g_native_file && refs==1 && modal==1 && posted.selected==1 && posted.media_count==2);
     assert(posted.volumes[0].free_known && posted.volumes[0].free_bytes==2750);
     assert(posted.media_volumes[0].free_known && posted.media_volumes[0].free_bytes==2750);
-    auto first=posted.prompt_id;native_file_decide(false,0);assert(!g_native_file && !refs && !modal && !committed);
+    auto first=posted.prompt_id;native_file_decide(false,0);assert(!g_native_file && !refs && !modal && !committed && outcome==PXA_STATUS_CANCELLED);
     native_file_prepare(job());assert(posted.prompt_id>first);native_file_decide(true,0);
-    assert(committed==1 && last_app==1 && last_media==0 && !refs && !reserved && !modal && !g_native_file);
+    assert(outcome==PXA_STATUS_OK && committed==1 && last_app==1 && last_media==0 && !refs && !reserved && !modal && !g_native_file);
     resource_mode=true;native_file_prepare(job());assert(posted.resources_only && !posted.media_count && posted.count==2);
     native_file_decide(true,1);assert(committed==2 && last_app==0 && last_media==0 && !refs && !reserved);
     resource_mode=false;native_file_prepare(job());native_file_prepare(job());assert(refs==1);native_file_cancel();assert(!refs);
     post_ok=false;native_file_prepare(job());assert(!g_native_file && !refs && !modal);post_ok=true;
     allocation_ok=false;native_file_prepare(job());assert(!g_native_file && !refs && !modal);allocation_ok=true;
-    prepare_status=PXA_STATUS_DENIED;native_file_prepare(job());assert(!g_native_file && !refs);prepare_status=0;
+    prepare_status=PXA_STATUS_DENIED;native_file_prepare(job());assert(!g_native_file && !refs && outcome==PXA_STATUS_DENIED);prepare_status=0;
     native_file_prepare(job());strcpy(g_host.activation.active_identity,"other");native_file_decide(true,0);
     assert(!g_native_file && !refs && committed==2);g_host.activation={};
     progress_ok=false;native_file_prepare(job());native_file_decide(true,0);
@@ -110,7 +117,7 @@ int main() {
     refreshed_pair_fits=false;native_file_prepare(job());
     assert(g_native_file && !posted.media_fit[0] && !posted.media_fit[1]);
     native_file_decide(false,0);assert(!refs && !reserved && !modal);
-    assert(closed>=prepared && toasts && notified && dismissed);
+    assert(completed==submitted && closed>=prepared && toasts && notified && dismissed);
     puts("Native Files owner: cancel, app/media selection, resources-only, stale activation, shutdown/cooperate rejection, allocation/post failures, reservation/source cleanup passed");
 }
 '''

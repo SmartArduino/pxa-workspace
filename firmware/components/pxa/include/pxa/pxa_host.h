@@ -214,6 +214,16 @@ bool pxa_host_install_package_file(const char *source_path);
 /* Queue a system-owned local install confirmation; performs no file I/O on
  * the caller/UI thread. true means accepted, not committed. */
 bool pxa_host_request_install_package_file(const char *source_path);
+/* Invoked once on the runtime owner after a successful enqueue. Never do
+ * blocking work here. A rejected submission does not invoke completion. */
+typedef void (*pxa_host_completion_fn)(void *context, pxa_status_t result);
+pxa_status_t pxa_host_submit_install(const char *path, pxa_host_completion_fn completion,
+                                     void *context);
+/* A copied catalog entry identifies the exact installation. A non-null
+ * permission index requests a grant change instead of an app action. */
+pxa_status_t pxa_host_submit_management(const pxa_host_package_info_t *package,
+    pxa_host_app_action_t action, const size_t *permission, bool granted,
+    pxa_host_completion_fn completion, void *context);
 bool pxa_host_install_package_file_for_identity(const char *,const uint8_t[32],const char *);
 /* Epoch 0 uses the Host default placement, retaining an existing app volume. */
 int32_t pxa_host_install_package_file_on_volume(const char *,uint64_t mount_epoch);

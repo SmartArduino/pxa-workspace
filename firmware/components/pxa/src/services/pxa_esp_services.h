@@ -28,11 +28,8 @@
 #include "pxa/ui.h"
 #include "pxa/window.h"
 
-#ifdef ESP_PLATFORM
-#include "pxa_bluetooth.h"
 #if PXA_GUEST_BLUETOOTH
 #include "pxa/pxa_esp_bluetooth.h"
-#endif
 #endif
 #include "pxa_esp_net.h"
 #include "pxa_esp_fs_roots.h"

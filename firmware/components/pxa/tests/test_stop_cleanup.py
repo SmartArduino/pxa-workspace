@@ -61,7 +61,7 @@ unsigned live, notifications, closed_storage, resources_retired, worker_notifica
 bool defer_storage, start_in_callback, new_work;
 unsigned rotation, orientation_calls;
 bool display_busy;
-static bool pxa_board_display_set_orientation(uint8_t preference) {
+static bool pxa_port_set_orientation(uint8_t preference) {
     assert(preference==PXA_ORIENTATION_SYSTEM);
     ++orientation_calls;
     if (display_busy) return false;

@@ -93,6 +93,16 @@ static void load_performance_settings(void) {
     nvs_close(handle);
 }
 
+static bool get_display(void *context, pxa_port_display_t *output) {
+    (void)context;
+    return pxa_board_display_get_state(output);
+}
+
+static bool set_orientation(void *context, uint8_t preference) {
+    (void)context;
+    return pxa_board_display_set_orientation(preference);
+}
+
 bool pxa_board_register(const pxa_board_port_t* port) {
     if (port == NULL || port->struct_size != sizeof(*port) ||
         port->initialize == NULL || port->display == NULL ||
@@ -102,6 +112,14 @@ bool pxa_board_register(const pxa_board_port_t* port) {
     }
     if (g_board_port != NULL && g_board_port != port)
         return false;
+    const pxa_port_t host_port = {
+        .struct_size = sizeof(host_port),
+        .context = port->context,
+        .get_display = get_display,
+        .set_orientation = set_orientation,
+        .prepare_catalog_storage = port->prepare_catalog_storage,
+    };
+    if (!pxa_port_register(&host_port)) return false;
     g_board_port = port;
     return true;
 }

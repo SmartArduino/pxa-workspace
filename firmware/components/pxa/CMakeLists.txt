@@ -184,8 +184,8 @@ set(PXA_PRIV_REQUIRES
     log
     pthread
     freertos)
-list(APPEND PXA_PRIV_REQUIRES lz4)
-set(PXA_REQUIRES lvgl esp_timer esp_mm pxa_render_accel pxa_board_api)
+list(APPEND PXA_PRIV_REQUIRES lz4 pxa_lvgl_ime)
+set(PXA_REQUIRES lvgl esp_timer esp_mm pxa_render_accel pxa_port)
 # CMake treats <CONFIG>_LOCATION as an imported target location property.
 # Keep the public option name, but use a regular boolean build property.
 idf_build_get_property(PXA_WIFI_LOCATION_ENABLED PXA_WIFI_LOCATION_ENABLED)
@@ -239,6 +239,11 @@ idf_component_register(
     PRIV_REQUIRES ${PXA_PRIV_REQUIRES}
     LDFRAGMENTS ${PXA_LINKER_FRAGMENTS}
 )
+# The product opts into the guest adapter only when it supplies a radio.
+idf_build_get_property(pxa_bluetooth_provider PXA_BLUETOOTH_PROVIDER)
+if(pxa_bluetooth_provider AND CONFIG_PXA_ENABLE_PERMISSIONS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_GUEST_BLUETOOTH=1)
+endif()
 if(CONFIG_PXA_NATIVE_EMULATOR_PROBE)
     include("${CMAKE_CURRENT_LIST_DIR}/native_emulator.cmake")
 endif()

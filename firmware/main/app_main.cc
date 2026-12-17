@@ -12,7 +12,7 @@
 
 #include "pxa_board.h"
 #include "pxa_board_api.h"
-#include "pxa_integration.h"
+#include "pxa/pxa_product.h"
 #include <pxa/pxa_esp_system_font.h>
 #include <pxa/pxa_esp_security.h>
 #include "sdkconfig.h"
@@ -72,7 +72,7 @@ extern "C" void app_main(void) {
     profile.display_scheme = PXSYS_COLOR_SCHEME_DARK;
     profile.mount_storage = true;
 
-    if (!pxa_integration_start(&profile)) {
+    if (!pxa_product_start(&profile, pxa_board_current())) {
         ESP_LOGE(kTag, "PXA integration did not start");
         return;
     }

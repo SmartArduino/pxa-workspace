@@ -151,9 +151,10 @@ def main():
     directory=Path(__file__).resolve().parent
     integration=(directory.parent/'pxa_integration.cc').read_text()
     source=FIXTURE.replace('// PRODUCTION_MOUNT',function(integration,'bool MountPxaStorage('))
-    source=source.replace('// PRODUCTION_REGISTER',function(integration,'pxa_status_t PrimaryVolumeSpace(')
-                          +'\n'+function(integration,'void RegisterPrimaryVolume('))
     project=directory.parents[3]
+    storage=(project/'host/esp-idf/components/pxa_embed/storage.c').read_text()
+    source=source.replace('// PRODUCTION_REGISTER',function(storage,'static pxa_status_t primary_space(')
+                          +'\n'+function(storage,'pxa_status_t pxa_embed_register_littlefs('))
     with tempfile.TemporaryDirectory(prefix='pxa-storage-startup-') as temporary:
         root=Path(temporary);unit=root/'startup.cpp';output=root/'startup'
         board=(project/'firmware/boards/espp4-a/src/espp4_a_board.cc').read_text()
