@@ -64,12 +64,20 @@ class Monitor:
             self.client.pump_logs()
             time.sleep(.01)
 
-    def check_active(self, active):
-        rows = {f.payload.split("\t")[0]: f.payload
-                for f in self.client.request("PACKAGES", timeout=15) if f.kind == "PKG"}
-        require("installed=1" in rows.get(self.identity, ""), "probe not installed")
-        require({k for k, v in rows.items() if "active=1" in v} ==
-                ({self.identity} if active else set()), "unexpected active package")
+    def check_active(self, active, *, transition=False):
+        # PACKAGE run/stop acknowledges a request, not the lifecycle event.
+        # Never wait through another app taking the foreground.
+        deadline = time.monotonic() + (10 if transition else 0)
+        while True:
+            rows = {f.payload.split("\t")[0]: f.payload
+                    for f in self.client.request("PACKAGES", timeout=15) if f.kind == "PKG"}
+            require("installed=1" in rows.get(self.identity, ""), "probe not installed")
+            running = {k for k, v in rows.items() if "active=1" in v}
+            require(not running - {self.identity}, "unexpected active package")
+            if bool(running) == active:
+                return
+            require(time.monotonic() < deadline, "probe did not reach the expected state")
+            self.pump(.15)
 
     def properties(self, command):
         result = {}
@@ -146,14 +154,22 @@ class Monitor:
             self.client.request("PACKAGE run " + self.identity, timeout=20)
             running = True
             self.pump(self.args.settle)
-            self.check_active(True)
+            self.check_active(True, transition=True)
+            self.pump(.15)
             counts, observer = self.stop_probe()
+            # A remote launch is not user activity. Touch only the verified
+            # running probe after the measurement so idle lock cannot cover
+            # subsequent cycles. Keep the product's sleep settings intact.
+            x, y = int(self.info["width"]) // 2, int(self.info["height"]) // 2
+            require(x >= 40 and y >= 40, "screen too small for the input workload")
+            self.client.request(f"INPUT TAP {x} {y}")
+            self.client.request("INPUT SYNC")
         finally:
             self.client.request("PERF CLEAR")
             if running:
                 self.client.request("PACKAGE stop " + self.identity, timeout=20)
         self.pump(self.args.settle)
-        self.check_active(False)
+        self.check_active(False, transition=True)
         return {"request_to_first_us": counts["first_us"], "observer": observer,
                 "memory": self.memory()}
 
