@@ -52,6 +52,16 @@ static bool start_pxa(void) {
     return pxa_product_start(&product, &board);
 }
 #else
+#ifdef EXAMPLE_EMBED
+/* Replace this one-file inbox with the product picker. The native installer
+ * still verifies the package and prompts for approval before committing. */
+static void select_file(void *context) {
+    (void)context;
+    pxa_operation_id_t id;
+    pxa_status_t status = pxa_apps_install_file(CONFIG_PXA_MOUNT_POINT "/inbox/example.pxa", &id);
+    if (status != PXA_STATUS_OK) ESP_LOGW("example", "Install rejected (%ld)", (long)status);
+}
+#endif
 #ifdef EXAMPLE_CUSTOM
 static void update_count(void *label, const pxa_apps_event_t *event) {
     if (event && event->type != PXA_APPS_CATALOG) return;
@@ -71,6 +81,9 @@ static bool start_pxa(void) {
     const pxa_port_t port = {.struct_size = sizeof(port), .width = WIDTH, .height = HEIGHT};
     pxa_embed_config_t config = PXA_EMBED_CONFIG_INIT();
     config.port = &port;
+#ifdef EXAMPLE_EMBED
+    config.select_file = select_file;
+#endif
     if (pxa_embed_start(&config) != PXA_STATUS_OK) return false;
     lv_lock();
 #ifdef EXAMPLE_CUSTOM

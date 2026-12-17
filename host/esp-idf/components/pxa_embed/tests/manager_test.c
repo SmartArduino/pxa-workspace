@@ -75,22 +75,19 @@ pxa_status_t pxa_apps_stop(const char *identity, pxa_operation_id_t *id)
     return PXA_STATUS_OK;
 }
 
-pxa_status_t pxa_apps_manage(const char *identity, pxa_host_app_action_t action,
-                             pxa_operation_id_t *id)
+pxa_status_t pxa_apps_manage_snapshot(const pxa_host_package_info_t *row,
+    pxa_host_app_action_t action, const size_t *index, bool request, pxa_operation_id_t *id)
 {
-    assert(strcmp(identity, "publisher:app5") == 0);
-    ++manages;
-    manage_action = action;
-    *id = ++operation;
-    return PXA_STATUS_OK;
-}
-
-pxa_status_t pxa_apps_set_permission(const char *identity, size_t index, bool request,
-                                     pxa_operation_id_t *id)
-{
-    assert(strcmp(identity, "publisher:app5") == 0 && request);
-    permission_index = index;
-    ++writes;
+    assert(row && !strcmp(row->id, "publisher:app5"));
+    assert(row->mount_epoch == epoch && row->metadata_revision == revision);
+    if (index) {
+        assert(request);
+        permission_index = *index;
+        ++writes;
+    } else {
+        ++manages;
+        manage_action = action;
+    }
     *id = ++operation;
     return PXA_STATUS_OK;
 }

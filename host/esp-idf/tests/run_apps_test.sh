@@ -16,6 +16,12 @@ component="$workspace/host/esp-idf/components/pxa_embed"
 system="$workspace/deps/pxa-system"
 read -r -a desktop_libs <<< "$(pkg-config --libs sdl2 freetype2)"
 mkdir -p "$build_dir"
+port="$workspace/host/esp-idf/components/pxa_port"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror -g \
+    -I"$port/include" -I"$system/libpxa/include" \
+    "$port/pxa_port.c" "$test_dir/port_test.c" -o "$build_dir/port-test"
+"$build_dir/port-test"
+"$build_dir/port-test" dynamic
 
 "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror -g \
     -DESP_PLATFORM -DLV_KCONFIG_IGNORE \

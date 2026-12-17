@@ -71,6 +71,8 @@ build_and_run maintenance \
   -I"$component_dir/src/runtime" "$tests_dir/pxa_host_maintenance_test.c"
 build_and_run main_loop \
   "${adapter_includes[@]}" "$tests_dir/pxa_host_main_loop_test.c"
+build_and_run management -DESP_PLATFORM=1 -DCONFIG_PXA_ENABLED=1 \
+  "${adapter_includes[@]}" "$tests_dir/pxa_host_management_test.c"
 build_and_run window_metrics \
   "${adapter_includes[@]}" "$tests_dir/pxa_host_window_metrics_test.c"
 build_and_run container_fetch \

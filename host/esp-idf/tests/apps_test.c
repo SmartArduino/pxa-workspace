@@ -75,6 +75,8 @@ pxsys_instance_ref_t pxsys_instance_ref_invalid(void)
 
 pxa_status_t pxa_host_package_catalog_status(void) { return catalog_status; }
 
+size_t pxa_host_package_count(void) { return PACKAGE_COUNT; }
+
 size_t pxa_host_visit_packages(bool input_methods_only, size_t capacity,
                                pxa_host_package_visitor_fn visit, void *context)
 {
@@ -349,6 +351,14 @@ static void test_tasks(void)
 static void test_host_operations(void)
 {
     pxa_operation_id_t id, next;
+    pxa_host_package_info_t stale = catalog[1];
+    ++stale.metadata_revision;
+    assert(pxa_apps_manage_snapshot(&stale, PXA_HOST_APP_ACTION_UNINSTALL, NULL, false, &id)
+           == PXA_STATUS_BAD_STATE && !id && !manage_calls);
+    stale = catalog[1];
+    ++stale.mount_epoch;
+    assert(pxa_apps_manage_snapshot(&stale, PXA_HOST_APP_ACTION_ARCHIVE, NULL, false, &id)
+           == PXA_STATUS_BAD_STATE && !id && !manage_calls);
     pxa_status_t result;
     submit_status = PXA_STATUS_IO_ERROR;
     assert(pxa_apps_install_file("/apps/test.pxa", &id) == PXA_STATUS_IO_ERROR && id == 0);
@@ -445,7 +455,7 @@ int main(void)
     test_query_and_subscriptions();
     test_tasks();
     test_host_operations();
-    assert(completion_events == 18);
+    assert(completion_events == 19);
     test_unbind();
     lv_deinit();
     puts("apps_test passed");

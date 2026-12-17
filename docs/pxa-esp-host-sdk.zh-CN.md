@@ -14,39 +14,116 @@ LVGL 输入同步、渲染辅助、通用板级 API、时钟服务和 PXADB。�
 Host 集成包使用 `<PXA发行号>+idf.<修订>`；不同 ESP 适配修订可使用同一固定核心。
 这不会改变 Core/Service/AOT 的运行兼容规则，不要求 App SDK 与固件发行号相等。
 
-包依赖产品已有 ESP-IDF、LVGL 9、LittleFS、LZ4、mbedTLS 及 ESP Audio Codec。
+产品提供 ESP-IDF、LVGL 9、LittleFS、FreeType、mbedTLS 及 ESP Audio Codec。包内提供 LZ4 组件。
 按实际产品锁定 ESP-IDF 和组件依赖；包内不会附带第二份 LVGL 或初始化硬件。
 
-## 快速接入
+## 选择入口
+
+| 项目 | CMake 导入 | 业务组件依赖 | 生命周期 |
+| --- | --- | --- | --- |
+| 已有 LVGL 产品，需要管理页 | `pxa_sdk_import(MODE EMBED MANAGER ON)` | `pxa_embed` | 产品持有显示、输入、时钟、存储与导航 |
+| 自绘应用列表 | `pxa_sdk_import(MODE EMBED MANAGER OFF)` | `pxa_embed` | 产品订阅事件，按需读取目录 |
+| 新板或独立桌面 | `pxa_sdk_import(MODE PRODUCT)` | `pxa_product` | 板级端口提供硬件，产品入口启动参考桌面 |
+
+`EMBED` 默认启用管理页，关闭内置音频输出。它不注册参考桌面、板级 API、系统时钟、
+蓝牙提供者或 PXADB。网络等基础服务仍会引入部分 IDF 驱动。关闭管理页后，其源文件
+不参加编译，调用挂载接口返回 `PXA_STATUS_UNSUPPORTED`。
+
+## 安装和构建
+
+将交付的锁和归档放在产品根目录，复制配套的 `tools/host-sdk/pxa_host_sdk.py`
+及 `cmake/pxa.cmake`，执行以下命令。
 
 ```sh
-python3 scripts/pxa_host_sdk.py install --lock pxa-host-sdk.lock.json
+python3 tools/host-sdk/pxa_host_sdk.py install --lock pxa-host-sdk.lock.json
 ```
 
-在项目根 CMake 的 `project.cmake` 之前包括安装目录的
-`cmake/pxa_host_sdk.cmake`，在它之后、`project()` 之前调用
-`pxa_host_sdk_configure()`。安装目录从锁读取，不维护第二个版本常量。
+在产品根 CMake 使用以下顺序。项目已有其他组件目录时保留其设置。
 
 ```cmake
-file(READ "${CMAKE_CURRENT_LIST_DIR}/pxa-host-sdk.lock.json" pxa_lock)
-string(JSON pxa_sdk_dir GET "${pxa_lock}" install_dir)
-set(PXA_HOST_SDK_UI_BACKEND app_pages CACHE STRING "" FORCE)
-set(PXA_HOST_SDK_BUILTIN_AUDIO OFF CACHE BOOL "" FORCE)
-include("${CMAKE_CURRENT_LIST_DIR}/${pxa_sdk_dir}/cmake/pxa_host_sdk.cmake")
+cmake_minimum_required(VERSION 3.20)
+include(cmake/pxa.cmake)
+pxa_sdk_import(MODE EMBED MANAGER ON)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-pxa_host_sdk_configure()
+pxa_sdk_configure()
 project(my_product)
 ```
 
-已有 `app_pages` 产品采用 `app_pages` 后端；其他产品采用 `standalone`，或后续扩展
-公开的 UI provider。SDK 不自动创建 PXA System 桌面。保留产品自身的组合入口，
-只创建一次 System、LVGL display、触摸路由及音频输出。
-依赖 `pxa_lvgl_input` 以启用输入读取同步；不创建额外任务、缓存或互斥锁。
+业务组件声明 `PRIV_REQUIRES pxa_embed`。按
+`host/esp-idf/examples/consumer/main/idf_component.yml` 及 `sdkconfig.defaults`
+核对已有依赖和配置。开启 PXA、LVGL 9 的 FreeRTOS 锁、FreeType 和所需字体。
+使用项目自己的分区表、显示和内存参数。产品已有 LZ4 组件时可在导入前设
+`PXA_HOST_SDK_EXTERNAL_LZ4=ON`。旧系统仍可直接引入 `cmake/pxa_host_sdk.cmake`
+并调用 `pxa_host_sdk_configure()`，已有 `app_pages` 工程保留原后端设置。
 
-产品适配应使用 `pxa/pxa_host.h`、`pxa/pxa_esp_surface.h` 及
-`pxsys/esp_pxa_bridge.h` 等公开接口；不得包含 Host 的 `src/` 私有头。
-窗口安全区、DPI、圆角与旋转来自产品显示配置。系统弹窗须正确通知覆盖状态，
-前后台与关机路径须通知 Host，防止隐藏游戏持续运行或丢失保存机会。
+## 嵌入现有 LVGL 页面
+
+1. 产品初始化 NVS。需要设备记录密钥时，先调用 `pxa_esp_security_initialize_early()`，
+   再初始化射频、ADC 和 I²S。处理失败时保留原 NVS 内容。
+2. 产品创建默认 display、输入设备和唯一的 LVGL 时钟与事件循环。保留原有 DMA 和刷屏回调。
+   SDK 通过 `pxa_lvgl_input` 为事件唤醒路径串行化输入读取。确保 LVGL 互斥锁已启用。
+3. 将已挂载的 LittleFS 注册给 Host。分区标签、挂载点必须与产品配置一致。
+   使用其他卷时由产品调用 `pxa_esp_storage_register_volume()`，跳过 LittleFS 帮助函数。
+4. 在没有持有显示锁时启动一次 Host。管理页、返回键和应用 API 均在 LVGL 所属线程调用。
+
+```c
+#include "pxa/pxa_embed.h"
+
+pxa_status_t start_apps(uint32_t width, uint32_t height) {
+    pxa_status_t status = pxa_embed_register_littlefs();
+    if (status != PXA_STATUS_OK) return status;
+    const pxa_port_t port = {.struct_size = sizeof(port), .width = width, .height = height};
+    pxa_embed_config_t config = PXA_EMBED_CONFIG_INIT();
+    config.port = &port;
+    return pxa_embed_start(&config);
+}
+
+// 在产品的页面创建回调中调用
+pxa_status_t show_apps(lv_obj_t *parent) {
+    return pxa_embed_manager_mount(parent);
+}
+```
+
+端口描述符会复制。回调上下文和借用的 System 必须在 Host 存活期间有效。
+支持旋转时同时提供 `get_display`、`set_orientation`，前者允许从运行时线程查询。
+已有 System 可通过 `config.system` 注入，确保它尚未绑定 PXA 桥。
+产品按需用 `config.app_visible` 调整自己的导航栏。返回键先调用
+`pxa_embed_back()`，返回 `false` 时再交给产品路由。删除管理页父对象会取消订阅，
+Host 和正在执行的操作继续工作。
+
+若要显示安装按钮，在启动前设 `config.select_file`。回调可以打开产品自己的异步文件选择器，
+选定后在 UI 线程用 `pxa_apps_install_file(path, &id)` 提交已注册卷上的绝对路径。
+安装由原生校验与确认流程处理。示例用固定的 `/pxa/inbox/example.pxa` 演示文件交接。
+
+## 应用接口与并发
+
+- `pxa_apps_query(offset, rows, capacity, &count, &total)` 只复制本页记录。
+  `PXA_STATUS_WOULD_BLOCK` 表示扫描中，成功且总数为零表示空目录。用记录中的
+  `id`（发布者指纹和 App ID）操作应用。同名 App 的发行者可能不同。
+- `pxa_apps_launch` 和 `pxa_apps_stop` 关联具体的运行实例。启动、停止最多等待 30 秒，
+  超时后应刷新状态，迟到事件仍可能改变实际前台。卸载、归档、清数据、启停用走
+  `pxa_apps_manage`，授权变更走 `pxa_apps_set_permission`。先停止运行中的应用。
+- 同一时间接受一项操作。提交成功后保存非零操作号，最终结果通过
+  `PXA_APPS_COMPLETED` 或 `pxa_operation_get` 读取。后者保留最近 8 条完成记录。
+  安装确认与存储操作复用 Host 队列，不增加常驻任务。管理页只在事件或翻页后刷新。
+- `pxa_apps_subscribe` 最多同时注册 8 个观察者。在页面销毁前调用
+  `pxa_apps_unsubscribe(token)`。自绘页面自行提供危险操作确认，目录变化后使旧选择失效。
+
+## 独立示例和新板
+
+使用配套工具从归档创建独立工程。命令会校验并安装 SDK、复制引导脚本和示例，
+拒绝覆盖已有目录。每种配置使用单独的工程副本，防止复用另一模式的 sdkconfig 或组件锁。
+
+```sh
+python3 tools/host-sdk/pxa_host_sdk.py example --lock /path/to/release/pxa-host-sdk.lock.json --output /path/to/my-product
+idf.py -C /path/to/my-product -DIDF_TARGET=esp32s3 -DEXAMPLE_MODE=EMBED build
+```
+
+`CUSTOM` 示例展示自绘页面订阅应用数量，`PRODUCT` 示例提供最小板级端口并调用
+`pxa_product_profile_init()`、`pxa_product_start(&profile, &board)`。示例使用无物理
+输出的 320×240 显示回调，假设有已置备的 LittleFS、16 MiB Flash 和八线 PSRAM。
+连接实际硬件前请替换示例的显示、输入和存储配置。官方固件继续使用
+`firmware/boards/<id>/`，直接读取同一份组件清单，无需安装离线包。
 
 ## 交互能力与旋转
 

@@ -23,6 +23,7 @@ static pxa_status_t primary_space(void *context, const char *path, uint64_t *tot
 }
 
 pxa_status_t pxa_embed_register_littlefs(void) {
+    if (!esp_littlefs_mounted(CONFIG_PXA_STORAGE_PARTITION_LABEL)) return PXA_STATUS_BAD_STATE;
     const esp_partition_t *partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
         ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, CONFIG_PXA_STORAGE_PARTITION_LABEL);
     if (!partition || !partition->erase_size) return PXA_STATUS_NOT_FOUND;

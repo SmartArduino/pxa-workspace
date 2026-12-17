@@ -59,9 +59,10 @@ int esp_vfs_littlefs_register(const esp_vfs_littlefs_conf_t* config) {
     assert(!config->partition && !config->read_only && !config->dont_mount && config->grow_on_mount==grow);
     if(config->format_if_mount_failed) {
         assert(grow);
-        ++format_attempts;
+        ++format_attempts;mounted=true;
         return ESP_OK;
     }
+    if(result==ESP_OK) mounted=true;
     return result;
 }
 bool capacity_available=true;
@@ -86,6 +87,7 @@ pxa_status_t pxa_esp_storage_register_volume_cached(
 // PRODUCTION_ERASE_CHECK
 // PRODUCTION_MOUNT
 int main() {
+    assert(pxa_embed_register_littlefs()==PXA_STATUS_BAD_STATE && !registrations);
     label="";assert(MountPxaStorage() && !probes && !attempts && !registrations);
     label="assets";present=false;assert(MountPxaStorage() && probes==1 && !attempts && !registrations);
     present=true;result=ESP_FAIL;assert(MountPxaStorage() && attempts==1 && !registrations);

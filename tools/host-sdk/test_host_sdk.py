@@ -15,6 +15,38 @@ spec.loader.exec_module(sdk)
 
 
 class HostSdkTest(unittest.TestCase):
+    def test_workspace_and_sdk_share_named_components(self):
+        workspace = Path(__file__).resolve().parents[2]
+        system = workspace / 'deps/pxa-system'
+        paths = sdk.component_paths(workspace, system)
+        groups = json.loads((workspace / 'host/esp-idf/components.json').read_text())
+        self.assertEqual(set(groups), {'common', 'product'})
+        embedded = {name for names in groups['common'].values() for name in names}
+        self.assertTrue({'pxa_embed', 'pxa_port', 'pxa', 'pxa_lvgl_ime'} <= embedded)
+        self.assertFalse(embedded.intersection(
+            {'pxa_product', 'pxa_board_api', 'pxa_system_reference_ui', 'pxa_bluetooth',
+             'pxa_wifi', 'pxa_system_clock', 'pxadb', 'page_manager'}))
+        self.assertIn('pxa_product', paths)
+        for name, path in paths.items():
+            self.assertEqual(Path(path).name, name)
+            if path.startswith('deps/pxa-system/'):
+                self.assertFalse((workspace / 'firmware/components' / name / 'CMakeLists.txt').exists())
+
+    def test_invalid_component_inventory_fails_before_export(self):
+        inventory = self.root / 'host/esp-idf/components.json'
+        inventory.parent.mkdir(parents=True)
+        system = self.base / 'other-system'
+        system.mkdir()
+        (system / 'leaf').mkdir()
+        (system / 'leaf/CMakeLists.txt').touch()
+        group = {'deps/pxa-system': ['leaf']}
+        inventory.write_text(json.dumps({'common': group, 'product': {}}))
+        self.assertEqual(sdk.component_paths(self.root, system), {'leaf': 'deps/pxa-system/leaf'})
+        for extra in [group, {'components': ['missing']}, {'../escape': ['leaf']}]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                inventory.write_text(json.dumps({'common': group, 'product': extra}))
+                sdk.component_paths(self.root, system)
+
     def test_optional_wifi_flag_is_a_boolean_on_the_idf_imported_target(self):
         if shutil.which('cmake') is None:
             self.skipTest('CMake unavailable')
@@ -69,6 +101,29 @@ endforeach()
         path = self.base / "pxa-host-sdk.lock.json"
         path.write_bytes(sdk.json_bytes(self.lock))
         return path
+
+    def test_example_uses_verified_sources_and_preserves_existing_project(self):
+        fixture = {"host/esp-idf/examples/consumer/main/main.c": b"int main(void);",
+                   "host/esp-idf/examples/consumer/CMakeLists.txt": b"project(example)",
+                   "cmake/pxa.cmake": b"# bootstrap"}
+        for name, data in fixture.items():
+            file = self.root / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.manifest["files"][name] = {"sha256": sdk.digest(data), "mode": 0o644}
+        data = sdk.json_bytes(self.manifest)
+        (self.root / "host-sdk.json").write_bytes(data)
+        self.lock["manifest_sha256"] = sdk.digest(data)
+        lock = self.make_archive()
+        output = self.base / "example"
+        sdk.example(lock, output)
+        sdk.verify(output / self.lock["install_dir"], self.lock)
+        self.assertEqual((output / "cmake/pxa.cmake").read_bytes(), b"# bootstrap")
+        self.assertEqual((output / "main/main.c").read_bytes(), b"int main(void);")
+        (output / "main/main.c").write_text("product changes")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            sdk.example(lock, output)
+        self.assertEqual((output / "main/main.c").read_text(), "product changes")
 
     def test_fixed_offline_install_and_idempotence(self):
         lock = self.make_archive()

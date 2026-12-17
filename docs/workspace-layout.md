@@ -2,10 +2,12 @@
 
 [简体中文](zh-CN/workspace-layout.md)
 
-The workspace has four independent development paths:
+The workspace groups code by responsibility.
 
 | Path | Owns | Does not own |
 | --- | --- | --- |
+| `host/esp-idf/` | Shared Host APIs, component inventory, example and tests | Physical device initialization |
+| `deps/pxa-system/` | Portable system, runtimes, renderers, reference UI and their IDF registration | Board drivers and product storage policy |
 | `firmware/` | ESP-IDF product, boards, drivers and pxadb service | PXA App source and factory image creation |
 | `factory/` | Versioned per-board factory selection and static base content | Developer-specific source paths |
 | `simulator/` | Desktop display and input profiles | ESP-IDF drivers, DMA and physical peripherals |
@@ -15,6 +17,15 @@ Keep validation reports, benchmarks, logs, screenshots and experimental data in
 ignored `local/artifacts/<topic>/<YYYYMMDD-HHMMSS>/`, including Markdown summaries.
 `docs/` holds maintained architecture, interface and usage documentation and
 release notes. Reports enter version control only at the user's explicit request.
+
+## Shared Host
+
+Use `pxa_embed` for an existing LVGL product and `pxa_product` for a board running the
+reference desktop. Both use `host/esp-idf/components.json`. Public entries and the minimal
+port live in `host/esp-idf/components/`. The ESP Host, storage, bridge and board services
+remain in `firmware/components/`. Register System components under
+`deps/pxa-system/platforms/esp-idf/components/` and select the appropriate inventory group.
+See the [consumer example](../host/esp-idf/examples/consumer/).
 
 ## Board Work
 

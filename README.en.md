@@ -93,7 +93,8 @@ Use your actual serial port. Add `--watch` to rebuild and restart after changes.
 ## Repository layout
 
 ```text
-firmware/          ESP-IDF product, board drivers and system integration
+host/esp-idf/      Shared Host APIs, component inventory and consumer example
+firmware/          ESP-IDF product, board drivers and Host implementation
 simulator/         Desktop display and input profiles
 factory/           Board-specific factory presets
 extensions/        Product extension services
@@ -103,6 +104,8 @@ local/             Local app checkout, overrides and generated output
 ```
 
 ## Further reading
+
+- [ESP-IDF Host SDK guide (Chinese)](docs/pxa-esp-host-sdk.zh-CN.md) and [standalone example](host/esp-idf/examples/consumer/)
 
 - [Workspace layout and workflow](docs/workspace-layout.md)
 - [App packaging, installation and factory delivery](docs/pxa-app-delivery.md)

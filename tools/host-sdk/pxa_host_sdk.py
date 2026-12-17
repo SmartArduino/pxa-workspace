@@ -17,6 +17,7 @@ import tempfile
 SCHEMA = "pxa-esp-host-sdk-1"
 LOCK_SCHEMA = "pxa-esp-host-sdk-lock-1"
 
+
 def component_paths(workspace: Path, system: Path) -> dict[str, str]:
     inventory = json.loads((workspace / "host/esp-idf/components.json").read_text())
     paths = {}
@@ -119,6 +120,34 @@ def install(lock_path: Path, archive_path: Path | None, destination: Path | None
     return destination
 
 
+def example(lock_path: Path, output: Path) -> Path:
+    """Create a standalone consumer from a verified kit without overwriting a project."""
+    if output.exists():
+        raise ValueError(f"Example destination already exists: {output}")
+    lock = json.loads(lock_path.read_text())
+    archive = lock_path.parent / relative_path(lock["archive"])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".pxa-example-", dir=output.parent) as temporary:
+        project = Path(temporary) / "project"
+        project.mkdir()
+        local_lock = project / "pxa-host-sdk.lock.json"
+        shutil.copyfile(lock_path, local_lock)
+        root = install(local_lock, archive, None)
+        template = root / "host/esp-idf/examples/consumer"
+        if not template.is_dir():
+            raise ValueError("This SDK revision has no standalone example")
+        for item in template.iterdir():
+            if item.is_dir():
+                shutil.copytree(item, project / item.name)
+            else:
+                shutil.copyfile(item, project / item.name)
+        (project / "cmake").mkdir()
+        shutil.copyfile(root / "cmake/pxa.cmake", project / "cmake/pxa.cmake")
+        (project / ".gitignore").write_text("/deps/\n/build/\n/managed_components/\n/sdkconfig\n/sdkconfig.old\n")
+        os.rename(project, output)
+    return output
+
+
 def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple[Path, Path]:
     workspace_commit = require_clean(workspace)
     system_commit = require_clean(system)
@@ -151,6 +180,13 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
                                     "tools/host-sdk", "tools/audit-codec-memory.py",
                                     "tools/test-audit-codec-memory.py", "cmake/pxa_host_sdk.cmake",
                                     "docs/pxa-esp-host-sdk.zh-CN.md"])
+        # Official boards resolve this through main. Move only the manifest
+        # into the archived product entry so an embedded project never needs
+        # esp_lvgl_port and existing board dependency locks stay valid.
+        export_git(workspace, root, ["firmware/main/idf_component.yml"])
+        (root / "firmware/main/idf_component.yml").rename(
+            root / "host/esp-idf/components/pxa_product/idf_component.yml")
+        (root / "firmware/main").rmdir()
         system_dest = root / "deps/pxa-system"
         system_dest.mkdir(parents=True)
         # Guest apps and their development signing keys never enter Host SDKs.
@@ -211,6 +247,9 @@ def main() -> int:
     deploy.add_argument("--lock", type=Path, required=True)
     deploy.add_argument("--archive", type=Path)
     deploy.add_argument("--destination", type=Path)
+    starter = commands.add_parser("example", help="Create an isolated ESP-IDF consumer project")
+    starter.add_argument("--lock", type=Path, required=True)
+    starter.add_argument("--output", type=Path, required=True)
     check = commands.add_parser("verify")
     check.add_argument("--root", type=Path, required=True)
     check.add_argument("--lock", type=Path)
@@ -218,6 +257,8 @@ def main() -> int:
     try:
         if args.command == "package":
             print("\n".join(map(str, package(args.workspace, args.system, args.output, args.revision))))
+        elif args.command == "example":
+            print(example(args.lock, args.output))
         elif args.command == "install":
             print(install(args.lock, args.archive, args.destination))
         else:

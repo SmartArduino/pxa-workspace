@@ -2,10 +2,12 @@
 
 [English](../workspace-layout.md)
 
-工作区有四条彼此独立的开发链路：
+工作区按职责划分。
 
 | 目录 | 负责内容 | 不负责内容 |
 | --- | --- | --- |
+| `host/esp-idf/` | Host 公共接入接口、组件清单、示例与测试 | 具体硬件初始化 |
+| `deps/pxa-system/` | 跨平台系统、运行时、渲染器、参考桌面及其 IDF 组件注册 | 产品驱动与存储策略 |
 | `firmware/` | ESP-IDF 产品、板子、驱动与 pxadb 服务 | PXA App 源码和出厂镜像生成 |
 | `factory/` | 受版本控制的板级出厂预置选择与静态基础内容 | 开发者本机源码路径 |
 | `simulator/` | 桌面显示与输入 Profile | ESP-IDF 驱动、DMA 与物理外设 |
@@ -14,6 +16,15 @@
 验证报告、跑分、日志、截图和实验数据（包括 Markdown 摘要）统一放在被忽略的
 `local/artifacts/<topic>/<YYYYMMDD-HHMMSS>/`。`docs/` 保存长期维护的架构、接口、
 使用说明和正式发布说明；只有用户明确要求时才将某份报告纳入版本控制。
+
+## 共用 Host
+
+已有 LVGL 产品通过 `pxa_embed` 挂载管理页，或只使用应用接口。官方固件和新板通过
+`pxa_product` 启动参考桌面。两条路径都读取 `host/esp-idf/components.json`。
+公共入口与最小端口位于 `host/esp-idf/components/`，原有 ESP Host、存储、系统桥接
+与板级服务实现保留在 `firmware/components/`。新增系统组件应注册在
+`deps/pxa-system/platforms/esp-idf/components/`，在清单中按是否需要桌面选择分组。
+接入方式见 [Host SDK 指南](../pxa-esp-host-sdk.zh-CN.md)。
 
 ## 板级开发
 

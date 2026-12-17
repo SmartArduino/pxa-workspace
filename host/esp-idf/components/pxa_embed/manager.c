@@ -276,7 +276,8 @@ static void change_permission(lv_event_t *event)
         view->page != APP_PERMISSIONS || requested == granted) return;
     const uint32_t subscription = view->subscription;
     pxa_operation_id_t id = 0;
-    pxa_status_t status = pxa_apps_set_permission(view->identity, index, requested, &id);
+    pxa_status_t status = pxa_apps_manage_snapshot(selected(view), PXA_HOST_APP_ACTION_ENABLE,
+                                                    &index, requested, &id);
     submitted(subscription, status, id, true);
 }
 
@@ -471,8 +472,8 @@ static void dispatch(lv_event_t *event)
         return;
     case ENABLE:
     case DISABLE:
-        status = pxa_apps_manage(view->identity,
-            command == ENABLE ? PXA_HOST_APP_ACTION_ENABLE : PXA_HOST_APP_ACTION_DISABLE, &id);
+        status = pxa_apps_manage_snapshot(selected(view),
+            command == ENABLE ? PXA_HOST_APP_ACTION_ENABLE : PXA_HOST_APP_ACTION_DISABLE, NULL, false, &id);
         break;
     case ARCHIVE:
         ask(view, PXA_HOST_APP_ACTION_ARCHIVE, "Archive this app and keep its data?");
@@ -486,7 +487,7 @@ static void dispatch(lv_event_t *event)
     case CONFIRM:
         if (!view->confirmation) return;
         close_confirmation(view);
-        status = pxa_apps_manage(view->identity, view->confirmed_action, &id);
+        status = pxa_apps_manage_snapshot(selected(view), view->confirmed_action, NULL, false, &id);
         break;
     default:
         return;

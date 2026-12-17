@@ -39,6 +39,7 @@
 | --- | --- |
 | 开发一个应用 | [DevKit 入门](https://pxa.doit.am/docs/first-app/)，无需先构建固件 |
 | 运行或修改现有应用 | [pxa-apps](https://github.com/SmartArduino/pxa-apps) |
+| 在已有 LVGL 产品中嵌入应用管理页 | [Host SDK 接入](docs/pxa-esp-host-sdk.zh-CN.md) · [独立工程](host/esp-idf/examples/consumer/) |
 | 修改固件、接入硬件或定制产品 | 继续阅读本页 |
 | 修改运行库、系统界面或 SDK | [pxa-system](https://github.com/SmartArduino/pxa-system) |
 
@@ -95,7 +96,8 @@ tools/dev.sh device --board doit-gamekit-2 pixel-dungeon --port /dev/ttyACM0
 ## 工作区结构
 
 ```text
-firmware/          ESP-IDF 产品工程、板级驱动与系统接入
+host/esp-idf/      共用 Host 接口、组件清单与独立接入示例
+firmware/          ESP-IDF 产品工程、板级驱动与 Host 实现
 simulator/         桌面显示与输入配置
 factory/           板级出厂预置
 extensions/        产品扩展服务

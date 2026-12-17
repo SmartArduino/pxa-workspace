@@ -75,6 +75,10 @@ pxa_status_t pxa_apps_query(size_t offset, pxa_host_package_info_t *rows, size_t
     *count = *total = 0;
     pxa_status_t status = pxa_host_package_catalog_status();
     if (status != PXA_STATUS_OK) return status;
+    if (!capacity) {
+        *total = pxa_host_package_count();
+        return PXA_STATUS_OK;
+    }
     query_t q = {.offset = offset, .capacity = capacity, .rows = rows};
     pxa_host_visit_packages(false, SIZE_MAX, collect, &q);
     *count = q.count;
@@ -238,26 +242,36 @@ pxa_status_t pxa_apps_stop(const char *identity, pxa_operation_id_t *id) {
     return submitted(PXA_STATUS_NOT_FOUND, id);
 }
 
-static pxa_status_t manage(const char *identity, pxa_host_app_action_t action,
+static pxa_status_t manage(const char *identity, const pxa_host_package_info_t *expected,
+                           pxa_host_app_action_t action,
                            const size_t *index, bool granted, pxa_operation_id_t *id) {
     pxa_status_t status = begin(MUTATE, id);
     if (status) return status;
     pxa_host_package_info_t row;
     status = lookup(identity, &row);
+    if (!status && expected && (expected->mount_epoch != row.mount_epoch ||
+                                expected->metadata_revision != row.metadata_revision))
+        status = PXA_STATUS_BAD_STATE;
     if (!status && row.active) status = PXA_STATUS_BUSY;
     if (!status) status = pxa_host_submit_management(&row, action, index, granted,
         runtime_completed, (void *)(uintptr_t)pending.result.id);
     return submitted(status, id);
 }
 
+pxa_status_t pxa_apps_manage_snapshot(const pxa_host_package_info_t *row,
+    pxa_host_app_action_t action, const size_t *permission, bool granted, pxa_operation_id_t *id) {
+    if (!row) return PXA_STATUS_BAD_STATE;
+    return manage(row->id, row, action, permission, granted, id);
+}
+
 pxa_status_t pxa_apps_manage(const char *identity, pxa_host_app_action_t action,
                              pxa_operation_id_t *id) {
-    return manage(identity, action, NULL, false, id);
+    return manage(identity, NULL, action, NULL, false, id);
 }
 
 pxa_status_t pxa_apps_set_permission(const char *identity, size_t index, bool granted,
                                      pxa_operation_id_t *id) {
-    return manage(identity, PXA_HOST_APP_ACTION_ENABLE, &index, granted, id);
+    return manage(identity, NULL, PXA_HOST_APP_ACTION_ENABLE, &index, granted, id);
 }
 
 pxa_status_t pxa_apps_install_file(const char *path, pxa_operation_id_t *id) {
