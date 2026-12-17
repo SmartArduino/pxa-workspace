@@ -1,0 +1,21 @@
+{
+  "format": "pxa-package-source-0.2",
+  "id": "pxa-host-probe",
+  "version": "1.0.0",
+  "release_sequence": 1,
+  "name": "Host Probe",
+  "description": "Fixed input, presentation and PCM workload for Host regression testing",
+  "min_sdk": [2, 1],
+  "build": {
+    "system": "cmake",
+    "linear_memory": {"maximum_bytes": 524288, "pinned": false}
+  },
+  "permissions": [{"name": "audio.playback", "scope": "media", "required": false}],
+  "components": [{
+    "id": "main",
+    "kind": "ui",
+    "cmake_target": "pxa_main",
+    "services": ["audio", "clock", "game-render", "log", "permission", "window"],
+    "wasi": {"version": "preview1", "libc": "wasi-libc", "features": ["monotonic-clock", "wall-clock"]}
+  }]
+}
