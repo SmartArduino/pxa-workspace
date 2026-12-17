@@ -243,6 +243,8 @@ idf_component_register(
 idf_build_get_property(pxa_bluetooth_provider PXA_BLUETOOTH_PROVIDER)
 if(pxa_bluetooth_provider AND CONFIG_PXA_ENABLE_PERMISSIONS)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_GUEST_BLUETOOTH=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_GUEST_BLUETOOTH=0)
 endif()
 if(CONFIG_PXA_NATIVE_EMULATOR_PROBE)
     include("${CMAKE_CURRENT_LIST_DIR}/native_emulator.cmake")

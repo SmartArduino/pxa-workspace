@@ -1,0 +1,8 @@
+idf_build_get_property(mode PXA_EXAMPLE_MODE)
+if(mode STREQUAL "PRODUCT")
+    set(entry pxa_product)
+else()
+    set(entry pxa_embed)
+endif()
+idf_component_register(SRCS "main.c" PRIV_REQUIRES ${entry} nvs_flash esp_timer joltwallet__littlefs)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE EXAMPLE_${mode}=1)
