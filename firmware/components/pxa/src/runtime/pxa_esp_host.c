@@ -5914,7 +5914,7 @@ static void rollback_host_initialization(void) {
     memset(&g_host, 0, sizeof(g_host));
 }
 
-bool pxa_esp_host_initialize(void) {
+bool pxa_esp_host_initialize(void *ui_parent) {
     pxa_lvgl_ui_config_t ui_config;
     size_t workspace_size;
     esp_timer_create_args_t timer_args;
@@ -5949,6 +5949,7 @@ bool pxa_esp_host_initialize(void) {
     /* Retained LVGL UI backend. */
     memset(&ui_config, 0, sizeof(ui_config));
     ui_config.struct_size = sizeof(ui_config);
+    ui_config.parent_object = ui_parent;
     ui_config.allocator_context = NULL;
     ui_config.allocate = esp_ui_alloc;
     ui_config.release = esp_ui_free;
@@ -6751,7 +6752,7 @@ static bool localize_manifest(const pxa_package_manifest_t *manifest, const char
                                          resolved.icon_path);
 }
 
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
 bool pxa_esp_host_localize_manifest(const pxa_package_manifest_t *manifest,
                                     char locale[64], pxa_host_package_metadata_t *metadata) {
     portENTER_CRITICAL(&g_process_state_lock);
@@ -6776,7 +6777,7 @@ bool pxa_esp_host_resolve_package_metadata(
         return false;
     }
     memset(metadata, 0, sizeof(*metadata));
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
     if (pxa_esp_package_store_take_metadata(identity, locale, metadata)) return true;
 #endif
     /* Catalog localization uses the same single-read manifest snapshot as

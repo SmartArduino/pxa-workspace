@@ -204,6 +204,10 @@ void pxa_host_input_method_timing(pxa_host_input_method_timing_t *output);
 
 /* Public C facade over the ESP PXA host. */
 bool pxa_host_initialize(void);
+/* A retained Guest UI must not be parented to a disposable product screen.
+ * Pass a persistent LVGL object, or NULL for the original active-screen policy.
+ * The parent cannot be changed once the Host has initialized. */
+bool pxa_host_initialize_with_ui_parent(void *parent);
 bool pxa_host_start_runtime(void);
 /* WOULD_BLOCK while the boot catalog is being assembled. */
 pxa_status_t pxa_host_package_catalog_status(void);
@@ -269,7 +273,7 @@ bool pxa_host_resolve_package_metadata(
     const uint8_t publisher_root[PXA_HOST_PUBLISHER_ROOT_BYTES],
     const char *app_id, const char *locale,
     pxa_host_package_metadata_t *metadata);
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
 /* Display-only, owner-thread boot snapshot. It grants no registry entry,
  * launch, asset access or management action. A sync invalidates borrowed rows. */
 typedef struct {

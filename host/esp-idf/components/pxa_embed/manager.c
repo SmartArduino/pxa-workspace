@@ -6,6 +6,13 @@
 enum { APPS_PER_PAGE = 4, PERMISSIONS_PER_PAGE = 3 };
 
 typedef enum { APP_LIST, APP_DETAILS, APP_PERMISSIONS } manager_page_t;
+typedef enum { NO_FOCUS, COMMAND_FOCUS, APP_FOCUS, PERMISSION_FOCUS } manager_focus_t;
+
+typedef struct {
+    int32_t scroll;
+    manager_focus_t focus;
+    size_t control;
+} manager_position_t;
 
 typedef enum {
     BACK, PICK_FILE, PREVIOUS, NEXT, OPEN, STOP, PERMISSIONS,
@@ -17,14 +24,19 @@ typedef struct {
     lv_timer_t *redraw;
     uint32_t subscription;
     bool subscribed, catalog_dirty, permissions_dirty, reset_scroll;
+    bool restore_focus;
     pxa_operation_id_t pending;
     bool pending_permission;
     pxa_status_t catalog_status;
     manager_page_t page;
+    manager_position_t positions[APP_PERMISSIONS + 1];
     size_t offset, count, total;
+    uint64_t catalog_version;
     pxa_host_package_info_t rows[APPS_PER_PAGE];
     char identity[PXA_HOST_PACKAGE_ID_MAX];
     uint64_t mount_epoch, metadata_revision;
+    char focus_identity[PXA_HOST_PACKAGE_ID_MAX];
+    uint64_t focus_epoch, focus_revision;
     size_t permission_offset, permission_count;
     pxa_host_app_permission_t *permissions;
     bool permissions_unavailable, permissions_truncated;
@@ -108,6 +120,80 @@ static const char *app_state(const pxa_host_package_info_t *app)
     return app->enabled ? "Enabled" : "Disabled";
 }
 
+static bool active_visible(const manager_t *view)
+{
+    return lv_obj_get_screen(view->root) ==
+           lv_display_get_screen_active(lv_obj_get_display(view->root)) &&
+           lv_obj_is_visible(view->root);
+}
+
+static void remember_position(manager_t *view)
+{
+    if (view->reset_scroll || view->confirmation) return;
+    manager_position_t *position = &view->positions[view->page];
+    position->scroll = lv_obj_get_scroll_y(view->content);
+    lv_group_t *group = lv_group_get_default();
+    lv_obj_t *focused = group ? lv_group_get_focused(group) : NULL;
+    lv_obj_t *parent = focused ? lv_obj_get_parent(focused) : NULL;
+    position->focus = NO_FOCUS;
+    if (focused && (parent == view->toolbar || parent == view->pager ||
+                    parent == view->content) && lv_obj_check_type(focused, &lv_button_class)) {
+        position->control = (uintptr_t)lv_obj_get_user_data(focused);
+        position->focus = COMMAND_FOCUS;
+        if (parent == view->content && view->page == APP_LIST &&
+            position->control < view->count) {
+            const pxa_host_package_info_t *row = &view->rows[position->control];
+            position->focus = APP_FOCUS;
+            memcpy(view->focus_identity, row->id, sizeof(view->focus_identity));
+            view->focus_epoch = row->mount_epoch;
+            view->focus_revision = row->metadata_revision;
+        }
+    } else if (focused && parent && lv_obj_get_parent(parent) == view->content &&
+               view->page == APP_PERMISSIONS && lv_obj_check_type(focused, &lv_switch_class)) {
+        position->focus = PERMISSION_FOCUS;
+        position->control = (uintptr_t)lv_obj_get_user_data(focused);
+    }
+    view->restore_focus = position->focus != NO_FOCUS;
+}
+
+static void restore_position(manager_t *view)
+{
+    const manager_position_t *position = &view->positions[view->page];
+    const uint32_t subscription = view->subscription;
+    const int32_t scroll = position->scroll;
+    lv_group_t *group = lv_group_get_default();
+    if (view->restore_focus && group && active_visible(view)) {
+        lv_obj_t *target = NULL, *fallback = NULL;
+        lv_obj_t *panels[] = {view->content, view->toolbar, view->pager};
+        for (size_t p = 0; p < sizeof(panels) / sizeof(panels[0]); ++p) {
+            lv_obj_t *panel = panels[p];
+            for (uint32_t i = 0; i < lv_obj_get_child_count(panel); ++i) {
+                lv_obj_t *obj = lv_obj_get_child(panel, i);
+                const bool app_row = p == 0 && view->page == APP_LIST &&
+                                     lv_obj_check_type(obj, &lv_button_class);
+                if (p == 0 && view->page == APP_PERMISSIONS) obj = lv_obj_get_child(obj, 1);
+                if (!obj || lv_obj_get_group(obj) != group || lv_obj_has_state(obj, LV_STATE_DISABLED))
+                    continue;
+                if (!fallback) fallback = obj;
+                const size_t control = (uintptr_t)lv_obj_get_user_data(obj);
+                if (app_row && position->focus == APP_FOCUS && control < view->count) {
+                    const pxa_host_package_info_t *row = &view->rows[control];
+                    if (view->focus_epoch == row->mount_epoch &&
+                        view->focus_revision == row->metadata_revision &&
+                        !strcmp(view->focus_identity, row->id)) target = obj;
+                } else if (!app_row && control == position->control &&
+                           position->focus == (lv_obj_check_type(obj, &lv_switch_class) ?
+                                                PERMISSION_FOCUS : COMMAND_FOCUS)) {
+                    target = obj;
+                }
+            }
+        }
+        if (target || fallback) lv_group_focus_obj(target ? target : fallback);
+    }
+    if (manager && manager->subscription == subscription)
+        lv_obj_scroll_to_y(manager->content, scroll, LV_ANIM_OFF);
+}
+
 static void close_confirmation(manager_t *view)
 {
     if (!view->confirmation) return;
@@ -135,11 +221,19 @@ static void set_page(manager_t *view, manager_page_t page)
 static void read_catalog(manager_t *view)
 {
     view->catalog_dirty = false;
-    close_confirmation(view);
     view->count = 0;
     view->total = 0;
-    view->catalog_status = pxa_apps_query(view->offset, view->rows, APPS_PER_PAGE,
-                                          &view->count, &view->total);
+    const uint64_t expected = view->page == APP_LIST && view->offset ? view->catalog_version : 0;
+    uint64_t version = 0;
+    view->catalog_status = pxa_apps_query_versioned(view->offset, view->rows, APPS_PER_PAGE,
+                                                   &view->count, &view->total, expected, &version);
+    if (view->catalog_status == PXA_STATUS_BAD_STATE && expected && version) {
+        view->offset = 0;
+        view->positions[APP_LIST].scroll = 0;
+        view->catalog_status = pxa_apps_query_versioned(0, view->rows, APPS_PER_PAGE,
+                                                       &view->count, &view->total, 0, &version);
+    }
+    view->catalog_version = version;
     if (view->catalog_status != PXA_STATUS_OK) {
         view->count = 0;
         return;
@@ -148,8 +242,9 @@ static void read_catalog(manager_t *view)
         view->offset = 0;
     } else if (view->offset >= view->total) {
         view->offset = ((view->total - 1) / APPS_PER_PAGE) * APPS_PER_PAGE;
-        view->catalog_status = pxa_apps_query(view->offset, view->rows, APPS_PER_PAGE,
-                                              &view->count, &view->total);
+        view->catalog_status = pxa_apps_query_versioned(view->offset, view->rows, APPS_PER_PAGE,
+          &view->count, &view->total, view->catalog_version, &version);
+        view->catalog_version = version;
         if (view->catalog_status != PXA_STATUS_OK) view->count = 0;
     }
 }
@@ -187,10 +282,13 @@ static void select_row(lv_event_t *event)
     manager_t *view = lv_event_get_user_data(event);
     const size_t index = (uintptr_t)lv_obj_get_user_data(lv_event_get_current_target(event));
     if (view->catalog_dirty || view->page != APP_LIST || index >= view->count) return;
+    remember_position(view);
     const pxa_host_package_info_t *row = &view->rows[index];
     memcpy(view->identity, row->id, sizeof(view->identity));
     view->mount_epoch = row->mount_epoch;
     view->metadata_revision = row->metadata_revision;
+    view->positions[APP_DETAILS] = (manager_position_t){0};
+    view->positions[APP_PERMISSIONS] = (manager_position_t){0};
     set_page(view, APP_DETAILS);
 }
 
@@ -243,7 +341,7 @@ static void render_details(manager_t *view, const pxa_host_package_info_t *app)
         command_button(view, view->content, "Clear data", CLEAR_DATA, ready && !app->active);
     }
     if (!app->built_in && (app->installed || app->archived || app->staged)) {
-        command_button(view, view->content, "Uninstall", UNINSTALL, ready && !app->active);
+        command_button(view, view->content, "Uninstall", UNINSTALL, ready);
     }
 }
 
@@ -324,6 +422,12 @@ static void redraw(lv_timer_t *timer)
 {
     manager_t *view = lv_timer_get_user_data(timer);
     lv_timer_pause(timer);
+    remember_position(view);
+    if (view->catalog_dirty && view->confirmation) {
+        const uint32_t subscription = view->subscription;
+        close_confirmation(view);
+        if (!manager || manager->subscription != subscription) return;
+    }
     if (view->catalog_dirty) read_catalog(view);
     const pxa_host_package_info_t *app = selected(view);
     if (view->page != APP_LIST && (!app || app->ambiguous ||
@@ -331,7 +435,6 @@ static void redraw(lv_timer_t *timer)
         set_page(view, app && !app->ambiguous ? APP_DETAILS : APP_LIST);
         lv_timer_pause(timer);
     }
-    const int32_t scroll = view->reset_scroll ? 0 : lv_obj_get_scroll_y(view->content);
     view->reset_scroll = false;
     lv_obj_clean(view->toolbar);
     lv_obj_clean(view->content);
@@ -359,7 +462,7 @@ static void redraw(lv_timer_t *timer)
         render_pager(view, view->permission_offset, view->permission_count, PERMISSIONS_PER_PAGE);
     }
     lv_obj_update_layout(view->content);
-    lv_obj_scroll_to_y(view->content, scroll, LV_ANIM_OFF);
+    restore_position(view);
 }
 
 static void catalog_event(void *context, const pxa_apps_event_t *event)
@@ -382,6 +485,7 @@ static void catalog_event(void *context, const pxa_apps_event_t *event)
 
 static void ask(manager_t *view, pxa_host_app_action_t action, const char *text)
 {
+    remember_position(view);
     view->confirmed_action = action;
     view->confirmation = lv_obj_create(view->root);
     lv_obj_remove_style_all(view->confirmation);
@@ -403,8 +507,9 @@ static void ask(manager_t *view, pxa_host_app_action_t action, const char *text)
     message(panel, text);
     lv_obj_t *buttons = container(panel, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    command_button(view, buttons, "Cancel", CANCEL, true);
+    lv_obj_t *cancel = command_button(view, buttons, "Cancel", CANCEL, true);
     command_button(view, buttons, "Confirm", CONFIRM, true);
+    if (view->restore_focus && lv_obj_get_group(cancel)) lv_group_focus_obj(cancel);
 }
 
 static void change_offset(manager_t *view, bool next)
@@ -415,6 +520,8 @@ static void change_offset(manager_t *view, bool next)
     const size_t total = permissions ? view->permission_count : view->total;
     const size_t step = permissions ? PERMISSIONS_PER_PAGE : APPS_PER_PAGE;
     if (next ? *offset >= total || total - *offset <= step : *offset < step) return;
+    remember_position(view);
+    view->positions[view->page].scroll = 0;
     *offset = next ? *offset + step : *offset - step;
     if (!permissions) view->catalog_dirty = true;
     view->reset_scroll = true;
@@ -424,10 +531,14 @@ static void change_offset(manager_t *view, bool next)
 static bool go_back(manager_t *view)
 {
     if (view->confirmation) {
+        const uint32_t subscription = view->subscription;
         close_confirmation(view);
+        if (manager && manager->subscription == subscription) restore_position(manager);
     } else if (view->page == APP_PERMISSIONS) {
+        remember_position(view);
         set_page(view, APP_DETAILS);
     } else if (view->page == APP_DETAILS) {
+        remember_position(view);
         set_page(view, APP_LIST);
     } else {
         return false;
@@ -455,24 +566,26 @@ static void dispatch(lv_event_t *event)
             pxa_embed_select_file();
         return;
     }
-    if (view->page != APP_DETAILS || !selected(view)) return;
+    const pxa_host_package_info_t *app = selected(view);
+    if (view->page != APP_DETAILS || !app) return;
 
     const uint32_t subscription = view->subscription;
     pxa_operation_id_t id = 0;
     pxa_status_t status;
     switch (command) {
     case OPEN:
-        status = pxa_apps_launch(view->identity, &id);
+        status = pxa_apps_launch_snapshot(app, &id);
         break;
     case STOP:
-        status = pxa_apps_stop(view->identity, &id);
+        status = pxa_apps_stop_snapshot(app, &id);
         break;
     case PERMISSIONS:
+        remember_position(view);
         set_page(view, APP_PERMISSIONS);
         return;
     case ENABLE:
     case DISABLE:
-        status = pxa_apps_manage_snapshot(selected(view),
+        status = pxa_apps_manage_snapshot(app,
             command == ENABLE ? PXA_HOST_APP_ACTION_ENABLE : PXA_HOST_APP_ACTION_DISABLE, NULL, false, &id);
         break;
     case ARCHIVE:
@@ -482,13 +595,19 @@ static void dispatch(lv_event_t *event)
         ask(view, PXA_HOST_APP_ACTION_CLEAR_DATA, "Permanently clear this app's private data?");
         return;
     case UNINSTALL:
-        ask(view, PXA_HOST_APP_ACTION_UNINSTALL, "Uninstall this app and remove its private data?");
+        ask(view, PXA_HOST_APP_ACTION_UNINSTALL, app->active ?
+            "Stop and uninstall this app? Its private data will be removed." :
+            "Uninstall this app and remove its private data?");
         return;
-    case CONFIRM:
+    case CONFIRM: {
         if (!view->confirmation) return;
+        const pxa_host_app_action_t action = view->confirmed_action;
+        pxa_host_package_info_t snapshot = *app;
         close_confirmation(view);
-        status = pxa_apps_manage_snapshot(selected(view), view->confirmed_action, NULL, false, &id);
+        if (!manager || manager->subscription != subscription) return;
+        status = pxa_apps_manage_snapshot(&snapshot, action, NULL, false, &id);
         break;
+    }
     default:
         return;
     }
@@ -552,8 +671,6 @@ pxa_status_t pxa_embed_manager_mount(lv_obj_t *parent)
 
 bool pxa_embed_manager_back(void)
 {
-    if (!manager || lv_obj_get_screen(manager->root) !=
-        lv_display_get_screen_active(lv_obj_get_display(manager->root)) ||
-        !lv_obj_is_visible(manager->root)) return false;
+    if (!manager || !active_visible(manager)) return false;
     return go_back(manager);
 }

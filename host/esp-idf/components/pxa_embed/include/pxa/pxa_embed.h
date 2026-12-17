@@ -29,6 +29,16 @@ pxa_status_t pxa_embed_register_littlefs(void);
 /* Start once after the default display, UI dispatcher, NVS and volumes are
  * ready. Call with no display lock held. Other APIs run on the LVGL owner. */
 pxa_status_t pxa_embed_start(const pxa_embed_config_t *config);
+/* UI owner only. Each reason is idempotent, and clearing one does not
+ * override another. Keep the LVGL loop running to deliver lifecycle events.
+ * Use pxa_host_prepare_shutdown(timeout_ms) off the UI and runtime tasks
+ * before cutting power. A borrowed System keeps its own renderer policy. */
+typedef enum {
+    PXA_EMBED_COVERED = 1,
+    PXA_EMBED_PAGE_HIDDEN = 2,
+    PXA_EMBED_SLEEPING = 4
+} pxa_embed_suspend_reason_t;
+pxa_status_t pxa_embed_set_suspended(pxa_embed_suspend_reason_t reason, bool suspended);
 pxa_status_t pxa_embed_manager_mount(lv_obj_t *parent);
 bool pxa_embed_can_select_file(void);
 void pxa_embed_select_file(void);
@@ -51,8 +61,16 @@ void pxa_apps_unsubscribe(uint32_t token);
  * WOULD_BLOCK means discovery has not finished. Never act on row positions. */
 pxa_status_t pxa_apps_query(size_t offset, pxa_host_package_info_t *rows, size_t capacity,
                             size_t *count, size_t *total);
+/* Use expected_version == 0 for the first page. Supply the returned version
+ * to continue reading the same ordered catalog. BAD_STATE with a nonzero
+ * version means the catalog changed and count/total are zero; start again. */
+pxa_status_t pxa_apps_query_versioned(size_t offset, pxa_host_package_info_t *rows,
+    size_t capacity, size_t *count, size_t *total, uint64_t expected_version,
+    uint64_t *version);
 pxa_status_t pxa_apps_launch(const char *identity, pxa_operation_id_t *id);
 pxa_status_t pxa_apps_stop(const char *identity, pxa_operation_id_t *id);
+/* Uninstall stops an existing task normally before submitting storage work.
+ * The same operation ID reports the outcome of both steps. */
 pxa_status_t pxa_apps_manage(const char *identity, pxa_host_app_action_t action,
                              pxa_operation_id_t *id);
 pxa_status_t pxa_apps_install_file(const char *path, pxa_operation_id_t *id);

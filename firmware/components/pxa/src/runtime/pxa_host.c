@@ -133,11 +133,17 @@ pxa_status_t pxa_host_package_catalog_status(void) {
 }
 
 bool pxa_host_initialize(void) {
+    return pxa_host_initialize_with_ui_parent(NULL);
+}
+
+bool pxa_host_initialize_with_ui_parent(void *parent) {
+    static void *ui_parent;
     bool publish_insets;
     pxa_window_insets_t safe_insets;
     pxa_window_insets_t system_bar_insets;
-    if (g_host_ready) return true;
-    g_host_ready = pxa_esp_host_initialize();
+    if (g_host_ready) return parent == ui_parent;
+    g_host_ready = pxa_esp_host_initialize(parent);
+    if (g_host_ready) ui_parent = parent;
     if (!g_host_ready) {
         ESP_LOGE(PXA_HOST_TAG, "PXA component runtime initialization failed");
     } else {

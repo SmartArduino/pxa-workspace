@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "internal.h"
 #include "pxa/pxa_embed_system.h"
+#include "pxa/pxa_esp_surface.h"
 #include "pxsys/lvgl_renderer.h"
 #include <stdlib.h>
 
@@ -9,6 +10,8 @@ static pxsys_esp_pxa_bridge_config_t observers;
 static pxsys_esp_pxa_bridge_t *active_bridge;
 static pxsys_instance_ref_t visible;
 static bool showing;
+static unsigned suspended;
+static lv_obj_t *guest_parent;
 
 static void catalog_changed(void *context) {
     if (observers.catalog_synced) observers.catalog_synced(context);
@@ -18,8 +21,10 @@ static void catalog_changed(void *context) {
 static void foregrounded(const pxsys_app_identity_t *app, pxsys_instance_ref_t instance) {
     if (observers.task_foregrounded) observers.task_foregrounded(app, instance);
     visible = instance;
-    if (!showing && product.app_visible) product.app_visible(product.context, true);
+    bool notify = !showing && !suspended;
     showing = true;
+    /* Navigation callbacks may synchronously cover the Guest or route Back. */
+    if (notify && product.app_visible) product.app_visible(product.context, true);
     pxa_apps_task_changed(instance, true);
 }
 
@@ -27,7 +32,7 @@ static void destroyed(pxsys_instance_ref_t instance) {
     if (observers.task_destroyed) observers.task_destroyed(instance);
     if (showing && visible.slot == instance.slot && visible.generation == instance.generation) {
         showing = false;
-        if (product.app_visible) product.app_visible(product.context, false);
+        if (!suspended && product.app_visible) product.app_visible(product.context, false);
     }
     pxa_apps_task_changed(instance, false);
 }
@@ -59,6 +64,7 @@ pxsys_status_t pxa_embed_detach_system(pxsys_esp_pxa_bridge_t *bridge) {
         observers = (pxsys_esp_pxa_bridge_config_t){0};
         product = (pxa_embed_config_t){0};
         showing = false;
+        suspended = 0;
     }
     return status;
 }
@@ -78,7 +84,22 @@ pxa_status_t pxa_embed_start(const pxa_embed_config_t *config) {
     lv_unlock();
     if (width <= 0 || height <= 0) return PXA_STATUS_BAD_STATE;
     if (!pxa_port_register(config->port)) return PXA_STATUS_INVALID_ARGUMENT;
-    if (!pxa_host_initialize()) return PXA_STATUS_UNAVAILABLE;
+    /* Both the retained Guest adapter and the System renderer must survive a
+     * product screen change. The root is transparent and never intercepts
+     * input itself. A retry reuses the same Host-owned parent. */
+    if (!guest_parent) {
+        lv_lock();
+        guest_parent = lv_obj_create(lv_layer_top());
+        if (guest_parent) {
+            lv_obj_remove_style_all(guest_parent);
+            lv_obj_set_size(guest_parent, LV_PCT(100), LV_PCT(100));
+            lv_obj_set_clickable(guest_parent, false);
+            lv_obj_set_scrollable(guest_parent, false);
+        }
+        lv_unlock();
+        if (!guest_parent) return PXA_STATUS_RESOURCE_LIMIT;
+    }
+    if (!pxa_host_initialize_with_ui_parent(guest_parent)) return PXA_STATUS_UNAVAILABLE;
 
     pxsys_standard_system_t *system = config->system;
     pxsys_lvgl_renderer_t *renderer = NULL;
@@ -92,8 +113,7 @@ pxa_status_t pxa_embed_start(const pxa_embed_config_t *config) {
         pxsys_lvgl_renderer_config_t render;
         pxsys_lvgl_renderer_config_init(&render);
         render.allocator = allocator;
-        /* The product can replace or delete its active screen at any time. */
-        render.parent = lv_layer_top();
+        render.parent = guest_parent;
         pxsys_renderer_provider_t provider;
         status = pxsys_lvgl_renderer_create(&render, &renderer);
         if (status != PXSYS_STATUS_OK) goto failed;
@@ -134,6 +154,22 @@ void pxa_embed_select_file(void) {
     if (product.select_file) product.select_file(product.context);
 }
 
+pxa_status_t pxa_embed_set_suspended(pxa_embed_suspend_reason_t reason, bool pause) {
+    if (reason != PXA_EMBED_COVERED && reason != PXA_EMBED_PAGE_HIDDEN &&
+        reason != PXA_EMBED_SLEEPING) return PXA_STATUS_INVALID_ARGUMENT;
+    if (!active_bridge || !guest_parent || !product.struct_size) return PXA_STATUS_BAD_STATE;
+    unsigned next = pause ? suspended | (unsigned)reason : suspended & ~(unsigned)reason;
+    bool changed = !!next != !!suspended;
+    if (changed && !pxa_host_set_display_interactive(!next)) return PXA_STATUS_UNAVAILABLE;
+    suspended = next;
+    if (changed) {
+        lv_obj_set_hidden(guest_parent, next != 0);
+        pxa_esp_surface_set_display_unlocked(!next);
+        if (showing && product.app_visible) product.app_visible(product.context, !next);
+    }
+    return PXA_STATUS_OK;
+}
+
 #ifndef PXA_EMBED_MANAGER
 pxa_status_t pxa_embed_manager_mount(lv_obj_t *parent) {
     (void)parent;
@@ -142,6 +178,7 @@ pxa_status_t pxa_embed_manager_mount(lv_obj_t *parent) {
 #endif
 
 bool pxa_embed_back(void) {
+    if (suspended) return false;
     if (showing) return pxa_host_runtime_back();
 #ifdef PXA_EMBED_MANAGER
     return pxa_embed_manager_back();

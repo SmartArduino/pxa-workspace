@@ -16,6 +16,7 @@ static pxsys_app_descriptor_t descriptors[2];
 static pxa_status_t catalog_status = PXA_STATUS_OK;
 static pxa_status_t submit_status = PXA_STATUS_OK;
 static bool still_starting;
+static bool task_present = true;
 static pxsys_status_t resume_status, start_status, stop_status;
 static unsigned catalog_visits, resume_calls, start_calls, stop_calls, install_calls, manage_calls;
 static pxsys_instance_ref_t launched = { .slot = 5, .generation = 3 };
@@ -126,7 +127,7 @@ pxsys_status_t pxsys_task_manager_task(const pxsys_task_manager_t *manager, size
     assert(manager == &task_manager && index < TASK_COUNT &&
            snapshot->struct_size == sizeof(*snapshot));
     *instance = tasks[index];
-    if (!index) return PXSYS_STATUS_NOT_FOUND;
+    if (!index || (index == 2 && !task_present)) return PXSYS_STATUS_NOT_FOUND;
     snapshot->app = &descriptors[index - 1];
     if (still_starting) snapshot->lifecycle.state = PXSYS_APP_STARTING;
     return PXSYS_STATUS_OK;
@@ -253,6 +254,17 @@ static void test_query_and_subscriptions(void)
     assert(pxa_apps_query(0, NULL, 0, &count, &total) == PXA_STATUS_OK);
     assert(count == 0 && total == PACKAGE_COUNT);
 
+    uint64_t first_version, version;
+    assert(pxa_apps_query_versioned(0, page, 2, &count, &total, 0, &first_version) == PXA_STATUS_OK);
+    assert(first_version && count == 2 && total == PACKAGE_COUNT);
+    assert(pxa_apps_query_versioned(2, page, 2, &count, &total, first_version, &version)
+           == PXA_STATUS_OK && version == first_version && count == 2);
+    ++catalog[0].metadata_revision;
+    assert(pxa_apps_query_versioned(4, page, 2, &count, &total, first_version, &version)
+           == PXA_STATUS_BAD_STATE && version && version != first_version && !count && !total);
+    assert(pxa_apps_query_versioned(0, page, 2, &count, &total, 0, &first_version)
+           == PXA_STATUS_OK && first_version == version);
+
     assert(pxa_apps_subscribe(replace_during_dispatch, &first_calls, &first_token) == PXA_STATUS_OK);
     assert(pxa_apps_subscribe(count_catalog, &replaced_calls, &replaced_token) == PXA_STATUS_OK);
     pxa_apps_catalog_changed();
@@ -279,6 +291,10 @@ static void test_tasks(void)
     assert(pxa_apps_launch(catalog[4].id, &id) == PXA_STATUS_DENIED && id == 0);
     assert(resume_calls == 0 && start_calls == 0);
     assert(pxa_apps_stop(catalog[4].id, &id) == PXA_STATUS_NOT_FOUND && id == 0);
+    pxa_host_package_info_t stale_package = catalog[1];
+    ++stale_package.mount_epoch;
+    assert(pxa_apps_launch_snapshot(&stale_package, &id) == PXA_STATUS_BAD_STATE && !id);
+    assert(pxa_apps_stop_snapshot(&stale_package, &id) == PXA_STATUS_BAD_STATE && !id);
 
     resume_status = PXSYS_STATUS_DENIED;
     assert(pxa_apps_launch(catalog[1].id, &id) == PXA_STATUS_DENIED && id == 0);
@@ -320,6 +336,7 @@ static void test_tasks(void)
 
     assert(pxa_apps_launch(catalog[1].id, &id) == PXA_STATUS_OK);
     lv_tick_inc(30001);
+    pxa_apps_task_changed(launched, true);
     pump();
     check_result(id, PXA_STATUS_TIMED_OUT);
     ++launched.generation;
@@ -432,6 +449,68 @@ static void test_unbind(void)
     pxa_apps_bind(NULL);
 }
 
+static void test_uninstall(void)
+{
+    pxa_operation_id_t id;
+    const char *identity = catalog[1].id;
+    const unsigned submissions = manage_calls;
+    catalog[1].active = true;
+    stop_status = PXSYS_STATUS_DENIED;
+    assert(pxa_apps_manage(identity, PXA_HOST_APP_ACTION_UNINSTALL, &id) == PXA_STATUS_DENIED);
+    assert(!id && manage_calls == submissions);
+
+    stop_status = PXSYS_STATUS_PENDING;
+    const unsigned stops = stop_calls;
+    assert(pxa_apps_manage(identity, PXA_HOST_APP_ACTION_UNINSTALL, &id) == PXA_STATUS_OK);
+    assert(stop_calls == stops + 1 && manage_calls == submissions);
+    pxsys_instance_ref_t obsolete = tasks[2];
+    --obsolete.generation;
+    pxa_apps_task_changed(obsolete, false);
+    pump();
+    check_pending(id);
+
+    ++catalog[1].mount_epoch;
+    task_present = false;
+    catalog[1].active = false;
+    pxa_apps_task_changed(tasks[2], false);
+    pump();
+    check_result(id, PXA_STATUS_BAD_STATE);
+    assert(manage_calls == submissions);
+
+    task_present = true;
+    assert(pxa_apps_manage(identity, PXA_HOST_APP_ACTION_UNINSTALL, &id) == PXA_STATUS_OK);
+    lv_tick_inc(30001);
+    task_present = false;
+    pxa_apps_task_changed(tasks[2], false);
+    pump();
+    check_result(id, PXA_STATUS_TIMED_OUT);
+    assert(manage_calls == submissions);
+
+    task_present = true;
+    assert(pxa_apps_manage(identity, PXA_HOST_APP_ACTION_UNINSTALL, &id) == PXA_STATUS_OK);
+    pxa_apps_task_changed(tasks[2], false);
+    pump();
+    check_result(id, PXA_STATUS_BUSY);
+    assert(manage_calls == submissions);
+
+    catalog[1].active = true;
+    pxa_host_package_info_t snapshot = catalog[1];
+    assert(pxa_apps_manage_snapshot(&snapshot, PXA_HOST_APP_ACTION_UNINSTALL, NULL, false, &id)
+           == PXA_STATUS_OK);
+    task_present = false;
+    catalog[1].active = false;
+    pxa_apps_task_changed(tasks[2], false);
+    assert(manage_calls == submissions);
+    pump();
+    assert(manage_calls == submissions + 1 && host_action == PXA_HOST_APP_ACTION_UNINSTALL);
+    assert(!strcmp(host_package.id, snapshot.id) && host_package.mount_epoch == snapshot.mount_epoch);
+    assert(host_package.metadata_revision == snapshot.metadata_revision);
+    check_pending(id);
+    host_job.complete(host_job.context, PXA_STATUS_OK);
+    pump();
+    check_result(id, PXA_STATUS_OK);
+}
+
 int main(void)
 {
     lv_init();
@@ -456,6 +535,7 @@ int main(void)
     test_tasks();
     test_host_operations();
     assert(completion_events == 19);
+    test_uninstall();
     test_unbind();
     lv_deinit();
     puts("apps_test passed");

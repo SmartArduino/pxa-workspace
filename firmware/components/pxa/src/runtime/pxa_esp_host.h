@@ -20,7 +20,7 @@ bool pxa_esp_host_runtime_info(pxa_host_runtime_info_t *info);
  * data), esp_timer clock/watchdog and the FreeRTOS command queue.
  * Replaces the legacy C++ runtime host. */
 
-bool pxa_esp_host_initialize(void);
+bool pxa_esp_host_initialize(void *ui_parent);
 bool pxa_esp_host_respond_install(uint32_t prompt_id,bool approved,uint8_t choice);
 bool pxa_esp_host_request_move_package(const char *identity);
 bool pxa_esp_host_request_move_resources(const char *identity);
