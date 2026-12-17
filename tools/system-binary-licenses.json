@@ -59,7 +59,7 @@
   },
   {
     "root": "toolchain",
-    "archive_pattern": "picolibc/[^/]+/lib/[^/]+/[^/]+/(?:no-rtti/)?lib(?:c|m)\\.a",
+    "archive_pattern": "picolibc/(?!xtensa-esp-elf/lib/esp32s3/)[^/]+/lib/[^/]+/[^/]+/(?:no-rtti/)?lib(?:c|m)\\.a",
     "license": "share/licenses/picolibc/COPYING.picolibc",
     "license_sha256": "94549a6fa76f26bdaebf507bf7a336a870315ed9abfe8a215b9ff7278f8974b8",
     "archive_license_sha256": {
@@ -95,7 +95,7 @@
   },
   {
     "root": "toolchain",
-    "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/libc\\.a",
+    "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/(?:no-rtti/)?libc\\.a",
     "archive_sha256": [
       "0863583f58c4c72daf75d057b4adf8ab750cdda2c324eeb42a4173930f84a07b",
       "b2d56e8281775f123d2206c892e6a7bd2403a581f66c9265a8636d7fed5b952d"
@@ -103,14 +103,14 @@
     "license": "share/licenses/picolibc/COPYING.picolibc",
     "license_sha256": "94549a6fa76f26bdaebf507bf7a336a870315ed9abfe8a215b9ff7278f8974b8",
     "selected": "BSD/MIT/ISC permissive bundle",
-    "evidence": "Same reviewed Picolibc license collection. Its AGPL entry is scripts/GeneratePicolibcCrossFile.sh and GPL2 entries are test/test-stdio fixtures; neither is linked into this runtime archive. Only this exact ESP32-S3 libc binary is admitted. ESP 16.2.0_20261109 adds POSIX and libos fallback runtime objects to libc. Its AGPL generator and GPL printf tests remain outside the ESP32-S3 archives.",
+    "evidence": "Same reviewed Picolibc license collection. Its AGPL entry is scripts/GeneratePicolibcCrossFile.sh and GPL2 entries are test/test-stdio fixtures; neither is linked into this runtime archive. Only this exact ESP32-S3 libc binary is admitted. ESP 16.2.0_20261109 adds POSIX and libos fallback runtime objects to libc. Its AGPL generator and GPL printf tests remain outside the ESP32-S3 archives. The ESP32-S3 no-rtti path contains the identical pinned libc.a in esp-16.2.0_20261109.",
     "archive_license_sha256": {
       "b2d56e8281775f123d2206c892e6a7bd2403a581f66c9265a8636d7fed5b952d": "80a8d14adb2548513e9e86803bbc4b3c97423533efcea8e04fe9814996fb2974"
     }
   },
   {
     "root": "toolchain",
-    "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/libm\\.a",
+    "archive_pattern": "picolibc/xtensa\\-esp\\-elf/lib/esp32s3/(?:no-rtti/)?libm\\.a",
     "archive_sha256": [
       "93900d0661461a187dedf37c7983605e6cb017aa15278745cfbd27e8f5bbff66",
       "9d62b5f96f374c728644d4a82fd5cdcc637580552d8575d9cf3cdf06d18bc058"
@@ -118,7 +118,7 @@
     "license": "share/licenses/picolibc/COPYING.picolibc",
     "license_sha256": "94549a6fa76f26bdaebf507bf7a336a870315ed9abfe8a215b9ff7278f8974b8",
     "selected": "BSD/MIT/ISC permissive bundle",
-    "evidence": "Same reviewed Picolibc runtime license collection; build scripts and test fixtures are excluded. Only this exact ESP32-S3 math runtime binary is admitted. ESP 16.2.0_20261109 adds POSIX and libos fallback runtime objects to libc. Its AGPL generator and GPL printf tests remain outside the ESP32-S3 archives.",
+    "evidence": "Same reviewed Picolibc runtime license collection; build scripts and test fixtures are excluded. Only this exact ESP32-S3 math runtime binary is admitted. ESP 16.2.0_20261109 adds POSIX and libos fallback runtime objects to libc. Its AGPL generator and GPL printf tests remain outside the ESP32-S3 archives. The ESP32-S3 no-rtti path contains the identical pinned libm.a in esp-16.2.0_20261109.",
     "archive_license_sha256": {
       "9d62b5f96f374c728644d4a82fd5cdcc637580552d8575d9cf3cdf06d18bc058": "80a8d14adb2548513e9e86803bbc4b3c97423533efcea8e04fe9814996fb2974"
     }

@@ -65,14 +65,25 @@ class BinaryPolicyTest(unittest.TestCase):
     def test_xtensa_runtime_rules_are_narrow(self):
         import json,re
         rules=json.loads(Path(__file__).with_name('system-binary-licenses.json').read_text())
+        all_rules = rules
         rules=[rule for rule in rules if rule.get('archive_sha256')]
         allowed=('picolibc/lib/gcc/xtensa-esp-elf/16.1.0/esp32s3/libgcc.a',
                  'picolibc/xtensa-esp-elf/lib/esp32s3/libstdc++.a',
                  'picolibc/xtensa-esp-elf/lib/esp32s3/libc.a',
                  'picolibc/xtensa-esp-elf/lib/esp32s3/libm.a',
+                 'picolibc/xtensa-esp-elf/lib/esp32s3/no-rtti/libc.a',
+                 'picolibc/xtensa-esp-elf/lib/esp32s3/no-rtti/libm.a',
                  'components/xtensa/esp32s3/libxt_hal.a')
         for path in allowed:
             self.assertEqual(sum(bool(re.fullmatch(r['archive_pattern'],path)) for r in rules),1)
+        for name in ('libc.a', 'libm.a'):
+            base = 'picolibc/xtensa-esp-elf/lib/esp32s3/'
+            pinned = next(r for r in rules if re.fullmatch(r['archive_pattern'], base + name))
+            # The audit uses the first match. The generic two-directory
+            # multilib rule must not treat no-rtti as an architecture.
+            self.assertEqual([r for r in all_rules if re.fullmatch(
+                r['archive_pattern'], base + 'no-rtti/' + name)], [pinned])
+            self.assertFalse(re.fullmatch(pinned['archive_pattern'], base + 'other/' + name))
         for library in ('libquadmath.a','libgomp.a','libiberty.a','libfoo.a'):
             for directory in ('picolibc/lib/gcc/xtensa-esp-elf/16.1.0/esp32s3/',
                               'picolibc/xtensa-esp-elf/lib/esp32s3/'):
