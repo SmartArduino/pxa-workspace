@@ -21,7 +21,15 @@
 #include <dirent.h>
 
 #include <curl/curl.h>
+#if defined(__has_include)
+#if __has_include(<SDL.h>)
+#include <SDL.h>
+#else
 #include <SDL2/SDL.h>
+#endif
+#else
+#include <SDL2/SDL.h>
+#endif
 
 #include "app_pages.h"
 #include "lvgl.h"
