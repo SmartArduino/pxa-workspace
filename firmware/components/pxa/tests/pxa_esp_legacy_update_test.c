@@ -19,8 +19,9 @@
 #define PXA_ESP_PACKAGE_MAX_ASSET_PATH 512
 #define esp_alloc(n) calloc(1,n)
 #define heap_caps_free free
-static char test_mount[512];
-#define CONFIG_PXA_MOUNT_POINT test_mount
+/* Keep the fixture's device paths independent of the host TMPDIR length.
+ * main enters the private fixture directory before opening any files. */
+#define CONFIG_PXA_MOUNT_POINT "."
 typedef struct {
     int installed,volume_local,ambiguous,built_in,card_app,card_verified;
     uint64_t mount_epoch,install_generation;
@@ -138,10 +139,14 @@ static void copy_stream_fixture(const char *source) {
         snprintf(path,sizeof(path),"stream/%s",files[i]);FILE *f=fopen(path,"wb");assert(f);
         assert(fwrite(bytes.data,1,bytes.size,f)==bytes.size&&!fclose(f));free((void *)bytes.data);
     }
-    assert(realpath("stream",adopted));
+    /* Stream adoption deliberately requires an absolute source path. */
+    char *absolute=realpath("stream",NULL);
+    assert(absolute && strlen(absolute)<sizeof(adopted));
+    strcpy(adopted,absolute);
+    free(absolute);
 }
 int main(int argc,char **argv) {
-    assert(argc==2);assert(realpath(argv[1],test_mount));assert(!chdir(argv[1]));
+    assert(argc==2);assert(!chdir(argv[1]));
     pxa_bytes_t der=file_bytes("publisher.der");pxa_openssl_publisher_key_t key={der.data,der.size};
     uint8_t publisher[32];SHA256(der.data,der.size,publisher);
     void *reg=calloc(1,pxa_volume_registry_workspace_size(1));assert(reg);
@@ -152,10 +157,11 @@ int main(int argc,char **argv) {
     assert(!pxa_volume_register(registry,&volume,&epoch));volume.mount_epoch=epoch;
     for(unsigned scenario=0;scenario<5;++scenario) {
         unsigned builtin=scenario%2,direct=scenario>=2;
-        char state[512],state_name[32],root[160],save[640],source1[512],source2[512];
-        snprintf(state_name,sizeof(state_name),"state%u",scenario);assert(!mkdir(state_name,0700));
-        assert(realpath(state_name,state));store.legacy_ready=1;
-        assert(realpath("source1",source1)&&realpath("source2",source2));
+        /* Manifest reads also return the absolute host staging path. Keep
+         * the device's smaller limit on the actual installed entry below. */
+        char state[32],root[sizeof(adopted)],save[640],source1[]="./source1",source2[]="./source2";
+        snprintf(state,sizeof(state),"./state%u",scenario);assert(!mkdir(state,0700));
+        store.legacy_ready=1;
         pxa_posix_installer_config_t *config=&store.installer_config;memset(config,0,sizeof(*config));
         config->struct_size=sizeof(*config);config->storage_root=state;
         config->flags=PXA_POSIX_INSTALLER_FLAG_COMPOSITE_IDENTITY|PXA_POSIX_INSTALLER_FLAG_SKIP_LOCK;
@@ -168,6 +174,7 @@ int main(int argc,char **argv) {
         pxa_posix_install_disposition_t disposition;
         /* Provision an owner/private directory, as the old runtime does. */
         assert(!pxa_posix_installer_install(store.installer,source1,&result,&disposition));
+        assert(strlen(root)<sizeof(entry.root));
         entry=(pxa_esp_package_entry_t){.installed=1,.built_in=builtin};strcpy(entry.root,root);
         strcpy(entry.id,"volume-test");memcpy(entry.publisher_key_id,publisher,32);
         for(unsigned i=0;i<32;++i)snprintf(entry.identity+2*i,3,"%02x",publisher[i]);
