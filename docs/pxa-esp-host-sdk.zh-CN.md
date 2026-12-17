@@ -71,6 +71,11 @@ project(my_product)
    使用其他卷时由产品调用 `pxa_esp_storage_register_volume()`，跳过 LittleFS 帮助函数。
 4. 在没有持有显示锁时启动一次 Host。管理页、返回键和应用 API 均在 LVGL 所属线程调用。
 
+安装期间也要给产品的 UI 任务留出执行时间。双核 GameKit 2 的独立示例在 CPU0 上的
+`app_main` 运行 LVGL，将 `CONFIG_PXA_RUNTIME_TASK_AFFINITY` 设为 `1`，把运行时和
+安装校验放到 CPU1。已有产品按自己的任务优先级和核分配决定，单核设备不能选择 CPU1。
+可在安装过程中同时观察目录查询耗时和送屏间隔，分别判断 UI 调度和显示是否正常。
+
 ```c
 #include "pxa/pxa_embed.h"
 
