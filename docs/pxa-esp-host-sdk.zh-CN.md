@@ -15,7 +15,10 @@ Host 集成包使用 `<PXA发行号>+idf.<修订>`；不同 ESP 适配修订可�
 这不会改变 Core/Service/AOT 的运行兼容规则，不要求 App SDK 与固件发行号相等。
 
 产品提供 ESP-IDF、LVGL 9、LittleFS、FreeType、mbedTLS 及 ESP Audio Codec。包内提供 LZ4 组件。
-按实际产品锁定 ESP-IDF 和组件依赖；包内不会附带第二份 LVGL 或初始化硬件。
+当前 Host 的应用存储依赖 `esp_blockdev` 和 LittleFS 的块设备接口，要求 ESP-IDF 6.0
+或更高版本。具体芯片和板级驱动可能要求更新的 IDF。仍使用 IDF 5.x 的产品需先确认
+显示、输入等驱动的迁移方案。按实际产品锁定 ESP-IDF 和组件依赖，包内不会附带第二份
+LVGL 或初始化硬件。
 
 ## 选择入口
 
