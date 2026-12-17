@@ -6,7 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_FACTORY_FONT_STAMP)
 #include "nvs.h"
 #include "esp_log.h"
 #endif
@@ -45,7 +45,7 @@ static bool verified(const char *path, const FontResource *resource) {
          memcmp(hash, resource->sha256, sizeof(hash)) == 0;
     mbedtls_md_free(&md); fclose(f); return ok;
 }
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_FACTORY_FONT_STAMP)
 /* This hint is private to the fixed, read-only-to-apps factory font.
  * Never authorize opening a removable font or reclaiming flash from it.
  * Factory images can have mtime zero, so sample both ends as well. */
@@ -129,7 +129,7 @@ bool pxa_esp_system_font_prepare(const char *mount, bool reclaim_internal) {
     for (size_t i = 0; i < sizeof(resources)/sizeof(resources[0]); ++i) {
         const FontResource *resource = &resources[i];
         if (snprintf(font, sizeof(font), "%s/%s", fonts, resource->name) >= (int)sizeof(font)) return false;
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_FACTORY_FONT_STAMP)
         font_stamp_t stamp;
         const bool fixed = !reclaim_internal && font_stamp(resource, &stamp);
         if (fixed && stat(font, &st) == 0 && S_ISREG(st.st_mode) &&
@@ -157,7 +157,7 @@ bool pxa_esp_system_font_prepare(const char *mount, bool reclaim_internal) {
         }
         // Removable fallback remains useful after the internal copy is
         // reclaimed. With both copies available, avoid SD seeks on UI draws.
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_FACTORY_FONT_STAMP)
         if (fixed && trusted_internal) (void)known_factory_font(&stamp, true);
 #endif
         strcpy(selected, trusted_internal && !reclaim_internal ? resource->internal : font);

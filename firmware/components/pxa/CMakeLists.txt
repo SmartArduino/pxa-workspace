@@ -73,6 +73,12 @@ endif()
 
 # Native products can supply the existing audio sinks without linking the
 # standalone mixer or its global codec allocation hooks.
+idf_build_get_property(pxa_host_features PXA_HOST_FEATURES)
+foreach(feature IN LISTS pxa_host_features)
+    if(NOT feature MATCHES "^(ENCODED_AUDIO|BUFFERED_PCM|RASTER_IRAM|ALPHA_CANVAS_REFRESH|HTTP_REUSE|IME_SYSTEM_FONTS|OPTIMIZE_RASTER|OPTIMIZE_WAMR_CALLS|COMPACT_PACKAGE_CODE|LAUNCHER_CACHE|FACTORY_FONT_STAMP|RENDER_PGO)$")
+        message(FATAL_ERROR "Unknown PXA Host feature: ${feature}")
+    endif()
+endforeach()
 idf_build_get_property(PXA_BUILTIN_AUDIO_OUTPUT PXA_BUILTIN_AUDIO_OUTPUT)
 if("${PXA_BUILTIN_AUDIO_OUTPUT}" STREQUAL "")
     set(PXA_BUILTIN_AUDIO_OUTPUT ON)
@@ -82,8 +88,7 @@ if(PXA_BUILTIN_AUDIO_OUTPUT)
         "src/services/pxa_audio_capture_input.cc"
         "src/services/pxa_audio_output.cc"
         "src/services/pxa_codec_memory.cc")
-    if(PXA_BOARD STREQUAL "esp-mosaico" OR PXA_BOARD STREQUAL "espp4-a" OR
-       PXA_BOARD STREQUAL "doit-gamekit-2" OR PXA_BOARD STREQUAL "esp32s31-korvo-1")
+    if("ENCODED_AUDIO" IN_LIST pxa_host_features)
         list(APPEND PXA_SRCS "src/services/pxa_esp_encoded_audio.cc")
         set(PXA_HAS_ENCODED_AUDIO ON)
     endif()
@@ -202,8 +207,7 @@ if(PXA_TARGET STREQUAL "esp32s3" OR PXA_TARGET STREQUAL "esp32s31" OR PXA_TARGET
     list(APPEND PXA_REQUIRES wamr)
 endif()
 set(PXA_RASTER_SPAN_IRAM_DEFAULT OFF)
-if(PXA_BOARD STREQUAL "esp32s31-korvo-1" OR PXA_BOARD STREQUAL "doit-gamekit"
-   OR PXA_BOARD STREQUAL "esp-mosaico" OR PXA_BOARD STREQUAL "espp4-a")
+if("RASTER_IRAM" IN_LIST pxa_host_features)
     set(PXA_RASTER_SPAN_IRAM_DEFAULT ON)
 endif()
 option(PXA_RASTER_SPAN_IRAM "Place GameRender raster hot functions in IRAM"
@@ -239,6 +243,13 @@ idf_component_register(
     PRIV_REQUIRES ${PXA_PRIV_REQUIRES}
     LDFRAGMENTS ${PXA_LINKER_FRAGMENTS}
 )
+# Only the launcher cache changes declarations shared with the ESP bridge.
+if("LAUNCHER_CACHE" IN_LIST pxa_host_features)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC PXA_LAUNCHER_CACHE=1)
+endif()
+if("FACTORY_FONT_STAMP" IN_LIST pxa_host_features)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_FACTORY_FONT_STAMP=1)
+endif()
 # The product opts into the guest adapter only when it supplies a radio.
 idf_build_get_property(pxa_bluetooth_provider PXA_BLUETOOTH_PROVIDER)
 if(pxa_bluetooth_provider AND CONFIG_PXA_ENABLE_PERMISSIONS)
@@ -258,17 +269,17 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC
     PXA_ENABLE_LEGACY_CONTAINER=$<BOOL:${CONFIG_PXA_ENABLE_LEGACY_CONTAINER}>
     PXA_ENABLE_PERMISSIONS=$<BOOL:${CONFIG_PXA_ENABLE_PERMISSIONS}>)
-if(PXA_BOARD MATCHES "^(espp4-a|esp32s31-korvo-1)$" AND CONFIG_SPIRAM)
+if("HTTP_REUSE" IN_LIST pxa_host_features AND CONFIG_SPIRAM)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESP_HTTP_REUSE=1)
 endif()
-if(PXA_BOARD MATCHES "^(espp4-a|doit-rt-pxa)$")
+if("IME_SYSTEM_FONTS" IN_LIST pxa_host_features)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_IME_SYSTEM_UI_FONTS=1)
 endif()
-if(PXA_HAS_ENCODED_AUDIO OR PXA_BOARD MATCHES "^(espp4-a|esp-mosaico)$")
+if(PXA_HAS_ENCODED_AUDIO OR "BUFFERED_PCM" IN_LIST pxa_host_features)
     # Encoded playback opens the buffered PCM provider, which requires 24 slots.
     target_compile_definitions(${COMPONENT_LIB} PUBLIC PXA_AUDIO_MIXER_PACKETS=24)
 endif()
-if(PXA_BOARD MATCHES "^(espp4-a|esp-mosaico|esp32s31-korvo-1)$")
+if("ALPHA_CANVAS_REFRESH" IN_LIST pxa_host_features)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_NATIVE_ALPHA_CANVAS_REFRESH=1)
 endif()
 if(PXA_HAS_ENCODED_AUDIO)
@@ -297,7 +308,7 @@ endif()
 # game renderer. Keep this local to the rasterizer and performance builds,
 # without changing Guest/debug policy or unmeasured boards.
 if(CONFIG_COMPILER_OPTIMIZATION_PERF AND
-   (CONFIG_IDF_TARGET_ESP32S31 OR PXA_BOARD STREQUAL "sensecap-watcher"))
+   (CONFIG_IDF_TARGET_ESP32S31 OR "OPTIMIZE_RASTER" IN_LIST pxa_host_features))
     set_property(SOURCE
         "${PXA_C_CORE_ROOT}/src/services/game_render/raster.c"
         "${PXA_C_CORE_ROOT}/src/services/game_render/raster_blit.c"
@@ -327,7 +338,7 @@ if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32S31 OR CONFIG_IDF_TARGET_
     pxsys_configure_wamr_esp_idf(__idf_wamr)
 endif()
 
-if(PXA_BOARD STREQUAL "sensecap-watcher" AND CONFIG_COMPILER_OPTIMIZATION_PERF)
+if("OPTIMIZE_WAMR_CALLS" IN_LIST pxa_host_features AND CONFIG_COMPILER_OPTIMIZATION_PERF)
     # ESP-IDF appends its -O2 after WAMR's release flags. Set the effective
     # level on the call path only, keeping the other runtime files at -O2.
     idf_component_get_property(PXA_WAMR_DIR wamr COMPONENT_DIR)
@@ -350,9 +361,9 @@ cmake_language(EVAL CODE
     "cmake_language(DEFER DIRECTORY \"${CMAKE_SOURCE_DIR}\" CALL pxa_configure_littlefs_usage \"${CMAKE_CURRENT_LIST_DIR}\")")
 
 
-# Keep the GameKit 2 factory image inside the existing 5 MiB partition.
+# Keep size-constrained factory images within their existing partitions.
 # Package installation and store metadata are outside the playback loop.
-if(PXA_BOARD STREQUAL "doit-gamekit-2" AND CONFIG_COMPILER_OPTIMIZATION_PERF)
+if("COMPACT_PACKAGE_CODE" IN_LIST pxa_host_features AND CONFIG_COMPILER_OPTIMIZATION_PERF)
     set_property(SOURCE
         "src/package/pxa_esp_package_store.c" "src/package/pxa_esp_store_download.c"
         "src/package/pxa_esp_installations.c" "src/package/pxa_esp_store_cache.c"

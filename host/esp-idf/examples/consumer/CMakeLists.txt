@@ -4,7 +4,8 @@ set(EXAMPLE_MODE EMBED CACHE STRING "EMBED (manager), CUSTOM (own UI) or PRODUCT
 if(EXAMPLE_MODE STREQUAL "PRODUCT")
     pxa_sdk_import(MODE PRODUCT)
 elseif(EXAMPLE_MODE STREQUAL "CUSTOM")
-    pxa_sdk_import(MODE EMBED MANAGER OFF)
+    # This example has no wake reader outside its single LVGL owner.
+    pxa_sdk_import(MODE EMBED MANAGER OFF SERIALIZE_INPUT OFF)
 elseif(EXAMPLE_MODE STREQUAL "EMBED")
     pxa_sdk_import(MODE EMBED MANAGER ON)
 else()

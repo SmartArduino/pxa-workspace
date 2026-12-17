@@ -1,3 +1,9 @@
+idf_build_get_property(pxa_serialize_input PXA_SERIALIZE_INPUT)
+if("${pxa_serialize_input}" STREQUAL "OFF")
+    # The product already serializes every LVGL read, including wake events.
+    idf_component_register()
+    return()
+endif()
 idf_component_register(SRCS "lvgl_serialized_input.c" PRIV_REQUIRES lvgl)
 if(CONFIG_PXA_ENABLED)
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=lv_indev_read")

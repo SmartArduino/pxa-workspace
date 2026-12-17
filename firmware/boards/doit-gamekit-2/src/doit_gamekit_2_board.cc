@@ -58,7 +58,7 @@
 // The UI owner marks only the next LVGL output. Direct/replay frames cannot
 // consume this marker. The submitter reports it after the LCD transfer drains.
 static int pending_launcher;
-extern "C" void pxa_gamekit_launcher_ready(size_t apps, bool preview) {
+static void LauncherPageReady(size_t apps, bool preview) {
     static bool reported[2];
     if (reported[preview]) return;
     reported[preview] = true;
@@ -1622,6 +1622,7 @@ const pxa_board_port_t kPort = {
     .lock_display = [](void*, uint32_t timeout_ms) { return g_board.LockDisplay(timeout_ms); },
     .unlock_display = [](void*) { g_board.UnlockDisplay(); },
     .wake_for_gamepad = [](void*) { return g_board.WakeForGamepad(); },
+    .launcher_page_ready = LauncherPageReady,
 };
 }
 

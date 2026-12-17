@@ -96,6 +96,7 @@ idf_build_set_property(DEPENDENCIES_LOCK "dependencies.lock.${PXA_BOARD}")
 # relying on the top-level PXA_BOARD cache variable in that process.
 idf_build_set_property(PXA_BOARD_COMPONENT "${PXA_BOARD_COMPONENT}")
 idf_build_set_property(PXA_BOARD_ID "${PXA_BOARD}")
+idf_build_set_property(PXA_HOST_FEATURES "${PXA_BOARD_HOST_FEATURES}")
 idf_build_set_property(PXA_GAMEKIT2_LARGE_APP "${PXA_GAMEKIT2_LARGE_APP}")
 if(pxa_esp_openh264_dir)
     idf_build_set_property(PXA_USE_ESP_OPENH264 ON)

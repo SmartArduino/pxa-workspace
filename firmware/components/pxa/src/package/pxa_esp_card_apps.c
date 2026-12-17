@@ -242,7 +242,7 @@ static void apply(card_scan_t *scan,card_action_t action,unsigned total) {
     const bool zh=pxa_esp_host_locale_is_chinese();
     const char *stage=action==NEEDS_CONSENT?(zh?"正在校验并恢复":"Verifying and restoring"):(zh?"正在恢复应用":"Restoring apps");
     unsigned done=0;
-#if !defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if !defined(PXA_LAUNCHER_CACHE)
     const unsigned before=scan->restored;
 #endif
     pxa_status_t retained=pxa_esp_volumes_retain(scan->epoch);
@@ -268,7 +268,7 @@ static void apply(card_scan_t *scan,card_action_t action,unsigned total) {
     }
     if(retained==PXA_STATUS_OK)pxa_esp_volumes_release(scan->epoch);
     /* Rebuild the launcher once per automatic batch. Explicit restores stay progressive. */
-#if !defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if !defined(PXA_LAUNCHER_CACHE)
     if(action==APPROVED && scan->restored!=before)pxa_host_notify_catalog_changed();
 #endif
     if(scan->progress)pxa_esp_ui_card_progress_update(scan->progress,stage,NULL,done,total);
@@ -319,7 +319,7 @@ static void scan_task(void *arg) {
     if(status!=PXA_STATUS_OK)failure(scan,zh?"扫描 SD 卡":"SD card scan",status,false);
     ESP_LOGI(TAG,"Card scan: approved=%u candidates=%u status=%ld",approved,pending,(long)status);
     apply(scan,APPROVED,approved);
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
     /* Also retire stale previews for an empty card or an unsuccessful scan. */
     pxa_host_launcher_scan_finished(scan->epoch, status == PXA_STATUS_OK && !scan->failed);
     pxa_host_notify_catalog_changed();
@@ -372,7 +372,7 @@ done:
     pthread_mutex_unlock(&scan_lock);
     if(failed) {
         ESP_LOGW(TAG,"Not enough memory to start SD discovery");
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
         pxa_host_launcher_scan_finished(epoch, false);
         pxa_host_notify_catalog_changed();
 #endif

@@ -104,7 +104,7 @@ static bool set_orientation(void *context, uint8_t preference) {
 }
 
 bool pxa_board_register(const pxa_board_port_t* port) {
-    if (port == NULL || port->struct_size != sizeof(*port) ||
+    if (port == NULL || port->struct_size < offsetof(pxa_board_port_t, launcher_page_ready) ||
         port->initialize == NULL || port->display == NULL ||
         port->display_profile == NULL ||
         ((port->lock_display == NULL) != (port->unlock_display == NULL))) {

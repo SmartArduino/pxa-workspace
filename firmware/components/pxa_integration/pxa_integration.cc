@@ -46,9 +46,6 @@
 #include <pxsys/reference_lvgl.h>
 #include <pxsys/standard_system.h>
 
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
-extern "C" void pxa_gamekit_launcher_ready(size_t apps, bool preview);
-#endif
 #include "pxa_board_api.h"
 #include "pxa_bluetooth.h"
 #include "pxa_screenshot.h"
@@ -2090,9 +2087,10 @@ bool CreateSystem(const pxa_board_port_t* board,
         ui_config.resolve_app_metadata = ResolveAppMetadata;
         ui_config.app_icon_context = g_bridge;
         ui_config.resolve_app_icon = ResolveAppIcon;
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
         ui_config.launcher_thumbnail_bytes = 64 * 1024;
-        ui_config.launcher_page_ready = pxa_gamekit_launcher_ready;
+        if (board->struct_size >= sizeof(*board))
+            ui_config.launcher_page_ready = board->launcher_page_ready;
         ui_config.launcher_poll = pxsys_esp_pxa_bridge_launcher_poll;
         ui_config.launcher_pool_bytes = 384 * 1024;
         ui_config.launcher_preview = [](void*, size_t index, pxsys_app_identity_t* id,

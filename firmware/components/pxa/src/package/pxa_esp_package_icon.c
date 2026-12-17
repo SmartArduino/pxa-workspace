@@ -121,7 +121,7 @@ done:
     return result;
 }
 
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
 #include "pxa_esp_icon_qoi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"

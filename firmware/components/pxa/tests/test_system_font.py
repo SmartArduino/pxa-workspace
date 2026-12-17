@@ -134,7 +134,7 @@ static inline int nvs_set_blob(int h,const char *key,const void *data,size_t siz
     fclose(f);return n==size?0:-1;
 }
 ''')
-    subprocess.run(compile_args + ["-DCONFIG_PXA_DOIT2_LCD_CLOCK_HZ=1"], check=True)
+    subprocess.run(compile_args + ["-DPXA_FACTORY_FONT_STAMP=1"], check=True)
     filename = "noto_sans_cjk_common.ttf"
     def prepare(reclaim, hit, selected):
         r = subprocess.run([str(work / "test"), str(sd), str(int(reclaim))], cwd=work,

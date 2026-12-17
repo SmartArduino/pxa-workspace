@@ -153,7 +153,7 @@ typedef struct {
     uint64_t package_bytes; /* Signed file sizes and manifest, zero if unavailable. */
 } pxa_esp_package_entry_t;
 
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
 enum { METADATA_HANDOFF_SLOTS = 64 };
 typedef struct {
     uint64_t revision;
@@ -196,7 +196,7 @@ typedef struct {
     void *sync_callback_user_data;
     uint32_t builtin_scan_generation;
     uint64_t last_metadata_revision;
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
     metadata_handoff_t *handoff[METADATA_HANDOFF_SLOTS];
 #endif
     pxa_esp_installations_t *pending_volume_owner;
@@ -357,7 +357,7 @@ static void release_store(void) {
     if (g_store->sync_lock != NULL) vSemaphoreDelete(g_store->sync_lock);
     if (g_store->installer != NULL)
         pxa_posix_installer_deinit(g_store->installer);
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
     for (size_t i = 0; i < METADATA_HANDOFF_SLOTS; ++i) heap_caps_free(g_store->handoff[i]);
 #endif
     heap_caps_free(g_store->entries);
@@ -756,7 +756,7 @@ static void update_entry_metadata(pxa_esp_package_entry_t *entry,
     }
 }
 
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
 /* Copy from the just-authenticated manifest, never its scratch pointers.
  * A collision, locale switch or allocation failure simply costs one read. */
 static void handoff_metadata(const pxa_esp_package_entry_t *entry,
@@ -1293,7 +1293,7 @@ pxa_status_t pxa_esp_card_publish(const pxa_esp_card_candidate_t *item,bool cons
             strcpy(entry->storage_key,home.locator);strcpy(entry->root,item->source);
             entry->enabled=!!(home.record.flags&PXA_INSTALL_RECORD_ENABLED);entry->installed=1;entry->has_private_data=1;
             update_installed_metadata(entry,manifest);
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
             handoff_metadata(entry,manifest);
 #endif
             if(!icon_ok)entry->icon_path[0]=0;
@@ -1884,7 +1884,7 @@ static int catalog_volume_home(void *context,const pxa_posix_app_home_t *home) {
     snprintf(entry->storage_key,sizeof(entry->storage_key),"%s",home->locator);
     if(!archived) {
         update_installed_metadata(entry,manifest);
-#if defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
+#if defined(PXA_LAUNCHER_CACHE)
         handoff_metadata(entry,manifest);
 #endif
         snprintf(entry->root,sizeof(entry->root),"%s",root);

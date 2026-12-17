@@ -63,6 +63,8 @@ typedef struct {
     void (*prepare_catalog_storage)(void* context);
     /* Wake a dark screen on the LVGL thread. True consumes this key sequence. */
     bool (*wake_for_gamepad)(void* context);
+    /* Optional marker for the next complete launcher page sent to the panel. */
+    void (*launcher_page_ready)(size_t apps, bool preview);
 } pxa_board_port_t;
 
 typedef pxa_port_display_t pxa_board_display_state_t;

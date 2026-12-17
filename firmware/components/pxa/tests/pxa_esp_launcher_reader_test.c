@@ -8,7 +8,7 @@
 #include <string.h>
 #include "pxa_esp_package_store.h"
 #define ESP_PLATFORM 1
-#define CONFIG_PXA_DOIT2_LCD_CLOCK_HZ 1
+#define PXA_LAUNCHER_CACHE 1
 #include "pxa_esp_package_icon.h"
 #define ICON_SLOT_BYTES 8192
 #define PXA_ESP_PACKAGE_MAX_ICON_DIMENSION 256u

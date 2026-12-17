@@ -10,7 +10,7 @@
 #include "pxa_esp_record_seal.h"
 #include "pxa/pxa_esp_storage.h"
 #define ESP_PLATFORM 1
-#define CONFIG_PXA_DOIT2_LCD_CLOCK_HZ 1
+#define PXA_LAUNCHER_CACHE 1
 #include "pxa/pxa_host.h"
 
 #define CONFIG_PXA_MOUNT_POINT "/test"

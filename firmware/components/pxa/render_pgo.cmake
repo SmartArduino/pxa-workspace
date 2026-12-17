@@ -2,9 +2,9 @@ if(NOT PXA_RENDER_PGO MATCHES "^(generate|use)$")
     message(FATAL_ERROR "PXA_RENDER_PGO must be off, generate or use")
 endif()
 if(NOT CONFIG_COMPILER_OPTIMIZATION_PERF OR NOT CONFIG_PXA_ENABLED OR
-   NOT PXA_BOARD MATCHES "^(espp4-a|sensecap-watcher)$" OR
+   NOT "RENDER_PGO" IN_LIST pxa_host_features OR
    NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_VERSION VERSION_LESS 16)
-    message(FATAL_ERROR "Render PGO requires PXA, a performance build, ESP GCC 16 and espp4-a or sensecap-watcher")
+    message(FATAL_ERROR "Render PGO requires PXA, a performance build, ESP GCC 16 and a board with RENDER_PGO enabled")
 endif()
 
 set(render_dir "${PXA_C_CORE_ROOT}/src/services/game_render")
