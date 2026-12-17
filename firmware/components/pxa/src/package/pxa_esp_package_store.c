@@ -5235,6 +5235,23 @@ size_t pxa_esp_package_store_visit(
     return count;
 }
 
+pxa_status_t pxa_esp_package_store_try_visit(pxa_esp_package_view_t view,
+    pxa_esp_package_record_visitor_fn visitor, void *user_data, size_t *count) {
+    if (count) *count = 0;
+    if (!valid_package_view(view)) return PXA_STATUS_INVALID_ARGUMENT;
+    if (!store_is_initialized()) return PXA_STATUS_BAD_STATE;
+    SemaphoreHandle_t lock = g_store->metadata_lock;
+    if (xSemaphoreTake(lock, 0) != pdTRUE) return PXA_STATUS_WOULD_BLOCK;
+    if (visitor) {
+        size_t visited = visit_package_records_locked(view, visitor, user_data);
+        if (count) *count = visited;
+    } else if (count) {
+        *count = count_package_records_locked(view);
+    }
+    release_lock(lock);
+    return PXA_STATUS_OK;
+}
+
 bool pxa_esp_package_store_refresh_inbox(void) {
     int success;
     if (!store_is_initialized() || !take_lock(g_store->transaction_lock)) {

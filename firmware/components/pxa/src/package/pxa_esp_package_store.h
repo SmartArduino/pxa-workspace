@@ -234,6 +234,10 @@ size_t pxa_esp_package_store_count(pxa_esp_package_view_t view);
 size_t pxa_esp_package_store_visit(
     pxa_esp_package_view_t view, pxa_esp_package_record_visitor_fn visitor,
     void *user_data);
+/* No wait for flash transactions. A NULL visitor counts without projection.
+ * With both visitor and count NULL this only tests metadata availability. */
+pxa_status_t pxa_esp_package_store_try_visit(pxa_esp_package_view_t view,
+    pxa_esp_package_record_visitor_fn visitor, void *user_data, size_t *count);
 /* Rescan and authenticate staged Inbox sources. Snapshot visits stay read-only. */
 bool pxa_esp_package_store_refresh_inbox(void);
 bool pxa_esp_package_store_icon_source(

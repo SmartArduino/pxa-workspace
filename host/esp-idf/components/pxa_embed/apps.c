@@ -15,6 +15,7 @@ typedef enum { LAUNCH, STOP, MUTATE, STOP_FOR_UNINSTALL } operation_kind_t;
 typedef struct { uint32_t id; pxa_status_t status; } result_t;
 static pxsys_standard_system_t *system_instance;
 static listener_t listeners[8];
+static lv_timer_t *catalog_retry;
 static result_t history[8];
 static uint32_t next_token, next_id;
 static size_t cursor;
@@ -46,6 +47,37 @@ static void emit(pxa_apps_event_type_t type, uint32_t id, pxa_status_t status) {
     }
 }
 
+static void cancel_catalog_retry(void) {
+    if (catalog_retry) lv_timer_delete(catalog_retry);
+    catalog_retry = NULL;
+}
+
+static bool has_listeners(void) {
+    for (size_t i = 0; i < 8; ++i)
+        if (listeners[i].token) return true;
+    return false;
+}
+
+/* An installer can hold the store mutex for seconds. Only probe it after an
+ * actual collision. An ordinary catalog event supersedes the deferred one. */
+static void retry_catalog(lv_timer_t *timer) {
+    (void)timer;
+    pxa_status_t status = pxa_host_try_visit_packages(NULL, NULL, NULL);
+    if (status == PXA_STATUS_WOULD_BLOCK) return;
+    cancel_catalog_retry();
+    emit(PXA_APPS_CATALOG, 0, status);
+}
+
+static pxa_status_t read_catalog(pxa_host_package_visitor_fn visit, void *context, size_t *total) {
+    pxa_status_t status = pxa_host_try_visit_packages(visit, context, total);
+    if (status == PXA_STATUS_WOULD_BLOCK && !catalog_retry && has_listeners() &&
+        pxa_host_package_catalog_status() == PXA_STATUS_OK) {
+        catalog_retry = lv_timer_create(retry_catalog, 100, NULL);
+        if (!catalog_retry) return PXA_STATUS_RESOURCE_LIMIT;
+    }
+    return status;
+}
+
 pxa_status_t pxa_apps_subscribe(pxa_apps_listener_t listener, void *context, uint32_t *token) {
     if (!listener || !token) return PXA_STATUS_INVALID_ARGUMENT;
     if (!system_instance) return PXA_STATUS_BAD_STATE;
@@ -61,6 +93,7 @@ pxa_status_t pxa_apps_subscribe(pxa_apps_listener_t listener, void *context, uin
 void pxa_apps_unsubscribe(uint32_t token) {
     for (size_t i = 0; i < 8; ++i)
         if (listeners[i].token == token) listeners[i] = (listener_t){0};
+    if (!has_listeners()) cancel_catalog_retry();
 }
 
 typedef struct {
@@ -102,11 +135,10 @@ pxa_status_t pxa_apps_query_versioned(size_t offset, pxa_host_package_info_t *ro
     if (!version || !count || !total || (!rows && capacity)) return PXA_STATUS_INVALID_ARGUMENT;
     *count = *total = 0;
     *version = 0;
-    pxa_status_t status = pxa_host_package_catalog_status();
-    if (status != PXA_STATUS_OK) return status;
     query_t q = {.offset = offset, .capacity = capacity, .rows = rows,
                  .version = UINT64_C(14695981039346656037), .versioned = true};
-    pxa_host_visit_packages(false, SIZE_MAX, collect, &q);
+    pxa_status_t status = read_catalog(collect, &q, NULL);
+    if (status != PXA_STATUS_OK) return status;
     status = pxa_host_package_catalog_status();
     if (status != PXA_STATUS_OK) return status;
     *version = q.version ? q.version : 1;
@@ -120,14 +152,10 @@ pxa_status_t pxa_apps_query(size_t offset, pxa_host_package_info_t *rows, size_t
                             size_t *count, size_t *total) {
     if (!count || !total || (!rows && capacity)) return PXA_STATUS_INVALID_ARGUMENT;
     *count = *total = 0;
-    pxa_status_t status = pxa_host_package_catalog_status();
-    if (status != PXA_STATUS_OK) return status;
-    if (!capacity) {
-        *total = pxa_host_package_count();
-        return PXA_STATUS_OK;
-    }
+    if (!capacity) return read_catalog(NULL, NULL, total);
     query_t q = {.offset = offset, .capacity = capacity, .rows = rows};
-    pxa_host_visit_packages(false, SIZE_MAX, collect, &q);
+    pxa_status_t status = read_catalog(collect, &q, NULL);
+    if (status != PXA_STATUS_OK) return status;
     *count = q.count;
     *total = q.total;
     return PXA_STATUS_OK;
@@ -135,10 +163,9 @@ pxa_status_t pxa_apps_query(size_t offset, pxa_host_package_info_t *rows, size_t
 
 static pxa_status_t lookup(const char *identity, pxa_host_package_info_t *row) {
     if (!identity || !*identity) return PXA_STATUS_INVALID_ARGUMENT;
-    pxa_status_t status = pxa_host_package_catalog_status();
-    if (status != PXA_STATUS_OK) return status;
     query_t q = {.capacity = 1, .rows = row, .identity = identity};
-    pxa_host_visit_packages(false, SIZE_MAX, collect, &q);
+    pxa_status_t status = read_catalog(collect, &q, NULL);
+    if (status != PXA_STATUS_OK) return status;
     if (!q.count) return PXA_STATUS_NOT_FOUND;
     if (!row->has_publisher_root || row->ambiguous) return PXA_STATUS_DENIED;
     return PXA_STATUS_OK;
@@ -178,11 +205,13 @@ void pxa_apps_bind(pxsys_standard_system_t *system) {
     system_instance = system;
     if (!system) {
         discard();
+        cancel_catalog_retry();
         memset(listeners, 0, sizeof(listeners));
     }
 }
 
 void pxa_apps_catalog_changed(void) {
+    cancel_catalog_retry();
     emit(PXA_APPS_CATALOG, 0, pxa_host_package_catalog_status());
 }
 

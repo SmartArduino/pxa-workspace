@@ -6695,6 +6695,24 @@ static bool project_host_package(const pxa_esp_package_record_t *record,
     return projection->count < projection->capacity;
 }
 
+pxa_status_t pxa_host_try_visit_packages(pxa_host_package_visitor_fn visit,
+                                         void *context, size_t *count) {
+    if (count) *count = 0;
+    pxa_status_t status = pxa_host_package_catalog_status();
+    if (status != PXA_STATUS_OK) return status;
+    if (!g_host.initialized) return PXA_STATUS_BAD_STATE;
+    pxa_esp_host_package_projection_t projection = {
+        .capacity = SIZE_MAX, .visit = visit, .context = context
+    };
+    pxa_esp_host_public_state_t state;
+    if (visit) {
+        public_state_snapshot(&state);
+        if (state.package_active) projection.active_identity = state.identity;
+    }
+    return pxa_esp_package_store_try_visit(PXA_ESP_PACKAGE_VIEW_MANAGED,
+        visit ? project_host_package : NULL, &projection, count);
+}
+
 size_t pxa_esp_host_package_count(void) {
     if (!g_host.initialized) return 0;
     return pxa_esp_package_store_count(PXA_ESP_PACKAGE_VIEW_MANAGED);

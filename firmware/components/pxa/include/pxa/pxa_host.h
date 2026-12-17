@@ -266,6 +266,11 @@ size_t pxa_host_list_packages(pxa_host_package_info_t *packages,
 typedef void (*pxa_host_package_visitor_fn)(void *context, const pxa_host_package_info_t *package);
 size_t pxa_host_visit_packages(bool input_methods_only, size_t capacity,
                                pxa_host_package_visitor_fn visit, void *context);
+/* Managed catalog for UI callers. Never waits for a storage transaction.
+ * Pass NULL for visit to count, or NULL for both visit and count to probe.
+ * The visitor has the same borrowing and locking rules as above. */
+pxa_status_t pxa_host_try_visit_packages(pxa_host_package_visitor_fn visit,
+                                         void *context, size_t *count);
 /* Includes disabled installed providers. NULL returns the filtered count. */
 size_t pxa_host_list_input_method_packages(pxa_host_package_info_t *packages,
                                            size_t capacity);

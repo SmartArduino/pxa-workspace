@@ -76,16 +76,20 @@ pxsys_instance_ref_t pxsys_instance_ref_invalid(void)
 
 pxa_status_t pxa_host_package_catalog_status(void) { return catalog_status; }
 
-size_t pxa_host_package_count(void) { return PACKAGE_COUNT; }
-
-size_t pxa_host_visit_packages(bool input_methods_only, size_t capacity,
-                               pxa_host_package_visitor_fn visit, void *context)
+static bool metadata_busy;
+static unsigned probes;
+pxa_status_t pxa_host_try_visit_packages(pxa_host_package_visitor_fn visit,
+                                         void *context, size_t *count)
 {
-    assert(!input_methods_only && visit);
+    if (count) *count = 0;
+    if (catalog_status != PXA_STATUS_OK) return catalog_status;
+    if (!visit && !count) ++probes;
+    if (metadata_busy) return PXA_STATUS_WOULD_BLOCK;
+    if (count) *count = PACKAGE_COUNT;
+    if (!visit) return PXA_STATUS_OK;
     ++catalog_visits;
-    const size_t count = capacity < PACKAGE_COUNT ? capacity : PACKAGE_COUNT;
-    for (size_t i = 0; i < count; ++i) visit(context, &catalog[i]);
-    return count;
+    for (size_t i = 0; i < PACKAGE_COUNT; ++i) visit(context, &catalog[i]);
+    return PXA_STATUS_OK;
 }
 
 pxsys_task_manager_t *pxsys_standard_system_tasks(pxsys_standard_system_t *system)
@@ -425,13 +429,52 @@ static void test_host_operations(void)
     assert(pxa_operation_get(completed_ids[1], &result) == PXA_STATUS_OK && result == PXA_STATUS_OK);
 }
 
+static void test_busy_catalog(void)
+{
+    size_t count = 4, total = 4;
+    uint64_t version = 45;
+    pxa_host_package_info_t row;
+    const unsigned before = catalog_events, visits = catalog_visits;
+    metadata_busy = true;
+    assert(pxa_apps_query(0, NULL, 0, &count, &total) == PXA_STATUS_WOULD_BLOCK);
+    assert(!count && !total);
+    assert(pxa_apps_query(0, &row, 1, &count, &total) == PXA_STATUS_WOULD_BLOCK);
+    assert(pxa_apps_query_versioned(0, &row, 1, &count, &total, 0, &version) == PXA_STATUS_WOULD_BLOCK);
+    assert(!count && !total && !version);
+    pxa_operation_id_t op = 42;
+    assert(pxa_apps_launch(catalog[1].id, &op) == PXA_STATUS_WOULD_BLOCK && !op);
+    lv_tick_inc(101);
+    pump();
+    assert(probes == 1 && catalog_events == before && catalog_visits == visits);
+    metadata_busy = false;
+    lv_tick_inc(101);
+    pump();
+    assert(probes == 2 && catalog_events == before + 1 && catalog_visits == visits);
+    assert(pxa_apps_query(0, &row, 1, &count, &total) == PXA_STATUS_OK);
+    assert(count == 1 && total == PACKAGE_COUNT);
+    metadata_busy = true;
+    assert(pxa_apps_query(0, &row, 1, &count, &total) == PXA_STATUS_WOULD_BLOCK);
+    metadata_busy = false;
+    pxa_apps_catalog_changed();
+    lv_tick_inc(201);
+    pump();
+    assert(probes == 2 && catalog_events == before + 2);
+}
+
 static void test_unbind(void)
 {
     pxa_operation_id_t id, replacement;
     pxa_status_t result;
     assert(pxa_apps_install_file("/apps/test.pxa", &id) == PXA_STATUS_OK);
     host_job_t obsolete = host_job;
+    size_t count, total;
+    metadata_busy = true;
+    assert(pxa_apps_query(0, NULL, 0, &count, &total) == PXA_STATUS_WOULD_BLOCK);
     pxa_apps_bind(NULL);
+    metadata_busy = false;
+    lv_tick_inc(201);
+    pump();
+    assert(probes == 2);
     assert(pxa_operation_get(id, &result) == PXA_STATUS_NOT_FOUND);
     assert(pxa_apps_install_file("/apps/test.pxa", &replacement) == PXA_STATUS_BAD_STATE);
     const unsigned events = catalog_events;
@@ -536,6 +579,7 @@ int main(void)
     test_host_operations();
     assert(completion_events == 19);
     test_uninstall();
+    test_busy_catalog();
     test_unbind();
     lv_deinit();
     puts("apps_test passed");

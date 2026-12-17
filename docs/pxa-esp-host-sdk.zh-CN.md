@@ -111,7 +111,8 @@ Host 和正在执行的操作继续工作。
 ## 应用接口与并发
 
 - `pxa_apps_query(offset, rows, capacity, &count, &total)` 只复制本页记录。
-  `PXA_STATUS_WOULD_BLOCK` 表示扫描中，成功且总数为零表示空目录。用记录中的
+  扫描未完成或存储事务占用目录时立即返回 `PXA_STATUS_WOULD_BLOCK`，此时保留原页面，
+  收到 `PXA_APPS_CATALOG` 后再读。成功且总数为零表示空目录。用记录中的
   `id`（发布者指纹和 App ID）操作应用。同名 App 的发行者可能不同。
 - 跨页读取时用 `pxa_apps_query_versioned(offset, rows, capacity, &count, &total, expected, &version)`。
   首页传入 `expected = 0`，后续页传入首页的版本号。返回 `PXA_STATUS_BAD_STATE`
@@ -124,6 +125,8 @@ Host 和正在执行的操作继续工作。
 - 同一时间接受一项操作。提交成功后保存非零操作号，最终结果通过
   `PXA_APPS_COMPLETED` 或 `pxa_operation_get` 读取。后者保留最近 8 条完成记录。
   安装确认与存储操作复用 Host 队列，不增加常驻任务。管理页只在事件或翻页后刷新。
+  若已订阅的页面查询时遇到目录锁竞争，SDK 会合并请求，每 100 毫秒尝试一次非阻塞
+  取锁，不扫描目录。锁可用、收到目录事件或最后一个订阅取消后停止重试。
 - `pxa_apps_subscribe` 最多同时注册 8 个观察者。在页面销毁前调用
   `pxa_apps_unsubscribe(token)`。自绘页面自行提供危险操作确认，目录变化后使旧选择失效。
 

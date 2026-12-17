@@ -58,7 +58,8 @@ pxa_status_t pxa_apps_subscribe(pxa_apps_listener_t listener, void *context, uin
 void pxa_apps_unsubscribe(uint32_t token);
 
 /* A page of copied records. total includes entries outside the requested page.
- * WOULD_BLOCK means discovery has not finished. Never act on row positions. */
+ * WOULD_BLOCK means discovery or a store update is in progress. Subscribed
+ * clients can retry on PXA_APPS_CATALOG. Never act on row positions. */
 pxa_status_t pxa_apps_query(size_t offset, pxa_host_package_info_t *rows, size_t capacity,
                             size_t *count, size_t *total);
 /* Use expected_version == 0 for the first page. Supply the returned version
