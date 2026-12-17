@@ -973,15 +973,11 @@ bool MountPxaStorage() {
 #else
     constexpr bool grow_on_mount = false;
 #endif
-    esp_vfs_littlefs_conf_t config = {
-        .base_path = CONFIG_PXA_MOUNT_POINT,
-        .partition_label = CONFIG_PXA_STORAGE_PARTITION_LABEL,
-        .partition = nullptr,
-        .format_if_mount_failed = format_if_mount_failed && !grow_on_mount,
-        .read_only = false,
-        .dont_mount = false,
-        .grow_on_mount = grow_on_mount,
-    };
+    esp_vfs_littlefs_conf_t config = {};
+    config.base_path = CONFIG_PXA_MOUNT_POINT;
+    config.partition_label = CONFIG_PXA_STORAGE_PARTITION_LABEL;
+    config.format_if_mount_failed = format_if_mount_failed && !grow_on_mount;
+    config.grow_on_mount = grow_on_mount;
     esp_err_t result = esp_vfs_littlefs_register(&config);
 #if defined(CONFIG_PXA_STORAGE_GROW_ON_MOUNT) && defined(CONFIG_PXA_STORAGE_FORMAT_IF_MOUNT_FAILED)
     if (result == ESP_FAIL && IsErasedPxaPartition(partition)) {
