@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -215,10 +216,20 @@ class GameKitProvisioning(unittest.TestCase):
 
             def run_tool(command, **kwargs):
                 if command[0] == args.littlefs_python:
+                    # Preserve the staged tree across the release tool's
+                    # separate create and merged-image readback phases.
+                    staged = root / "littlefs-fixture"
+                    if command[1] == 'extract':
+                        self.assertEqual(release.sha(Path(command[2])), release.sha(root / 'created.bin'))
+                        shutil.copytree(staged, command[3])
+                        return
+                    self.assertEqual(command[1], 'create')
+                    shutil.copytree(command[2], staged)
                     notice = Path(command[2]) / 'system/licenses/bluetooth.txt'
                     with Path(command[3]).open('wb') as image:
                         image.write(notice.read_bytes() if notice.exists() else b'')
                         image.truncate(int(command[4].split('=')[1]))
+                    shutil.copyfile(command[3], root / 'created.bin')
                     return
                 self.assertIn('merge-bin', command)
                 regions = command[command.index('--fill-flash-size') + 2:]
@@ -234,6 +245,8 @@ class GameKitProvisioning(unittest.TestCase):
                 for enabled, layout, offset, size in [(True, 'partitions-large-app.csv', 0x700000, 0x900000),
                                                       (False, 'partitions.csv', 0x510000, 0xaf0000)]:
                     with self.subTest(bluetooth=enabled):
+                        if (root / "littlefs-fixture").exists():
+                            shutil.rmtree(root / "littlefs-fixture")
                         table.write_bytes((self.board_dir / layout).read_bytes())
                         (build / 'config/sdkconfig.json').write_text(json.dumps(dict(BT_ENABLED=enabled)))
                         record = release.build_board(args, self.board, '1')
