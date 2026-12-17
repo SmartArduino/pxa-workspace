@@ -65,7 +65,7 @@ Each board uses its own `build/firmware/<board>/`. Follow its guide for first in
 | `espp4-a` | ESP32-P4, 480×854 DSI display | [ESPP4-A](firmware/boards/espp4-a/README.md) |
 | `sensecap-watcher` | ESP32-S3, 412×412 round display and rotary control | [SenseCAP Watcher](firmware/boards/sensecap-watcher/README.md) |
 | `pai-touch` | ESP32-S3, 296×240, touch and audio | [Pai Touch](firmware/boards/pai-touch/README.md) |
-| `epdiy-v7` | ESP32-S3, custom 40-pin e-paper wiring | [EPDiy V7 scope](firmware/boards/epdiy-v7/README.md) |
+| `epdiy-v7` | ESP32-S3, custom 40-pin e-paper wiring. The current driver is incompatible with the system license policy and required IDF version. | [EPDiy V7 limitations](firmware/boards/epdiy-v7/README.md) |
 | `m5stack-tab5` | ESP32-P4, 720×1280 DSI display, ESP32-C6 Wi-Fi; not yet verified on hardware | [M5Stack Tab5](firmware/boards/m5stack-tab5/README.md) |
 | `lilygo-t-deck` | ESP32-S3, 320×240, touch, keyboard and trackball; not yet verified on hardware | [LilyGo T-Deck](firmware/boards/lilygo-t-deck/README.md) |
 

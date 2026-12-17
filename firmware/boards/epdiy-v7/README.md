@@ -1,5 +1,11 @@
 # EPDiy V7 40-pin 墨水屏
 
+**当前不能用于 PXA 系统固件。** [现有驱动](vendor/epdiy/UPSTREAM.md)采用
+LGPL-3.0-or-later，不符合[系统许可证准入规则](../../../deps/pxa-system/docs/zh-CN/system-license-policy.md)。
+此外，板级 LCD_CAM 驱动依赖 IDF 5.x 的 GDMA 和 RMT 接口，当前 Host 存储需要
+IDF 6 的 `esp_blockdev`。重新启用前须获得符合规则的实现，完成 IDF 6 适配，
+并在实物上复核波形时序、供电和刷新。下文保留原接线和配置供维护参考。
+
 适配指定的 `epdiy_v7_40pin_factory_waveform_normalized` 参考工程。
 这是该工程的定制 40-pin 接线版本，不能直接视为所有 EPDiy V7 和所有面板的通用配置。
 
@@ -19,21 +25,10 @@
 `epdiy_v7_panel` 定义保留其实际参数。没有参考依据的触控、音频、SD 卡和电池采样
 未声明为硬件能力。需要触控时，应补充实际控制器型号、地址与引脚。
 
-## 构建
+## 历史构建配置
 
-使用 **ESP-IDF 5.5.4**。板级 manifest 限定 `>=5.5.4,<6.0`，因为参考 LCD_CAM
-输出直接使用该版本系列的 GDMA / RMT HAL；没有声称兼容 IDF 6.x。
-
-在项目根目录运行：
-
-```sh
-source /path/to/esp-idf-v5.5.4/export.sh
-tools/firmware.sh epdiy-v7 build
-tools/firmware.sh epdiy-v7 menuconfig
-tools/firmware.sh epdiy-v7 flash --port /dev/ttyUSB1 --baud 921600
-python3 tools/pxadb/pxadb.py info --port /dev/ttyUSB1 --baud 921600
-./tools/pxadb-gui.sh --port /dev/ttyUSB1 --baud 921600
-```
+参考工程使用 **ESP-IDF 5.5.4**，板级 manifest 限定 `>=5.5.4,<6.0`。
+仅放宽 manifest 中的版本范围不能解决上述兼容问题。
 
 默认构建目录为 `build/firmware/epdiy-v7/`。板级依赖已独立锁定在
 `firmware/dependencies.lock.epdiy-v7`，只选择此板时才会参与解析。
