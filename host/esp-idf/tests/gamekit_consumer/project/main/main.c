@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #define FILESYSTEM "/pxa"
-#define TEST_ROOT FILESYSTEM "/host-sdk-gamekit"
+#define TEST_ROOT FILESYSTEM "/PXA/media/host-sdk-gamekit"
 #define TEST_COPY TEST_ROOT "/test-input.pxa"
 #define PARTITION_LABEL "pxa_data"
 #define TEST_LIMIT (8u * 1024u * 1024u)

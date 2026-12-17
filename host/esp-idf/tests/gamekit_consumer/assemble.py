@@ -56,7 +56,7 @@ def main():
     parser.add_argument("--managed-components", required=True, type=Path)
     parser.add_argument("--identity", required=True)
     parser.add_argument("--package", required=True, type=Path, help="Local signed package, only hashed")
-    parser.add_argument("--device-path", default="/pxa/inbox/host-counter.pxa")
+    parser.add_argument("--device-path", default="/pxa/PXA/media/host-counter.pxa")
     args = parser.parse_args()
 
     if not re.fullmatch(r"[0-9a-f]{64}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args.identity):
