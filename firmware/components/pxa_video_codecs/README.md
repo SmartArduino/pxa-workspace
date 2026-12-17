@@ -37,10 +37,9 @@ memory defaults below. Existing SDK configurations retain saved settings.
   code in flash, freeing internal SRAM for per-macroblock data. The linker
   selects this layout by archive hash. An unrecognized archive uses its own
   layout, as does a build configured with `-DPXA_GAMEKIT_COLD_VIDEO_IN_FLASH=OFF`.
-- ESP-Mosaico uses `CONFIG_ESP_OPENH264_PROFILE_MINIMAL=y` and
-  `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with PSRAM XIP disabled to leave
-  memory for decoding and playback. The board places the P/B CABAC
-  macroblock loops and residual parser in internal RAM. Large RGB565 reads
+- ESP-Mosaico uses the minimal decoder profile with Bluetooth enabled
+  and the balanced profile without Bluetooth. With the minimal profile the
+  decoder assembly stays in IRAM and its buffers use PSRAM. Large RGB565 reads
   into a padded Surface can use DMA2D while preserving the caller's stride.
   For installed boards, see the
   [partition migration guidance](../../boards/esp-mosaico/README.md).
@@ -93,13 +92,41 @@ An RGB consumer such as the compositor can materialize the logical RGB565
 rectangle once and reuse it for the lifetime of that frame. If staging is
 unavailable the decoder uses the existing RGB Surface output.
 
-Fresh ESPP4-A, DOIT GameKit 2 and ESP-Mosaico builds default to `MAX_SPEED`.
+Fresh ESPP4-A, DOIT GameKit 2, ESP-Mosaico and ESP32-S31-Korvo-1 builds
+default to `MAX_SPEED`. DOIT ESP32-S31 DevKit defaults to `FAST`.
 `MAX_SPEED` skips deblocking, uses simpler interpolation, and can
 introduce visible inter-frame drift until the next IDR. Override either
 default with `-DPXA_ESP_OPENH264_DECODE_MODE=FAST` or
 `-DPXA_ESP_OPENH264_DECODE_MODE=MAX_SPEED`. Existing build directories retain
 their configured value. This setting is independent of the build-time memory
 profile.
+
+### ESP32-S31 parser stack and playback checks
+
+With the optimized decoder, `-DPXA_S31_H264_INTERNAL_STACK=ON` lets the
+core-0 H.264 parser try a 16 KiB high-performance SRAM stack. Only GameKit 2
+enables this by default. Before allocation the internal heap must have 56 KiB
+free (64 KiB with the RTC heap), including 48 KiB of DMA-capable byte-addressable
+internal RAM with a largest block of at least 32 KiB. A failed check or allocation
+falls back to PSRAM. The startup log identifies the chosen stack. MJPEG keeps
+its existing stack policy.
+
+On S31 configurations with an RTC heap, the pthread wrapper keeps the vendor
+reconstruction worker and the core-1 PXA runtime off low-power RAM so PIE can
+save its context. Enabling the parser preference does not enable GameKit 2
+priorities, panel transforms or pixel filters. Measure camera, Bluetooth,
+audio and display headroom on each board before changing its default.
+
+For Billy, [record and compare playback](../../boards/doit-gamekit-2/docs/billy-video-tuning.md#esp32-s31-播放回归检查)
+with a separate baseline per board and build profile. With Python 3.10+
+the native tests below also check the board policies and measurement logic.
+To check actual recordings, configure the tests with
+`-DPXA_BILLY_BASELINE="$base" -DPXA_BILLY_RUNS="$post;$reopen;$second"`
+using absolute paths. This adds `billy_playback_regression` to CTest. Without
+recordings the host tests cannot measure the vendor decoder or panel.
+
+### Decoder memory and licensing
+
 The vendor library manages its own decoder heap. PXA charges output,
 conversion, and audio buffers to the application resource budget.
 

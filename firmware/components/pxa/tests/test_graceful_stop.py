@@ -19,7 +19,30 @@ FIXTURE=r'''
 #define PXA_HOST_SYSTEM_LIFECYCLE_BACKGROUND 0
 #define PXA_HOST_RUNTIME_START_FAILED 1
 #define PXA_HOST_RUNTIME_CLOSING 2
+using TickType_t=unsigned;
+constexpr unsigned pdTRUE=1, PXA_ESP_HOST_CMD_STOP=9;
+constexpr TickType_t pdMS_TO_TICKS(unsigned ms) {return ms;}
+struct pxa_esp_host_command_t {
+    uint8_t type;
+    struct {struct {uint64_t host_instance_id;uint8_t reason;} stop;} payload;
+};
+struct pxa_esp_host_public_state_t { bool package_active;uint64_t main_instance_id;char identity[130]; };
+pxa_esp_host_public_state_t state{true,21,"old"};
+unsigned wakes, sends, waited;
+bool saturated=true;
+void public_state_snapshot(pxa_esp_host_public_state_t *out) {*out=state;}
+void wake_runtime_thread() {++wakes;}
+int xQueueSendToBack(int queue,pxa_esp_host_command_t *cmd,TickType_t wait) {
+    assert(queue && cmd->type==PXA_ESP_HOST_CMD_STOP);
+    ++sends;waited=wait;
+    if (saturated) return 0;
+    state.main_instance_id=22; // Simulate replacement during the bounded wait.
+    assert(cmd->payload.stop.host_instance_id==21 && cmd->payload.stop.reason==PXA_STOP_NORMAL);
+    return pdTRUE;
+}
 struct Host {
+    bool initialized;
+    int queue;
     struct {pxa_component_t active_component;pxa_runtime_t *runtime;char active_identity[130];uint64_t active_instance_id;} activation;
     unsigned graceful_stop_active,cooperative_exit_pending,lifecycle_delivered,graceful_stop_after_back,shutdown_complete;
     unsigned ui_foreground_requested;
@@ -68,6 +91,17 @@ void reset() {
     drains=queries=stops=backs=starts=failures=closing=lock_depth=0;now=100;exit_on_drain=false;start_ok=true;snapshot_status=PXA_STATUS_OK;snapshot={};
 }
 int main() {
+    assert(pxa_esp_host_management_stop("old")==PXA_STATUS_UNAVAILABLE);
+    g_host.initialized=true;g_host.queue=1;
+    assert(pxa_esp_host_management_stop("other")==PXA_STATUS_NOT_FOUND);
+    assert(!pxa_esp_host_stop_with_reason("old",20,PXA_STOP_NORMAL) && sends==0);
+    assert(!pxa_esp_host_stop_with_reason("old",21,PXA_STOP_NORMAL) && sends==1 && !waited);
+    assert(pxa_esp_host_management_stop("old")==PXA_STATUS_BUSY && !wakes && waited==250);
+    saturated=false;
+    assert(pxa_esp_host_management_stop("old")==PXA_STATUS_OK && wakes==1 && waited==250);
+    assert(!pxa_esp_host_stop_with_reason("old",21,PXA_STOP_NORMAL) && sends==3);
+    state.package_active=false;
+    assert(pxa_esp_host_management_stop("old")==PXA_STATUS_NOT_FOUND && sends==3);
     reset();g_host.graceful_stop_active=0;advance_graceful_stop();assert(!drains && !queries && !stops);
     reset();advance_graceful_stop();assert(drains==1 && !queries && !stops && g_host.graceful_stop_active);
     g_host.lifecycle_delivered=0;snapshot.pending_requests=1;advance_graceful_stop();assert(queries==1 && !stops);
@@ -99,7 +133,8 @@ def main():
     stop_definition=production.rindex('static void begin_graceful_stop(')
     source=FIXTURE.replace('// PRODUCTION',function(production[stop_definition:],
         'static void begin_graceful_stop(')+'\n'+'\n'.join(function(production,s) for s in (
-        'int graceful_stop_ready(', 'void advance_graceful_stop(')))
+        'static pxa_status_t queue_stop(', 'pxa_status_t pxa_esp_host_management_stop(',
+        'bool pxa_esp_host_stop_with_reason(', 'int graceful_stop_ready(', 'void advance_graceful_stop(')))
     with tempfile.TemporaryDirectory(prefix='pxa-graceful-stop-') as directory:
         unit=Path(directory)/'stop.cpp';binary=Path(directory)/'stop';unit.write_text(source)
         subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Wextra','-Werror',

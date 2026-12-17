@@ -26,7 +26,11 @@ public:
     // An external output stack requires a sink that never performs flash I/O
     // and owns all buffers submitted to its DMA driver.
     bool Initialize(Write write, void* context, bool device_paced = false,
-                    uint32_t sample_rate = 16000, bool external_output_stack = false);
+                    uint32_t sample_rate = 16000, bool external_output_stack = false,
+                    unsigned output_priority = 6);
+    // Only read on the output task, inside Write. True for the first block
+    // following an idle wait, independent of how long a device write took.
+    bool resuming() const { return resuming_; }
     struct MusicStats {
         pxa_audio_buffer_t buffer = {};
         uint64_t ready_max_us = 0;
@@ -58,6 +62,7 @@ private:
     bool sound_paused_[3] = {};
     Write write_ = nullptr;
     void* write_context_ = nullptr;
+    bool resuming_ = true;
     bool device_paced_ = false;
     uint32_t sample_rate_ = 16000;
     void ReleaseSound(PlayingSound& sound);

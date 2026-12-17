@@ -58,3 +58,21 @@ target_include_directories(decoder_thread_test PRIVATE "${root}/src" "${root}/..
 target_compile_options(decoder_thread_test PRIVATE -O2 -UNDEBUG -Wall -Wextra -Werror)
 add_test(NAME high_profile_two_workers COMMAND decoder_thread_test "${CMAKE_CURRENT_LIST_DIR}/fixtures/high-640x360.h264")
 set_tests_properties(high_profile_two_workers PROPERTIES TIMEOUT 30)
+
+# The host tests verify the measurement logic. Only a board recording can
+# exercise the vendor decoder, allocator, audio mixer and display together.
+set(PXA_BILLY_BASELINE "" CACHE FILEPATH "Known-good Billy recording for one ESP32-S31 board")
+set(PXA_BILLY_RUNS "" CACHE STRING "Semicolon-separated list of candidate Billy recordings")
+set(pxadb_dir "${CMAKE_CURRENT_LIST_DIR}/../../../../tools/pxadb")
+find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME h264_board_defaults COMMAND "${Python3_EXECUTABLE}" "${pxadb_dir}/../test_h264_decoder.py")
+    add_test(NAME billy_regression_checks COMMAND "${Python3_EXECUTABLE}" "${pxadb_dir}/test_billy_regression.py")
+endif()
+if(PXA_BILLY_BASELINE OR PXA_BILLY_RUNS)
+    if(NOT PXA_BILLY_BASELINE OR NOT PXA_BILLY_RUNS OR NOT Python3_Interpreter_FOUND)
+        message(FATAL_ERROR "Billy playback comparison requires Python 3.10+, PXA_BILLY_BASELINE and PXA_BILLY_RUNS")
+    endif()
+    add_test(NAME billy_playback_regression COMMAND "${Python3_EXECUTABLE}"
+        "${pxadb_dir}/billy_regression.py" compare "${PXA_BILLY_BASELINE}" ${PXA_BILLY_RUNS})
+endif()

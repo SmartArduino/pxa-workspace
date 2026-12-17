@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "pxa_esp_encoded_audio.h"
 #include "pxa_codec_memory.h"
+#include "pxa_aac_buffers.hpp"
 #include "pxa_esp_resource_memory.h"
 #include "pxa/wire.h"
 #include "esp_aac_dec.h"
@@ -11,9 +12,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include <algorithm>
 #include <array>
-#include <cstring>
 #include <new>
 
 namespace {
@@ -25,6 +24,9 @@ constexpr size_t max_pcm_chunk = 48000 / 50 * 2 * sizeof(int16_t);
 constexpr size_t max_decoded_frame = 16384;
 constexpr const char *tag = "PxaEncodedAudio";
 
+using Packets=pxa_aac::PacketRing<queue_bytes,queue_packets,PXA_AUDIO_ENCODED_PACKET_BYTES>;
+static_assert(PXA_AUDIO_ENCODED_BATCH_BYTES<=queue_bytes && PXA_AUDIO_ENCODED_BATCH_MAX<=queue_packets);
+
 struct Stream {
     const pxa_memory_allocator_t *allocator;
     void *context;
@@ -32,19 +34,14 @@ struct Stream {
     uint64_t session;
     unsigned sample_rate, channels;
     // Producer and consumer share this bounded ring under queue_lock.
-    std::array<uint8_t,queue_bytes> queue{};
-    std::array<uint16_t,queue_packets> lengths{};
-    size_t read_at=0, bytes=0;
-    unsigned read_slot=0, count=0;
+    Packets packets{};
     uint64_t last_pts=0;
     bool have_pts=false, finishing=false, drained=false, worker_owned=false;
     pxa_status_t error=PXA_STATUS_OK;
     // After attach publishes the stream, only the worker touches the codec.
     void *decoder=nullptr;
-    std::array<uint8_t,PXA_AUDIO_ENCODED_PACKET_BYTES> packet{};
-    // Decode at a fixed offset so a partial 20ms mixer chunk can precede it.
-    alignas(4) std::array<uint8_t,max_pcm_chunk+max_decoded_frame> decoded{};
-    size_t decoded_at=0, decoded_bytes=0;
+    // Two extra AAC-LC stereo frames in the external Stream allocation.
+    pxa_aac::PcmWindow<max_decoded_frame,max_pcm_chunk,2*4096> pcm{};
     uint64_t decode_us=0;
     unsigned frames=0;
 };
@@ -87,22 +84,19 @@ void report_error(Stream &stream,pxa_status_t status) {
     ESP_LOGW(tag,"AAC stream stopped, status=%d",int(status));
 }
 
-bool decode(Stream &stream,size_t bytes) {
+bool decode(Stream &stream,Packets::Packet packet) {
     PxaCodecMemoryScope memory(stream.allocator);
     esp_audio_dec_in_raw_t input{};
-    input.buffer=stream.packet.data();
-    input.len=bytes;
+    input.buffer=packet.data;
+    input.len=packet.size;
     esp_audio_dec_out_frame_t output{};
-    output.buffer=stream.decoded.data()+max_pcm_chunk;
+    output.buffer=stream.pcm.prepare();
     output.len=max_decoded_frame;
-    const size_t partial=stream.decoded_bytes;
-    if (partial)
-        std::memmove(output.buffer-partial,stream.decoded.data()+stream.decoded_at,partial);
     esp_audio_dec_info_t format{};
     const auto started=esp_timer_get_time();
     auto result=esp_aac_dec_decode(stream.decoder,&input,&output,&format);
     stream.decode_us+=esp_timer_get_time()-started;
-    if (result!=ESP_AUDIO_ERR_OK || input.consumed!=bytes ||
+    if (result!=ESP_AUDIO_ERR_OK || input.consumed!=packet.size ||
         !output.decoded_size || output.decoded_size>max_decoded_frame ||
         format.sample_rate!=stream.sample_rate || format.channel!=stream.channels ||
         format.bits_per_sample!=16 || output.decoded_size%(stream.channels*2u)) {
@@ -110,8 +104,7 @@ bool decode(Stream &stream,size_t bytes) {
             PXA_STATUS_PROTOCOL_ERROR);
         return false;
     }
-    stream.decoded_at=max_pcm_chunk-partial;
-    stream.decoded_bytes=partial+output.decoded_size;
+    stream.pcm.append(output.decoded_size);
     if (++stream.frames%128==0)
         ESP_LOGI(tag,"decoded=%u aac_ms=%llu",stream.frames,(unsigned long long)(stream.decode_us/1000));
     return true;
@@ -122,11 +115,8 @@ pxa_status_t publish(Stream &stream,size_t bytes) {
     // against detaching the producer during FLUSH or CLOSE.
     Lock lock;
     if (active!=&stream) return PXA_STATUS_NOT_FOUND;
-    auto result=stream.submit(stream.context,stream.session,stream.decoded.data()+stream.decoded_at,bytes);
-    if (result==PXA_STATUS_OK) {
-        stream.decoded_at+=bytes;
-        stream.decoded_bytes-=bytes;
-    }
+    auto result=stream.submit(stream.context,stream.session,stream.pcm.data(),bytes);
+    if (result==PXA_STATUS_OK) stream.pcm.consume(bytes);
     else if (result!=PXA_STATUS_WOULD_BLOCK) stream.error=result;
     return result;
 }
@@ -139,30 +129,28 @@ Work publish_work(Stream &stream,size_t bytes) {
 }
 Work process(Stream &stream) {
     const size_t pcm_limit=(stream.sample_rate/50)*stream.channels*2;
-    if (stream.decoded_bytes>=pcm_limit) return publish_work(stream,pcm_limit);
+    if (stream.pcm.size()>=pcm_limit) return publish_work(stream,pcm_limit);
 
-    size_t bytes=0;
+    Packets::Packet packet{};
     {
         Lock lock;
         if (active!=&stream) return Work::more;
         if (stream.error || stream.drained) return Work::idle;
-        if (stream.count) {
-            bytes=stream.lengths[stream.read_slot];
-            const size_t first=std::min(bytes,queue_bytes-stream.read_at);
-            std::memcpy(stream.packet.data(),stream.queue.data()+stream.read_at,first);
-            std::memcpy(stream.packet.data()+first,stream.queue.data(),bytes-first);
-            stream.read_at=(stream.read_at+bytes)%queue_bytes;
-            stream.read_slot=(stream.read_slot+1)%queue_packets;
-            stream.bytes-=bytes;
-            --stream.count;
-        } else if (!stream.finishing) return Work::idle;
-        else if (!stream.decoded_bytes) {
+        if (!stream.packets.empty()) packet=stream.packets.front();
+        else if (!stream.finishing) return Work::idle;
+        else if (!stream.pcm.size()) {
             stream.drained=true;
             return Work::idle;
         }
     }
-    if (bytes) return decode(stream,bytes) ? Work::more : Work::idle;
-    return publish_work(stream,stream.decoded_bytes);
+    if (packet.size) {
+        // worker_owned keeps the stream alive even across FLUSH or CLOSE.
+        const bool ok=decode(stream,packet);
+        Lock lock;
+        stream.packets.pop();
+        return ok ? Work::more : Work::idle;
+    }
+    return publish_work(stream,stream.pcm.size());
 }
 
 void worker(void *) {
@@ -252,23 +240,13 @@ int32_t enqueue(Stream &stream,const uint8_t *data,size_t size) {
             !supported_adts(data+at,bytes,stream)) return PXA_STATUS_INVALID_ARGUMENT;
         packets[i]={data+at,bytes};
         at+=bytes;
-        total+=bytes;
+        total+=Packets::charge(bytes);
         last_pts=pts;
     }
     if (at!=size) return PXA_STATUS_INVALID_ARGUMENT;
-    if (count>queue_packets-stream.count || total>queue_bytes-stream.bytes) return PXA_STATUS_WOULD_BLOCK;
-    size_t write_at=(stream.read_at+stream.bytes)%queue_bytes;
-    for (unsigned i=0;i<count;++i) {
-        const auto &packet=packets[i];
-        const size_t first=std::min<size_t>(packet.bytes,queue_bytes-write_at);
-        std::memcpy(stream.queue.data()+write_at,packet.data,first);
-        std::memcpy(stream.queue.data(),packet.data+first,packet.bytes-first);
-        write_at=(write_at+packet.bytes)%queue_bytes;
-        stream.lengths[(stream.read_slot+stream.count+i)%queue_packets]=packet.bytes;
-    }
-    const bool was_empty=stream.count==0;
-    stream.count+=count;
-    stream.bytes+=total;
+    if (!stream.packets.fits(count,total)) return PXA_STATUS_WOULD_BLOCK;
+    const bool was_empty=stream.packets.empty();
+    for (unsigned i=0;i<count;++i) stream.packets.push(packets[i].data,packets[i].bytes);
     stream.have_pts=true;
     stream.last_pts=last_pts;
     if (was_empty) xTaskNotifyGive(worker_task);

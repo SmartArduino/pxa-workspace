@@ -15,6 +15,30 @@ private:
     uint32_t start_ = 0, period_ = 0;
 };
 
+// The FT6336U shares the display task. A failed transaction can already
+// exceed a poll period, so start the next delay *after* the failed read.
+class TouchRetry {
+public:
+    bool healthy() const { return failures_ == 0; }
+    bool reset_low() const { return reset_low_; }
+    uint32_t Failed() {
+        if (failures_ < 4) ++failures_;
+        if (failures_ == 3) {
+            reset_low_ = true;
+            return 20;
+        }
+        return failures_ == 1 ? 20 : failures_ == 2 ? 60 : 1000;
+    }
+    uint32_t ReleaseReset() {
+        reset_low_ = false;
+        return 300; // FT6336U Trsi, as at power-on.
+    }
+    void Succeeded() { failures_ = 0; }
+private:
+    uint8_t failures_ = 0;
+    bool reset_low_ = false;
+};
+
 // Leave a short full-rate tail for debounce, touch-up and pointer delivery.
 class DirectUiPacing {
 public:

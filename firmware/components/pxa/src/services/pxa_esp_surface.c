@@ -2164,10 +2164,16 @@ void pxa_esp_surface_set_fill_bands_callback(
 }
 
 void pxa_esp_surface_require_composition(void) {
+    /* A retained Canvas already invalidates its damaged LVGL rectangles.
+     * A frame-ready callback also asks the board to repaint the whole display
+     * when it cannot acquire a direct frame. Only a live Surface needs that
+     * second path, including when its last frame is paused under a new HUD.
+     * New surfaces reset their composition state at creation. */
     taskENTER_CRITICAL(&g_surface_lock);
-    g_composition_required = true;
+    const bool compose = g_surface != NULL && !g_surface->closing;
+    if (compose) g_composition_required = true;
     taskEXIT_CRITICAL(&g_surface_lock);
-    notify_frame_ready();
+    if (compose) notify_frame_ready();
 }
 
 bool pxa_esp_surface_composition_required(void) {

@@ -79,12 +79,12 @@ Docker Desktop 的 USB/IP 也有官方路径，但需要额外配置；本配套
 
 ## 原生工具链与自行构建
 
-WASI SDK 34 已提供 Windows/macOS/Linux 多架构归档，[上游发行页](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-34) 是 C++→Wasm 编译器来源，**不包含 PXA 的设备 AOT 与 Host**。
+WASI SDK 35 已提供 Windows/macOS/Linux 多架构归档，[上游发行页](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35) 是 C++→Wasm 编译器来源，**不包含 PXA 的设备 AOT 与 Host**。
 
 完整原生 PXA 开发环境必须保持以下约束：
 
 1. 与 `deps/pxa-system/config/wamr.json` 一致的 WAMR 和 Espressif LLVM 提交，并保留 Xtensa、RISCV 等目标后端；不能只用发行标签猜版本。
-2. 对应平台 WASI SDK 34、CMake、Ninja、OpenSSL 与 Python，及 `pyserial`、Pillow。
+2. 对应平台 WASI SDK 35、CMake、Ninja、OpenSSL 与 Python，及 `pyserial`、Pillow。
 3. 对应平台的 PXA 模拟器和包安装器，以及相同固定 LVGL、音频、压缩、字体等依赖。
 4. 移植工具脚本的 POSIX 锁、进程组、Unix socket、动态库和平台路径，再执行真实 Guest、包验证及输入回归。
 

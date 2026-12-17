@@ -11,6 +11,8 @@ typedef struct {
     char app[65], name[PXA_ESP_PACKAGE_NAME_BYTES];
     uint8_t publisher[32], digest[32];
     uint64_t sequence;
+    /* Only a first binding of a program without private state can be silent. */
+    bool preload;
 } pxa_esp_card_candidate_t;
 
 void pxa_esp_card_apps_start(void);

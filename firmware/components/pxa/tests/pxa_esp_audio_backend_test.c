@@ -436,6 +436,9 @@ int main(void) {
         assert(info.queue_frames==7680 && g_audio.voices[0]->buffered);
         assert(!b.commit(b.context,a,&native_gain));
         int16_t sentence[320]; for(unsigned i=0;i<320;++i) sentence[i]=10000;
+        const unsigned before_buffered = device_wakes;
+        assert(!b.submit(b.context,a,(uint8_t *)sentence,sizeof(sentence)));
+        assert(device_wakes == before_buffered + 1);
         assert(!b.submit(b.context,a,(uint8_t *)sentence,sizeof(sentence)));
         for(unsigned tick=0;tick<20;++tick) {
             assert(pxa_esp_audio_render(rendered,320)==320);
@@ -443,6 +446,13 @@ int main(void) {
         }
         assert(pxa_esp_audio_render(rendered,320)==320);
         for(unsigned i=0;i<320;++i) assert(rendered[i]==10000);
+        assert(!b.submit(b.context,a,(uint8_t *)sentence,sizeof(sentence)));
+        assert(device_wakes == before_buffered + 1);
+        assert(pxa_esp_audio_render(rendered,320)==320);
+        assert(pxa_esp_audio_render(rendered,320)==320);
+        assert(!pxa_esp_audio_render(rendered,320));
+        assert(!b.submit(b.context,a,(uint8_t *)sentence,sizeof(sentence)));
+        assert(device_wakes == before_buffered + 2);
         b.close(b.context,a); pxa_esp_audio_deinitialize();
     } else assert(b.open_pcm_buffered(b.context,&speech_format,&info,&a)==PXA_STATUS_UNSUPPORTED);
     pxa_memory_stats_t stats;

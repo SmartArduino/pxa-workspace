@@ -135,7 +135,7 @@ private:
     bool InitializeButtons();
     bool RegisterInteraction();
     bool InitializeTouch();
-    void PollTouch(uint32_t now);
+    uint32_t PollTouch(uint32_t now);
     void CancelTouch();
     void WakeRemotePointers();
     bool CreateRemotePointer(uint8_t id);
@@ -209,6 +209,7 @@ private:
     bool direct_active_ = false, handling_lvgl_ = false, quiet_last_ = false;
     std::atomic<bool> input_pending_{false}, ui_pending_{true};
     BoardDeadline input_timer_, touch_timer_, status_timer_, lvgl_timer_;
+    TouchRetry touch_retry_;
     BoardUiQueue ui_jobs_;
     DirectUiPacing pacing_;
     std::atomic<bool> surface_dirty_{true};
@@ -308,7 +309,11 @@ bool Gamekit::Initialize() {
 #else
     constexpr uint32_t ui_stack_size = 12288;
 #endif
-    if (xTaskCreatePinnedToCore([](void* context) {
+    // LVGL can use PIE on core 1. On S31 a small internal stack can land
+    // in RTC RAM, which cannot save PIE registers. DMA selects HP SRAM
+    // including the IDF reserve, which does not advertise MALLOC_CAP_SIMD.
+    constexpr uint32_t ui_stack_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    if (xTaskCreatePinnedToCoreWithCaps([](void* context) {
             auto* self = static_cast<Gamekit*>(context);
             ESP_LOGI(kTag, "LVGL loop started, core=%d tick=%lu",
                      xPortGetCoreID(), static_cast<unsigned long>(lv_tick_get()));
@@ -327,7 +332,8 @@ bool Gamekit::Initialize() {
                 // for a second 16 ms LVGL polling timer.
                 ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(std::max(delay, uint32_t(1))));
             }
-        }, "gamekit_lvgl", ui_stack_size, this, kPresentPriority, nullptr, 1) != pdPASS) return false;
+        }, "gamekit_lvgl", ui_stack_size, this, kPresentPriority, nullptr, 1,
+        ui_stack_caps) != pdPASS) return false;
     // Product LittleFS has already mounted. Nest the removable volume below
     // it so the existing Files UI and PXADB can access /sdcard without a new
     // storage ABI or replacing installed apps, fonts and private saves.
@@ -577,6 +583,7 @@ void Gamekit::QueueOutput(uint8_t index, bool content, const pxa_esp_surface_fra
 void Gamekit::SubmitFrames() {
     Output output;
     PanelHealth health;
+    uint8_t held = UINT8_MAX;
     bool refresh_entire_panel = true;
     int64_t probe_at = 0, retry_at = 0;
     for (;;) {
@@ -631,7 +638,18 @@ void Gamekit::SubmitFrames() {
             if (output.content) completed_content_frames_.fetch_add(1, std::memory_order_release);
             frame_ready_.store(true, std::memory_order_release);
         }
-        xQueueSend(free_outputs_, &output.index, portMAX_DELAY);
+        // A timed-out SPI2 transfer can still be reading a native output.
+        // Keep the other output usable for recovery, including SPI3 fallback.
+        if (held != UINT8_MAX && !panel_.Retains(native_frames_[held])) {
+            xQueueSend(free_outputs_, &held, portMAX_DELAY);
+            held = UINT8_MAX;
+        }
+        if (panel_.Retains(native)) {
+            configASSERT(held == UINT8_MAX);
+            held = output.index;
+        } else {
+            xQueueSend(free_outputs_, &output.index, portMAX_DELAY);
+        }
         pending_outputs_.fetch_sub(1, std::memory_order_release);
         xSemaphoreGive(dma_done_);
     }
@@ -701,17 +719,18 @@ uint32_t Gamekit::ServiceDisplay() {
         recover_lcd_ || status_due) PollPresentation();
 
     const bool direct = direct_active_ && !pointer_mode_ && !refresh_.pending() && screen_on_;
-    const bool physical = direct && input_due && (ReadButtons() ||
-        (touch_ready_ && !gpio_get_level(gpio_num_t(kTouchInterrupt))));
+    const bool touch_irq = direct && input_due && touch_ready_ && touch_retry_.healthy() &&
+        !gpio_get_level(gpio_num_t(kTouchInterrupt));
+    const bool physical = touch_irq || (direct && input_due && ReadButtons());
     const bool active = physical || injected || previous_raw_ || touch_pressed_ ||
         touch_samples_.active() || pointer_down_ || (remote_controller_.load() & 4095u);
     const bool quiet = pacing_.Quiet(now, direct, active);
     // Retain a bounded fallback for short touch interrupt pulses between samples.
-    const bool touch_due = touch_ready_ && (!touch_timer_.Remaining(now) ||
-        (physical && !gpio_get_level(gpio_num_t(kTouchInterrupt))));
+    const bool touch_due = touch_ready_ && (!touch_timer_.Remaining(now) || touch_irq);
     if (touch_due) {
-        PollTouch(now);
-        touch_timer_.Arm(now, touch_pressed_ || !quiet ? 10 : 20);
+        const auto retry = PollTouch(now);
+        if (retry) touch_timer_.Arm(now_ms(), retry);
+        else touch_timer_.Arm(now, touch_pressed_ || !quiet ? 10 : 20);
     }
     if (input_due || touch_due) {
         if (!quiet || touch_due || now - input_tick_ >= 20) PollInput();
@@ -1060,12 +1079,21 @@ void Gamekit::CancelTouch() {
     }
 }
 
-void Gamekit::PollTouch(uint32_t now) {
-    if (!touch_ready_ || now - touch_tick_ < 10) return;
+uint32_t Gamekit::PollTouch(uint32_t now) {
+    if (touch_retry_.reset_low()) {
+        gpio_set_level(gpio_num_t(kTouchReset), 1);
+        return touch_retry_.ReleaseReset();
+    }
+    if (now - touch_tick_ < 10) return 0;
     touch_tick_ = now;
     TouchReport report;
     if (!touch_.Read(kTouchRotation, touch_pressed_, report)) {
-        if (now - touch_success_tick_ >= 100 && touch_pressed_) {
+        const auto retry = touch_retry_.Failed();
+        if (touch_retry_.reset_low()) {
+            gpio_set_level(gpio_num_t(kTouchReset), 0);
+            ESP_LOGW(kTag, "Repeated touch read failure, resetting FT6336U");
+        }
+        if ((touch_retry_.reset_low() || now - touch_success_tick_ >= 100) && touch_pressed_) {
             ESP_LOGW(kTag, "Touch report timeout; cancelling physical contacts");
             CancelTouch();
             touch_slots_ = {};
@@ -1073,8 +1101,9 @@ void Gamekit::PollTouch(uint32_t now) {
             touch_pressed_ = false;
             touch_blocked_ = true;
         }
-        return;
+        return retry;
     }
+    touch_retry_.Succeeded();
     touch_success_tick_ = now;
     touch_pressed_ = report.count != 0;
     if (!touch_pressed_) touch_blocked_ = false;
@@ -1097,6 +1126,7 @@ void Gamekit::PollTouch(uint32_t now) {
         }
     }
     touch_points_ = points;
+    return 0;
 }
 
 void Gamekit::PollInput() {
@@ -1300,8 +1330,9 @@ void Gamekit::ReportController(uint32_t report, uint32_t now) {
     if (gamepad_consumed_ || swallow_until_release_ || pointer_mode_ || focus_mode_) report = 0;
     // Retry failed queue submissions and periodically refresh complete state,
     // including zero, so app startup/resume never inherits stale held keys.
+    if (!ControllerReportDue(report, connected, reported_buttons_, reported_connected_,
+                             now - report_tick_)) return;
     if (report == reported_buttons_ && connected == reported_connected_) {
-        if (now - report_tick_ < 50) return;
         if (!pxa_host_accepts_controller_input()) {
             report_tick_ = now;
             return;

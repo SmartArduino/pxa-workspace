@@ -56,6 +56,9 @@ build_and_run() {
   (cd "$build_dir" && "./$name")
 }
 
+c++ "${cxx_flags[@]}" "${adapter_includes[@]}" "$tests_dir/pxa_aac_buffers_test.cc" -o "$build_dir/aac_buffers"
+"$build_dir/aac_buffers"
+
 build_and_run icon_qoi "${adapter_includes[@]}" "$tests_dir/pxa_esp_icon_qoi_test.c"
 build_and_run launcher_index "${adapter_includes[@]}" "$tests_dir/pxa_esp_launcher_index_test.c" -pthread -lcrypto
 build_and_run resource_policy "$tests_dir/resource_policy_test.c"
@@ -227,17 +230,17 @@ build_and_run fs_roots -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \
   "$pxa_system_dir/libpxa/adapters/posix/pxa_scoped_fs.c" \
   "$pxa_system_dir/libpxa/adapters/posix/pxa_file_browser.c" \
   "$libpxa_build/libpxa.a" -lcrypto -lmbedcrypto -lm
-build_and_run card_restore -std=c11 -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \
-  -ffunction-sections -fdata-sections -Wl,--gc-sections \
-  "${adapter_includes[@]}" "$tests_dir/pxa_esp_card_restore_test.c" -lpthread
-build_and_run card_home -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \
-  -ffunction-sections -fdata-sections -Wl,--gc-sections \
-  "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests" \
-  "$tests_dir/pxa_esp_card_home_test.c" "$component_dir/src/package/pxa_esp_card_home.c" \
-  "$component_dir/src/package/pxa_esp_installations.c" \
-  "$pxa_system_dir/libpxa/adapters/esp/pxa_esp_posix_shim.c" \
-  "$pxa_system_dir/libpxa/adapters/posix/pxa_posix_install_record.c" \
+card_sources=(
+  -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0
+  -ffunction-sections -fdata-sections -Wl,--gc-sections
+  "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests"
+  "$component_dir/src/package/pxa_esp_installations.c"
+  "$pxa_system_dir/libpxa/adapters/esp/pxa_esp_posix_shim.c"
+  "$pxa_system_dir/libpxa/adapters/posix/pxa_posix_install_record.c"
   "$libpxa_build/libpxa.a" -lcrypto -lpthread -lm
+)
+build_and_run card_restore -std=c11 "$tests_dir/pxa_esp_card_restore_test.c" "${card_sources[@]}"
+build_and_run card_home "$tests_dir/pxa_esp_card_home_test.c" "$component_dir/src/package/pxa_esp_card_home.c" "${card_sources[@]}"
 build_and_run publisher_directory "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests" \
   "$tests_dir/pxa_esp_publisher_directory_test.c" "$component_dir/src/package/pxa_esp_publisher_directory.c" \
   "$libpxa_build/libpxa.a" -lcrypto

@@ -11,6 +11,9 @@ public:
     bool Recover();
     bool CheckStatus();
     bool pending() const { return active_->pending; }
+    // Draw borrows the board's aligned PSRAM output through DMA completion.
+    // After a timeout even an inactive SPI2 descriptor can still own it.
+    bool Retains(const uint16_t* frame) const { return primary_.borrowed == frame; }
     esp_err_t Draw(const uint16_t* native, doit_gamekit_2::NativeWindow window);
 private:
     // An unretired DMA transaction owns all three buffers, including the
@@ -20,6 +23,7 @@ private:
         spi_transaction_t transfer{};
         uint8_t parameters[16]{};
         uint16_t* staging = nullptr;
+        const uint16_t* borrowed = nullptr;
         size_t rows = 0;
         bool pending = false;
         bool direct = false;

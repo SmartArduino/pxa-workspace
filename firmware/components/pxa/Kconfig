@@ -33,6 +33,17 @@ menu "PXA Development Apps"
                 engine is replaced with a small ABI adapter. Package signatures,
                 app storage isolation and normal resource ownership still apply.
 
+        config PXA_VERIFY_SD_APP_ON_LAUNCH
+            bool "Recheck all recovered SD app files on first launch per mount"
+            default n
+            help
+                Verify the full package before running a previously approved
+                SD card app or input method for the first time on this mount.
+                Reuse successful verification until the card is unmounted.
+                Leaving this off avoids reading every file at launch, so damage
+                or changes to app files may go undetected. Installation, initial
+                recovery approval and manifest identity checks still apply.
+
         config PXA_ENABLE_LEGACY_CONTAINER
             bool "Accept legacy Container 0.1 packages"
             default n

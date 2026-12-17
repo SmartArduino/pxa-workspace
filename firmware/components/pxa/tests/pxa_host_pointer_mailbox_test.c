@@ -280,7 +280,33 @@ static void test_backpressure_and_inflight_changes(void) {
     assert(mailbox.count == 1); /* Even an identical post-reset edge survives. */
 }
 
+static void test_wait_for_first_runnable_pointer(void) {
+    pxa_host_pointer_mailbox_t mailbox;
+    pxa_host_pointer_mailbox_init(&mailbox);
+    assert(pxa_host_pointer_wait_us(&mailbox, 0, 16000) == UINT64_MAX);
+    pxa_host_pointer_event_t out, a = pointer_event(0, 1, 1), b = pointer_event(1, 1, 2);
+    assert(pxa_host_pointer_mailbox_push(&mailbox, &a));
+    assert(!pxa_host_pointer_wait_us(&mailbox, 100, 16000));
+    assert(pxa_host_pointer_mailbox_take(&mailbox, 100, 16000, &out));
+    assert(pxa_host_pointer_mailbox_push(&mailbox, &b));
+    assert(pxa_host_pointer_mailbox_take(&mailbox, 500, 16000, &out));
+    assert(pxa_host_pointer_mailbox_push(&mailbox, &b));
+    assert(pxa_host_pointer_mailbox_push(&mailbox, &a));
+    assert(pxa_host_pointer_wait_us(&mailbox, 600, 16000) == 15500);
+    a.x = 5;
+    assert(pxa_host_pointer_mailbox_push(&mailbox, &a));
+    assert(pxa_host_pointer_wait_us(&mailbox, 16099, 16000) == 1);
+    assert(!pxa_host_pointer_wait_us(&mailbox, 16100, 16000));
+    assert(pxa_host_pointer_mailbox_take(&mailbox, 16100, 16000, &out));
+    assert(out.id == 0 && out.x == 5);
+    assert(pxa_host_pointer_wait_us(&mailbox, 16100, 16000) == 400);
+    b.phase = 2;
+    assert(pxa_host_pointer_mailbox_push(&mailbox, &b));
+    assert(!pxa_host_pointer_wait_us(&mailbox, 16100, 16000));
+}
+
 int main(void) {
+    test_wait_for_first_runnable_pointer();
     test_contiguous_moves_are_coalesced();
     test_move_before_edge_bypasses_throttle();
     test_different_pointer_moves_are_not_coalesced();

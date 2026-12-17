@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doit_s31_audio.h"
+#include "doit_s31_bus.h"
 #include <algorithm>
 #include <esp_codec_dev_defaults.h>
 #include <es8311_codec.h>
 #include <esp_log.h>
+
+namespace {
+// ES8311 使用已打开的 I2C0 句柄。只有寄存器读写需要为触摸让出前消隐，
+// I2S 音频数据不能等 VSYNC。代理与真实句柄都要活到编解码器停止使用。
+const audio_codec_ctrl_if_t* control = nullptr;
+const audio_codec_ctrl_if_t timed_control = {
+    .is_open = [](const audio_codec_ctrl_if_t*) { return control->is_open(control); },
+    .read_reg = [](const audio_codec_ctrl_if_t*, int reg, int n, void* data, int size) {
+        doit_s31::DeferControl();
+        return control->read_reg(control, reg, n, data, size);
+    },
+    .write_reg = [](const audio_codec_ctrl_if_t*, int reg, int n, void* data, int size) {
+        doit_s31::DeferControl();
+        return control->write_reg(control, reg, n, data, size);
+    },
+};
+} // namespace
 
 bool DoitS31Audio::Initialize(i2c_master_bus_handle_t bus) {
     mutex_ = xSemaphoreCreateMutex();
@@ -25,13 +43,15 @@ bool DoitS31Audio::Initialize(i2c_master_bus_handle_t bus) {
     audio_codec_i2c_cfg_t control_config = {.port = I2C_NUM_0,
         .addr = ES8311_CODEC_DEFAULT_ADDR, .bus_handle = bus};
     es8311_codec_cfg_t config{};
-    config.ctrl_if = audio_codec_new_i2c_ctrl(&control_config);
+    control = audio_codec_new_i2c_ctrl(&control_config);
+    if (!control || !control->is_open || !control->read_reg || !control->write_reg) return false;
+    config.ctrl_if = &timed_control;
     config.gpio_if = audio_codec_new_gpio();
     config.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH;
     config.pa_pin = 39; // NS4150 CTRL, active high.
     config.use_mclk = true; // ES_MCLK is wired to GPIO49.
     config.hw_gain = {.pa_voltage = 5.0f, .codec_dac_voltage = 3.3f};
-    if (!data || !config.ctrl_if || !config.gpio_if) return false;
+    if (!data || !config.gpio_if) return false;
     const auto* interface = es8311_codec_new(&config);
     if (!interface) return false;
     esp_codec_dev_cfg_t device = {.dev_type = ESP_CODEC_DEV_TYPE_IN_OUT,
@@ -58,6 +78,7 @@ bool DoitS31Audio::SetVolume(uint8_t percent) {
     if (!codec_ || !mutex_) return false;
     percent = std::min<uint8_t>(percent, 100);
     xSemaphoreTake(mutex_, portMAX_DELAY);
+    doit_s31::ControlActivity activity;
     const bool ok = esp_codec_dev_set_out_vol(codec_, percent) == ESP_OK;
     xSemaphoreGive(mutex_);
     if (ok) volume_.store(percent);
@@ -71,6 +92,7 @@ bool DoitS31Audio::Write(const int16_t* pcm, size_t n) {
 }
 bool DoitS31Audio::CaptureEnabled(bool on) {
     xSemaphoreTake(mutex_, portMAX_DELAY);
+    doit_s31::ControlActivity activity;
     esp_err_t result = ESP_OK;
     if (on) result = esp_codec_dev_set_in_gain(codec_, 24.0f);
     if (result == ESP_OK) result = on ? i2s_channel_enable(rx_) : i2s_channel_disable(rx_);

@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #include "pxa_esp_install_approval.h"
 #include "pxa_esp_legacy_update.h"
+#include "pxa_esp_card_apps.h"
+#include "pxa_esp_package_limits.h"
 #include "pxa_esp_installations.h"
 #include "pxa/posix/pxa_posix_installer.h"
 #include "pxa/posix/pxa_posix_fs.h"
@@ -20,7 +22,9 @@
 static char test_mount[512];
 #define CONFIG_PXA_MOUNT_POINT test_mount
 typedef struct {
-    int installed,volume_local,ambiguous,built_in;
+    int installed,volume_local,ambiguous,built_in,card_app,card_verified;
+    uint64_t mount_epoch,install_generation;
+    uint8_t manifest_sha256[32];
     char root[160],id[65],identity[131];uint8_t publisher_key_id[32];
 } pxa_esp_package_entry_t;
 static struct {int legacy_ready;pxa_posix_installer_t *installer;pxa_posix_installer_config_t installer_config;} store,*g_store=&store;
@@ -80,7 +84,46 @@ static int refresh_entry_from_manifest(const char *app,const char *root,int buil
     assert(m && !strcmp(app,"volume-test") && strlen(root)<sizeof(entry.root));
     strcpy(entry.root,root);entry.built_in=builtin;return 1;
 }
+static pxa_posix_app_home_t bound;
+static bool busy;
+static pxa_status_t card_entry_home(const pxa_esp_package_entry_t *app,pxa_posix_app_home_t *home) {
+    assert(app==&entry);*home=bound;return PXA_STATUS_OK;
+}
+static pxa_status_t card_check_runtime(const pxa_package_manifest_t *m) {
+    return m && m->component_count?PXA_STATUS_OK:PXA_STATUS_UNSUPPORTED;
+}
+static pxa_status_t pxa_esp_storage_volume(uint64_t e,pxa_volume_info_t *v) {return pxa_volume_get(registry,e,v);}
+static pxa_status_t pxa_esp_volumes_bind_app_home(const char *path,uint64_t e) {
+    assert(!strcmp(path,bound.home)&&e==epoch);return busy?PXA_STATUS_BUSY:PXA_STATUS_OK;
+}
+static void pxa_esp_volumes_unbind_private(const char *path,uint64_t e) {assert(!strcmp(path,bound.home)&&e==epoch);}
+pxa_status_t pxa_esp_card_code_path(const pxa_posix_app_home_t *h,unsigned slot,char *path,size_t size) {
+    assert(slot<2);int n=snprintf(path,size,"%s/code.%u/package",h->home,slot);
+    return n>0&&(size_t)n<size?PXA_STATUS_OK:PXA_STATUS_LIMIT_EXCEEDED;
+}
+pxa_status_t pxa_esp_card_create_code_slot(const pxa_posix_app_home_t *h,unsigned slot) {
+    char dir[640];snprintf(dir,sizeof(dir),"%s/code.%u",h->home,slot);
+    return mkdir(dir,0700)==0?PXA_STATUS_OK:PXA_STATUS_IO_ERROR;
+}
+pxa_status_t pxa_esp_card_commit(const pxa_posix_app_home_t *h,uint64_t generation) {
+    assert(bound.record.generation==generation);bound=*h;return PXA_STATUS_OK;
+}
+static void update_installed_metadata(pxa_esp_package_entry_t *app,const pxa_package_manifest_t *m) {
+    assert(app==&entry && m->release_sequence==bound.record.release_sequence);
+}
+pxa_status_t pxa_esp_card_home(uint64_t e,const uint8_t publisher[32],const char *app,pxa_posix_app_home_t *home) {
+    assert(e==epoch && !memcmp(publisher,bound.record.publisher_root,32) && !strcmp(app,bound.record.app_id));
+    *home=bound;return PXA_STATUS_OK;
+}
 // PRODUCTION
+static void check_remount(const pxa_esp_card_candidate_t *original) {
+    pxa_esp_card_candidate_t item=*original;
+    pxa_posix_installer_result_t result={0};
+    pxa_package_manifest_t *manifest=NULL;
+    assert(!card_read_update(&item,&result,&manifest));
+    assert(!strcmp(item.source,entry.root) && manifest->release_sequence==bound.record.release_sequence);
+    free(result.encoded);free(result.manifest_workspace);
+}
 static pxa_bytes_t file_bytes(const char *path) {
     FILE *f=fopen(path,"rb");assert(f);assert(!fseek(f,0,SEEK_END));long n=ftell(f);rewind(f);
     uint8_t *b=malloc(n);assert(b && fread(b,1,n,f)==(size_t)n);fclose(f);return (pxa_bytes_t){b,(size_t)n};
@@ -107,7 +150,7 @@ int main(int argc,char **argv) {
     volume.capabilities=PXA_VOLUME_READ|PXA_VOLUME_WRITE|PXA_VOLUME_RANDOM_READ|PXA_VOLUME_INSTALLABLE|PXA_VOLUME_PRIVATE_NATIVE;
     volume.total_bytes=volume.free_bytes=16000000;volume.space_known=3;volume.allocation_unit=4096;
     assert(!pxa_volume_register(registry,&volume,&epoch));volume.mount_epoch=epoch;
-    for(unsigned scenario=0;scenario<4;++scenario) {
+    for(unsigned scenario=0;scenario<5;++scenario) {
         unsigned builtin=scenario%2,direct=scenario>=2;
         char state[512],state_name[32],root[160],save[640],source1[512],source2[512];
         snprintf(state_name,sizeof(state_name),"state%u",scenario);assert(!mkdir(state_name,0700));
@@ -132,6 +175,59 @@ int main(int argc,char **argv) {
         snprintf(save,sizeof(save),"%s/data",state);assert(!mkdir(save,0700));
         const char *leaf=strrchr(root,'/');assert(leaf);
         strcat(save,leaf);assert(!mkdir(save,0700));strcat(save,"/save");text_file(save,"private-save");
+        if(scenario==4) {
+            /* An SD recovery uses a private code slot on this board. The
+             * original program and private save survive both update routes. */
+            store.legacy_ready=0;entry.card_app=entry.volume_local=1;entry.mount_epoch=epoch;
+            strcpy(entry.root,source1);strcpy(bound.home,state);
+            bound.record.app_volume=volume.id;bound.record.generation=1;bound.record.data_generation=7;
+            bound.record.install_id[0]=42;bound.record.release_sequence=1;
+            strcpy(bound.record.app_id,entry.id);memcpy(bound.record.publisher_root,publisher,32);
+            assert(!read_source_into_store(source1,&result,1));
+            SHA256(manifest->encoded.data,manifest->encoded.size,bound.record.manifest_sha256);
+            pxa_esp_card_candidate_t original={.epoch=epoch,.sequence=1};
+            strcpy(original.app,entry.id);strcpy(original.source,source1);
+            memcpy(original.digest,bound.record.manifest_sha256,32);
+            memcpy(original.publisher,publisher,32);
+            assert(!read_source_into_store(source2,&result,1));
+            assert(install_update_on_volume_locked(source2,epoch+1,&entry,&result)==PXA_STATUS_BAD_STATE);
+            busy=true;
+            assert(install_update_on_volume_locked(source2,epoch,&entry,&result)==PXA_STATUS_BUSY);
+            busy=false;
+            assert(!pxa_volume_get(registry,epoch,&volume)&&!volume.reserved_bytes);
+            assert(!strcmp(entry.root,source1));saved(save);
+            /* A same-version repair must still select the fresh local copy
+             * on the next mount, even when both manifests match exactly. */
+            assert(!read_source_into_store(source1,&result,1));
+            assert(!install_update_on_volume_locked(source1,epoch,&entry,&result));
+            assert(entry.install_generation==2 && strstr(entry.root,"/code.0/package"));
+            check_remount(&original);
+            copy_stream_fixture(source2);
+            assert(!read_source_into_store(adopted,&result,1));
+            assert(!install_update_on_volume_locked(adopted,epoch,&entry,&result));
+            assert(entry.card_verified && entry.install_generation==3 && strstr(entry.root,"/code.1/package"));
+            assert(!is_directory(adopted) && is_directory(source1));saved(save);
+            check_remount(&original);
+            assert(!read_source_into_store(source1,&result,1));
+            assert(install_update_on_volume_locked(source1,0,&entry,&result)==PXA_STATUS_DENIED);
+            assert(!read_source_into_store(source2,&result,1));
+            assert(!install_update_on_volume_locked(source2,0,&entry,&result));
+            assert(entry.install_generation==4 && strstr(entry.root,"/code.0/package"));
+            check_remount(&original);
+            pxa_esp_install_approval_t approval={.card_update=1,.record=bound.record,.expected_generation=4};
+            strcpy(approval.identity,entry.identity);
+            memcpy(approval.manifest_sha256,bound.record.manifest_sha256,32);
+            assert(!pxa_esp_installations_plan(&planning_owner,manifest,0,0,&approval.plan));
+            assert(!pxa_esp_storage_reserve_plan(&approval.plan));
+            assert(!commit_card_update(source2,&approval,&result));
+            assert(commit_card_update(source2,&approval,&result)==PXA_STATUS_BAD_STATE);
+            assert(!pxa_esp_storage_release_plan(&approval.plan));
+            assert(entry.install_generation==5 && bound.record.release_sequence==2 && is_directory(source1));
+            check_remount(&original);
+            assert(bound.record.install_id[0]==42 && bound.record.data_generation==7);saved(save);
+            assert(!pxa_volume_get(registry,epoch,&volume)&&!volume.reserved_bytes);
+            pxa_posix_installer_deinit(store.installer);free(memory);continue;
+        }
         if(builtin) {
             char owner[640];snprintf(owner,sizeof(owner),"%s/owners%s",state,leaf);assert(!unlink(owner));
             assert(!pxa_posix_fs_remove_tree(root));strcpy(entry.root,source1);
@@ -139,31 +235,31 @@ int main(int argc,char **argv) {
         if(direct) {
             unsigned before=layout_writes;
             assert(!read_source_into_store(source2,&result,1));
-            assert(install_legacy_on_volume_locked(source2,epoch+1,&entry,&result)==PXA_STATUS_BAD_STATE);
+            assert(install_update_on_volume_locked(source2,epoch+1,&entry,&result)==PXA_STATUS_BAD_STATE);
             assert(layout_writes==before);saved(save);
             const char *transfer=source2;
             if(!builtin) {copy_stream_fixture(source2);transfer=adopted;}
             assert(!read_source_into_store(transfer,&result,1));
             assert(!pxa_volume_update(registry,epoch,PXA_VOLUME_READY,16000000,100000,3));
-            assert(install_legacy_on_volume_locked(transfer,epoch,&entry,&result)==PXA_STATUS_QUOTA_EXCEEDED);
+            assert(install_update_on_volume_locked(transfer,epoch,&entry,&result)==PXA_STATUS_QUOTA_EXCEEDED);
             assert(!pxa_volume_get(registry,epoch,&volume)&&!volume.reserved_bytes);
             assert(layout_writes==before);saved(save);
             assert(!pxa_volume_update(registry,epoch,PXA_VOLUME_READY,16000000,16000000,3));
             assert(!read_source_into_store(transfer,&result,1));
-            assert(!install_legacy_on_volume_locked(transfer,epoch,&entry,&result));
+            assert(!install_update_on_volume_locked(transfer,epoch,&entry,&result));
             assert(!entry.built_in);saved(save);
             if(!builtin)assert(!is_directory(adopted));
             assert(!pxa_volume_get(registry,epoch,&volume)&&!volume.reserved_bytes);
             assert(!read_source_into_store(source2,&result,1));before=layout_writes;
-            assert(!install_legacy_on_volume_locked(source2,0,&entry,&result)); /* Same signed version. */
+            assert(!install_update_on_volume_locked(source2,0,&entry,&result)); /* Same signed version. */
             assert(layout_writes==before);saved(save);
             assert(!read_source_into_store(source1,&result,1));
-            assert(install_legacy_on_volume_locked(source1,epoch,&entry,&result)==PXA_STATUS_DENIED);
+            assert(install_update_on_volume_locked(source1,epoch,&entry,&result)==PXA_STATUS_DENIED);
             assert(!read_source_into_store(source2,&result,1));
             copy_stream_fixture(source2);
             FILE *f=fopen("stream/artifacts/main.wasm","r+b");assert(f);assert(fputc(1,f)!=EOF&&!fclose(f));
             assert(!read_source_into_store(adopted,&result,1));
-            assert(install_legacy_on_volume_locked(adopted,epoch,&entry,&result)!=PXA_STATUS_OK);
+            assert(install_update_on_volume_locked(adopted,epoch,&entry,&result)!=PXA_STATUS_OK);
             assert(!pxa_volume_get(registry,epoch,&volume)&&!volume.reserved_bytes);saved(save);
             assert(!pxa_posix_fs_remove_tree("stream"));
             pxa_posix_installer_deinit(store.installer);free(memory);continue;

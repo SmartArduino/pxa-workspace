@@ -6,6 +6,7 @@
 #include "doit_s31_surface.h"
 #include "doit_s31_scanout.h"
 #include "doit_s31_touch.h"
+#include "doit_s31_bus.h"
 #include <algorithm>
 #include <cstdlib>
 #include <atomic>
@@ -53,6 +54,7 @@ constexpr UBaseType_t kTouchTaskPriority = 7;
 class Board {
 public:
     bool Initialize();
+    void DeferControl();
     bool Lock(uint32_t ms) {
         return mutex_ && xSemaphoreTakeRecursive(mutex_, ms ? pdMS_TO_TICKS(ms) : portMAX_DELAY) == pdTRUE;
     }
@@ -84,10 +86,11 @@ private:
     unsigned diagnostic_clock_ = 0, diagnostic_pattern_ = 0, diagnostic_light_ = 0;
     bool diagnostic_phase_ = false;
 #endif
-    bool Touch();
+    bool Touch(bool& zero_scan);
+    doit_s31::ScanoutClock::Timing TouchTiming();
     bool WaitTouchBlank(uint32_t transfer_us, uint32_t* ends_at_us = nullptr);
     bool TouchRead(uint16_t, uint8_t*, size_t);
-    bool TouchReadInWindow(uint16_t, uint8_t*, size_t, uint32_t ends_at_us);
+    bool TouchReadInWindow(uint16_t, uint8_t*, size_t, uint32_t ends_at_us, bool receive_only = false);
     bool TouchWaitNormal(uint8_t&);
     bool TouchWake(uint8_t);
     void TouchLoop();
@@ -186,14 +189,46 @@ bool Board::Initialize() {
         .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0, .duty = 0};
     if (ledc_timer_config(&timer) != ESP_OK || ledc_channel_config(&channel) != ESP_OK) return false;
     light_.Configure(LEDC_CHANNEL_0);
-    if (doit_s31_panel_create(&panel_) != ESP_OK ||
-        esp_lcd_rgb_panel_get_frame_buffer(panel_, 2,
-            reinterpret_cast<void**>(&frames_[0]), reinterpret_cast<void**>(&frames_[1])) != ESP_OK) return false;
-    const esp_lcd_rgb_panel_event_callbacks_t callbacks = {
-        .on_vsync = Vsync, .on_frame_buf_complete = FrameComplete,
+    touch_window_ready_ = xSemaphoreCreateBinaryStatic(&touch_window_storage_);
+    const esp_timer_create_args_t timer_args = {
+        .callback = [](void* ready) { xSemaphoreGive(static_cast<SemaphoreHandle_t>(ready)); },
+        .arg = touch_window_ready_, .dispatch_method = ESP_TIMER_TASK, .name = "s31_touch_vfp",
     };
-    if (esp_lcd_rgb_panel_register_event_callbacks(panel_, &callbacks, this) != ESP_OK ||
-        esp_lcd_panel_init(panel_) != ESP_OK) return false;
+    if (esp_timer_create(&timer_args, &touch_window_timer_) != ESP_OK)
+        ESP_LOGW(kTag, "Touch VFP timer unavailable; using tick-based waits");
+    // GPIO9 同时复位屏幕和触摸。只能在 LVGL 持有帧缓冲、相机和音频
+    // 持有 I2C0 之前重试。删 RGB 面板会释放两个帧缓冲，不能沿用旧指针。
+    bool touch_ready = false;
+    for (unsigned attempt = 0; ; ++attempt) {
+        if (doit_s31_panel_create(&panel_) != ESP_OK ||
+            esp_lcd_rgb_panel_get_frame_buffer(panel_, 2,
+                reinterpret_cast<void**>(&frames_[0]), reinterpret_cast<void**>(&frames_[1])) != ESP_OK) return false;
+        const esp_lcd_rgb_panel_event_callbacks_t callbacks = {
+            .on_vsync = Vsync, .on_frame_buf_complete = FrameComplete,
+        };
+        if (esp_lcd_rgb_panel_register_event_callbacks(panel_, &callbacks, this) != ESP_OK ||
+            esp_lcd_panel_init(panel_) != ESP_OK) return false;
+        vTaskDelay(pdMS_TO_TICKS(100));
+        bool zero_scan = false;
+        touch_ready = Touch(zero_scan);
+        if (!touch_ready || !zero_scan) break;
+        if (attempt == 2) {
+            ESP_LOGW(kTag, "ST7102 scan still zero after two retries, keeping IRQ sampling");
+            break;
+        }
+        ESP_LOGW(kTag, "ST7102 zero scan, stopping RGB before shared reset (%u/2)", attempt + 1);
+        if (i2c_master_bus_rm_device(touch_io_) != ESP_OK || i2c_del_master_bus(bus_) != ESP_OK ||
+            esp_lcd_panel_del(panel_) != ESP_OK) return false;
+        touch_io_ = nullptr;
+        bus_ = nullptr;
+        panel_ = nullptr;
+        frames_[0] = frames_[1] = nullptr;
+        scan_clock_ = doit_s31::ScanoutClock{};
+        touch_used_frame_ = 0;
+        (void)xSemaphoreTake(scan_ready_, 0);
+        (void)xSemaphoreTake(frame_done_, 0);
+        (void)xSemaphoreTake(touch_window_ready_, 0);
+    }
     lv_init();
     lv_tick_set_cb([]() -> uint32_t { return esp_timer_get_time() / 1000; });
     display_ = lv_display_create(kWidth, kHeight);
@@ -208,25 +243,21 @@ bool Board::Initialize() {
     if (esp_lv_decoder_init(&decoder_) != ESP_OK) return false;
     boot_.Show(display_);
     InitialFrame();
-    const bool touch_ready = Touch();
-    if (!touch_ready) ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
+    if (!touch_ready) {
+        if (touch_window_timer_) (void)esp_timer_delete(touch_window_timer_);
+        touch_window_timer_ = nullptr;
+        ESP_LOGW(kTag, "Touch unavailable; PXADB input remains available");
+    }
     DoitS31InitializeCamera(bus_);
     if (!Pointers()) return false;
     audio_ready_ = audio_.Initialize(bus_);
     if (!audio_ready_) ESP_LOGW(kTag, "Audio unavailable");
     if (touch_ready) {
-        touch_window_ready_ = xSemaphoreCreateBinaryStatic(&touch_window_storage_);
-        const esp_timer_create_args_t timer_args = {
-            .callback = [](void* ready) { xSemaphoreGive(static_cast<SemaphoreHandle_t>(ready)); },
-            .arg = touch_window_ready_, .dispatch_method = ESP_TIMER_TASK, .name = "s31_touch_vfp",
-        };
-        if (esp_timer_create(&timer_args, &touch_window_timer_) != ESP_OK)
-            ESP_LOGW(kTag, "Touch VFP timer unavailable; using tick-based waits");
         TaskHandle_t task = nullptr;
         // Keep the sampler and its I2C buffers in SRAM, on the core that owns
         // GPIO, I2C and VSYNC interrupts. The sampler preempts UI and guest work.
         if (xTaskCreatePinnedToCoreWithCaps([](void* c) { static_cast<Board*>(c)->TouchLoop(); },
-                "doit_s31_touch", 4096, this, kTouchTaskPriority, &task, xPortGetCoreID(),
+                "doit_s31_touch", 6144, this, kTouchTaskPriority, &task, xPortGetCoreID(),
                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS) {
             const auto service = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
             if ((service != ESP_OK && service != ESP_ERR_INVALID_STATE) ||
@@ -393,19 +424,36 @@ void Board::InitialFrame() {
     lv_unlock(); Unlock();
 }
 
+doit_s31::ScanoutClock::Timing Board::TouchTiming() {
+    portENTER_CRITICAL(&scan_lock_);
+    auto timing = scan_clock_.Latest();
+    portEXIT_CRITICAL(&scan_lock_);
+#if PXA_DOIT_S31_PANEL_DIAGNOSTICS
+    // Diagnostic keys can change PCLK at runtime.
+    if (timing.period_us < 12000 || timing.period_us > 31500) timing.period_us = 0;
+#else
+    timing.period_us = doit_s31::TouchFramePeriodUs(timing.period_us);
+#endif
+    return timing;
+}
+
+void Board::DeferControl() {
+    // 在获取 I2C 驱动锁之前让出前消隐区。不能持锁等 VSYNC，也不能让
+    // RGB 停扫阻塞音量及相机控制。这里只延迟寄存器操作，不延迟音视频数据。
+    const int64_t deadline = esp_timer_get_time() + 6000;
+    do {
+        const auto timing = TouchTiming();
+        const uint32_t age = uint32_t(esp_timer_get_time()) - timing.timestamp_us;
+        if (!doit_s31::DeferForTouch(timing.period_us, age)) return;
+        vTaskDelay(1);
+    } while (esp_timer_get_time() < deadline);
+}
+
 bool Board::WaitTouchBlank(uint32_t transfer_us, uint32_t* ends_at_us) {
     const int64_t deadline = esp_timer_get_time() + 100000;
     do {
-        portENTER_CRITICAL(&scan_lock_);
-        const auto timing = scan_clock_.Latest();
-        portEXIT_CRITICAL(&scan_lock_);
-#if PXA_DOIT_S31_PANEL_DIAGNOSTICS
-        // The panel comparison keys change PCLK while the driver is running.
-        const uint32_t period_us = timing.period_us >= 12000 && timing.period_us <= 31500
-            ? timing.period_us : 0;
-#else
-        const uint32_t period_us = doit_s31::TouchFramePeriodUs(timing.period_us);
-#endif
+        const auto timing = TouchTiming();
+        const uint32_t period_us = timing.period_us;
         if (!period_us || timing.frame == touch_used_frame_) {
             vTaskDelay(1);
             continue;
@@ -444,22 +492,25 @@ bool Board::TouchRead(uint16_t reg, uint8_t* output, size_t size) {
     return TouchReadInWindow(reg, output, size, ends_at_us);
 }
 
-bool Board::TouchReadInWindow(uint16_t reg, uint8_t* output, size_t size, uint32_t ends_at_us) {
+bool Board::TouchReadInWindow(uint16_t reg, uint8_t* output, size_t size, uint32_t ends_at_us,
+                              bool receive_only) {
     const auto has_time = [ends_at_us](uint32_t cost) {
         return int32_t(ends_at_us - uint32_t(esp_timer_get_time())) >= int32_t(cost);
     };
-    if (!has_time(doit_s31::TouchReadTimeUs(size))) {
-        ++touch_late_reads_;
-        return false;
-    }
-    // Protocol A selects the 16-bit register with a STOP before a separate read.
-    const uint8_t address[] = {uint8_t(reg >> 8), uint8_t(reg)};
-    const auto selected = i2c_master_transmit(touch_io_, address, sizeof(address), kTouchTimeoutMs);
-    esp_rom_delay_us(5);
-    if (selected != ESP_OK) {
-        ++touch_bus_errors_;
-        touch_last_bus_error_ = selected;
-        return false;
+    if (!receive_only) {
+        if (!has_time(doit_s31::TouchReadTimeUs(size))) {
+            ++touch_late_reads_;
+            return false;
+        }
+        // Protocol A selects the 16-bit register with a STOP before a separate read.
+        const uint8_t address[] = {uint8_t(reg >> 8), uint8_t(reg)};
+        const auto selected = i2c_master_transmit(touch_io_, address, sizeof(address), kTouchTimeoutMs);
+        esp_rom_delay_us(5);
+        if (selected != ESP_OK) {
+            ++touch_bus_errors_;
+            touch_last_bus_error_ = selected;
+            return false;
+        }
     }
     // Bus arbitration or preemption can consume the budget after register selection.
     if (!has_time(doit_s31::TouchReceiveTimeUs(size))) {
@@ -507,7 +558,8 @@ bool Board::TouchWake(uint8_t expected_status) {
     return result == ESP_OK;
 }
 
-bool Board::Touch() {
+bool Board::Touch(bool& zero_scan) {
+    zero_scan = false;
     i2c_master_bus_config_t bus_config{};
     bus_config.i2c_port = I2C_NUM_0; bus_config.sda_io_num = GPIO_NUM_0;
     bus_config.scl_io_num = GPIO_NUM_1; bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
@@ -516,7 +568,7 @@ bool Board::Touch() {
     // SPI initialization is finished and CS remains high before this bus owns GPIO0/1.
     if (i2c_new_master_bus(&bus_config, &bus_) != ESP_OK) return false;
     const gpio_config_t irq = {.pin_bit_mask = 1ULL << kTouchIrq, .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE};
+        .pull_up_en = GPIO_PULLUP_ENABLE, .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE};
     if (gpio_config(&irq) != ESP_OK || !gpio_get_level(GPIO_NUM_9) ||
         !gpio_get_level(GPIO_NUM_61)) return false;
     bool acknowledged = false;
@@ -567,6 +619,18 @@ bool Board::Touch() {
             info[1], chip, capabilities, touch_slots_);
         return false;
     }
+    // 读到正确 ID 仍可能遇到 EN 后不扫描。仅对连续零计数做启动重试。
+    // 非零但静止的计数需结合运行日志排查，不能在这里反复触发共享复位。
+    zero_scan = doit_s31::ConfirmZeroScan([this]() -> int {
+        uint8_t state, data[2];
+        if (!TouchRead(1, &state, 1) || state != 0 || !TouchRead(0x0a, data, 2)) {
+            ESP_LOGW(kTag, "ST7102 startup scan unavailable, skipping reset");
+            return -1;
+        }
+        const int count = (data[0] << 8) | data[1];
+        ESP_LOGI(kTag, "ST7102 startup scan=%d", count);
+        return count;
+    }, [](unsigned ms) { vTaskDelay(pdMS_TO_TICKS(ms)); });
     ESP_LOGI(kTag, "ST7102 touch ready: I2C0 0x55 %lu kHz in RGB blanking, chip=0x%02x FW=%02x revision=%02x%02x%02x%02x range=%ux%u slots=%u",
         static_cast<unsigned long>(doit_s31::kTouchBusHz / 1000), chip, info[0], info[12], info[13],
         info[14], info[15], touch_width_, touch_height_, touch_slots_);
@@ -574,42 +638,71 @@ bool Board::Touch() {
 }
 
 void Board::TouchLoop() {
-    uint32_t reads = 0, errors = 0, reports = 0, invalid_reports = 0;
+    using doit_s31::TouchResult;
+    uint32_t reads = 0, errors = 0, reports = 0, invalid = 0, checksums = 0;
+    uint32_t retries = 0, recovered = 0;
     int64_t health_us = 0;
+    doit_s31::ReportSelection selection;
+    const size_t length = 5 + 7 * touch_slots_;
     for (;;) {
         if (gpio_get_level(kTouchIrq)) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+        const auto health_due = [&] {
+            return esp_timer_get_time() - health_us >= 10000000 && !doit_s31::ControlActivity::Busy();
+        };
+        if (gpio_get_level(kTouchIrq) && !health_due()) continue;
+
+        // 等待期间可能来了新触点。预留一整包的时间，进窗口后再次判断 INT。
+        uint32_t end = 0;
+        const bool window = WaitTouchBlank(doit_s31::TouchReadTimeUs(length), &end);
+        if (!window) ++touch_window_misses_;
+        const auto remaining = [&] { return int32_t(end - uint32_t(esp_timer_get_time())); };
         if (gpio_get_level(kTouchIrq)) {
-            const int64_t now = esp_timer_get_time();
-            if (now - health_us >= 10000000) {
-                health_us = now;
-                uint8_t registers[11]{0xff};
-                const bool ok = TouchRead(1, registers, sizeof(registers));
-                ESP_LOGI(kTag, "Touch: IRQ=%d status=0x%02x scan=%u read=%d polls=%lu errors=%lu reports=%lu window=%lu late=%lu bus=%lu last_bus=%s invalid=%lu start_delay_max_us=%lu overruns=%lu",
-                    gpio_get_level(kTouchIrq), registers[0], unsigned(registers[9]) * 256 + registers[10], ok,
-                    (unsigned long)reads, (unsigned long)errors, (unsigned long)reports,
-                    (unsigned long)touch_window_misses_,
-                    (unsigned long)touch_late_reads_, (unsigned long)touch_bus_errors_,
-                    esp_err_to_name(touch_last_bus_error_),
-                    (unsigned long)invalid_reports, (unsigned long)touch_max_start_delay_us_,
-                    (unsigned long)touch_window_overruns_);
-                touch_max_start_delay_us_ = 0;
-            }
+            if (!health_due()) continue;
+            health_us = esp_timer_get_time();
+            selection.Invalidate();
+            uint8_t registers[11]{0xff};
+            bool ok = window && TouchReadInWindow(1, registers, sizeof(registers), end);
+            if (!ok && window && gpio_get_level(kTouchIrq) && !doit_s31::ControlActivity::Busy() &&
+                remaining() >= int32_t(doit_s31::TouchReadTimeUs(sizeof(registers)) + 50))
+                ok = TouchReadInWindow(1, registers, sizeof(registers), end);
+            ESP_LOGI(kTag, "Touch: IRQ=%d status=0x%02x scan=%u read=%d polls=%lu errors=%lu reports=%lu "
+                "window=%lu late=%lu bus=%lu last_bus=%s invalid=%lu crc=%lu retry=%lu recovered=%lu "
+                "start_delay_max_us=%lu overruns=%lu",
+                gpio_get_level(kTouchIrq), registers[0], unsigned(registers[9]) * 256 + registers[10], ok,
+                (unsigned long)reads, (unsigned long)errors, (unsigned long)reports,
+                (unsigned long)touch_window_misses_, (unsigned long)touch_late_reads_,
+                (unsigned long)touch_bus_errors_, esp_err_to_name(touch_last_bus_error_),
+                (unsigned long)invalid, (unsigned long)checksums, (unsigned long)retries,
+                (unsigned long)recovered, (unsigned long)touch_max_start_delay_us_,
+                (unsigned long)touch_window_overruns_);
+            touch_max_start_delay_us_ = 0;
             continue;
         }
 
-        // In normal operation INT announces a latched report. Read it directly;
-        // initialization already verified the controller is in Normal mode.
-        uint8_t header = 0;
-        doit_s31::TouchReport report;
         ++reads;
-        bool report_read = false;
-        const bool ok = doit_s31::ReadTouch([&](uint16_t reg, uint8_t* data, size_t size) {
-            report_read = TouchRead(reg, data, size);
-            if (report_read) header = data[0];
-            return report_read;
-        }, touch_slots_, touch_width_, touch_height_, report);
-        if (report_read && !ok) ++invalid_reports;
-        const bool coordinates = ok && (header & 8);
+        doit_s31::TouchReport report{};
+        const auto read = [&](bool receive_only) {
+            const auto result = doit_s31::ReadTouch([&](uint16_t reg, uint8_t* data, size_t size) {
+                return TouchReadInWindow(reg, data, size, end, receive_only);
+            }, touch_slots_, touch_width_, touch_height_, report);
+            if (result == TouchResult::Checksum) ++checksums;
+            if (result == TouchResult::Invalid || result == TouchResult::Checksum ||
+                result == TouchResult::AllOnes) ++invalid;
+            return result;
+        };
+        // 仅连续坐标包可复用 0x0010。读完坏包时 INT 可能已释放，此时
+        // 再读会取到旧包或下一包。只在同一窗口仍有余量且 INT 低时重新寻址一次。
+        const bool reused = window && selection.Reuse(esp_timer_get_time());
+        const auto first = window ? read(reused) : TouchResult::Transfer;
+        auto result = first;
+        if (window && doit_s31::CanRetry(first, !gpio_get_level(kTouchIrq), remaining(), length)) {
+            ++retries;
+            result = read(false);
+            if (result == TouchResult::Coordinates) ++recovered;
+        }
+        selection.Complete(reused, first, result, esp_timer_get_time());
+        const bool coordinates = result == TouchResult::Coordinates;
+        const bool ok = coordinates || result == TouchResult::Other;
         if (coordinates) {
             ++reports;
             for (auto& contact : report) {
@@ -804,6 +897,14 @@ void Board::PanelDiagnosticDraw(uint16_t* output) {
     const uint16_t background = diagnostic_pattern_ == 2 ? 0x7bef : 0;
     std::fill_n(output, kPixels, background);
     if (diagnostic_pattern_ != 3) return;
+    // 直接画在原生帧缓冲，排除触摸坐标和旋转影响。最左仅 1 行，
+    // 最右 20 行。顶部出现红色或底部出现青色，先检查 VBP/VFP。
+    for (int x = 0; x < kWidth; ++x) {
+        for (int y = 0; y <= x / 24; ++y) {
+            output[y*kWidth+x] = 0x07ff;
+            output[(kHeight-1-y)*kWidth+x] = 0xf800;
+        }
+    }
     for (int y = 150; y < 650; ++y) for (int x = 40; x < 440; ++x) {
         uint16_t color = 0;
         // Sparse high-contrast bars leave large black regions for ghost checks.
@@ -1034,4 +1135,6 @@ const pxa_board_port_t port = {
     .wake_for_gamepad = [](void*) { return board.Wake(); },
 };
 }
+void doit_s31::DeferControl() { board.DeferControl(); }
+
 extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&port); }

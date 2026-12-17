@@ -188,6 +188,22 @@ int pxa_host_pointer_mailbox_has_move(
     return 0;
 }
 
+uint64_t pxa_host_pointer_wait_us(const pxa_host_pointer_mailbox_t *mailbox,
+                                 uint64_t now_us, uint64_t interval_us) {
+    uint64_t wait = UINT64_MAX;
+    if (!mailbox) return wait;
+    for (uint8_t i = 0; i < mailbox->count; ++i) {
+        const pxa_host_pointer_event_t *event = &mailbox->events[i];
+        if (event->phase != PXA_HOST_POINTER_MOVE_PHASE) return 0;
+        const pxa_host_pointer_move_clock_t *clock = find_active_move_clock(mailbox, event->id);
+        if (!clock || !clock->has_last_move || now_us - clock->last_move_us >= interval_us)
+            return 0;
+        const uint64_t remaining = interval_us - (now_us - clock->last_move_us);
+        if (remaining < wait) wait = remaining;
+    }
+    return wait;
+}
+
 int pxa_host_pointer_mailbox_move_is_due(
     const pxa_host_pointer_mailbox_t *mailbox, uint64_t now_us,
     uint64_t move_min_interval_us) {

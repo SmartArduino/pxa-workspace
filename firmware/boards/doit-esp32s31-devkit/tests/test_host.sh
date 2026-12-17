@@ -12,6 +12,10 @@ mkdir -p "$test_build"
     "$test_dir/surface_test.cc" "$test_dir/../src/doit_s31_surface.cc" \
     -o "$test_build/surface_test"
 "$test_build/surface_test"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I"$test_dir/../include" "$test_dir/gc2145_test.cc" -o "$test_build/gc2145_test"
+"$test_build/gc2145_test"
 for long_vfp in 0 1; do
     "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
         -fsanitize=address,undefined -fno-omit-frame-pointer \

@@ -235,7 +235,7 @@ static void load_grants(pxa_esp_fs_roots_t *r) {
         uint8_t id=0,volume=0;
         if(!p[44]) continue;
         if(p[44]!=1 || p[45] || len>=sizeof(g->relative_path) || len>=GRANT_RECORD_BYTES-48 ||
-            (pxa_read_u32(p+40)!=3 && pxa_read_u32(p+40)!=15) || !pxa_read_u64(p+32)) { bad=1; break; }
+            (pxa_read_u32(p+40)!=3 && pxa_read_u32(p+40)!=15 && pxa_read_u32(p+40)!=31) || !pxa_read_u64(p+32)) { bad=1; break; }
         for(j=0;j<16;++j) { id|=p[j]; volume|=p[16+j]; }
         if(!id || !volume || (len && !pxa_fs_scoped_path_is_valid(
             (pxa_bytes_t){p+48,len}))) { bad=1; break; }
@@ -439,7 +439,7 @@ static void cancel_access(void *context,pxa_component_t component,pxa_request_to
 static pxa_status_t request_access(void *context,pxa_component_t c,
     pxa_request_token_t t,pxa_bytes_t purpose,uint32_t rights,uint8_t persistent) {
     pxa_esp_fs_roots_t *r=context; pxa_esp_ui_directory_prompt_t prompt={0};
-    if(rights!=3 && rights!=15) return PXA_STATUS_UNSUPPORTED;
+    if(rights!=3 && rights!=15 && rights!=31) return PXA_STATUS_UNSUPPORTED;
     if(r->prompt_id) return PXA_STATUS_BUSY;
     if(purpose.size>=sizeof(prompt.purpose)) return PXA_STATUS_LIMIT_EXCEEDED;
     pxa_volume_info_t first;

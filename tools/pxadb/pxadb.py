@@ -1298,9 +1298,42 @@ def command_compatibility(arguments):
             3 if arguments.strict_compatibility and result['status'] == 'unknown' else 0)
 
 
+def read_s31_counters(client, action: str) -> dict:
+    """Take one board-wide snapshot. START resets the four L1 counters."""
+    if action not in ("start", "read", "stop"):
+        raise ValueError("invalid counter action")
+    frames = client.request("PERF COUNTERS " + action.upper())
+    try:
+        summary = info_properties(frames[-1].payload)
+        result = {key: int(summary[key]) for key in
+                  ("us", "cycles0", "inst0", "cycles1", "inst1", "running")}
+        units = {}
+        for frame in frames[:-1]:
+            if frame.kind != "DATA":
+                continue
+            fields = info_properties(frame.payload)
+            name = fields["unit"]
+            if not name or name in units:
+                raise ValueError("invalid cache unit")
+            units[name] = {key: int(fields[key]) for key in
+                           ("mask", "accesses", "fills", "stall_events", "conflicts", "writebacks")}
+        if len(units) != 4 or result["running"] != int(action != "stop"):
+            raise ValueError("incomplete counter snapshot")
+        if (result["us"] < 0 or
+                any(not 0 <= value <= 0xffffffff for key, value in result.items() if key != "us") or
+                any(not 0 <= value <= 0xffffffff for unit in units.values() for value in unit.values())):
+            raise ValueError("counter out of range")
+        return {**result, "units": units}
+    except (ValueError, KeyError, IndexError) as error:
+        raise PxaDbError("device returned malformed S31 counters") from error
+
+
 def command_perf(arguments: argparse.Namespace) -> int:
     with open_client(resolve_pxadb_port(arguments.port, arguments.timeout),
                      arguments.timeout, arguments.logcat) as client:
+        if getattr(arguments, "counters", None):
+            print(json.dumps(read_s31_counters(client, arguments.counters), sort_keys=True))
+            return 0
         frames = client.request("PERF FPS")
     try:
         fps_x10 = int(info_properties(frames[-1].payload)["presentation_fps_x10"])
@@ -3250,6 +3283,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     perf = subcommands.add_parser("perf", help="read presentation FPS without scanning storage")
     add_connection_arguments(perf)
+    perf.add_argument("--counters", choices=("start", "read", "stop"),
+                      help="S31 local test control only. Sample every 2 s, finish with stop")
     perf.set_defaults(handler=command_perf)
 
     memory = subcommands.add_parser("memory", help="read ESP heap and PXA resource memory statistics")

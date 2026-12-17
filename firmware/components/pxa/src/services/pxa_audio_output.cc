@@ -47,7 +47,8 @@ static_assert(kMusicTaskStackBytes % sizeof(StackType_t) == 0, "whole stack elem
 static_assert(kOutputTaskStackBytes % sizeof(StackType_t) == 0, "whole stack elements required");
 
 bool PxaAudioOutput::Initialize(Write write, void* context, bool device_paced,
-                                uint32_t sample_rate, bool external_output_stack) {
+                                uint32_t sample_rate, bool external_output_stack,
+                                unsigned output_priority) {
 #if !CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     external_output_stack = false;
 #endif
@@ -94,7 +95,7 @@ bool PxaAudioOutput::Initialize(Write write, void* context, bool device_paced,
         return false;
     }
     task_ = xTaskCreateStaticPinnedToCore(AudioTask, "pxa_output",
-        kOutputTaskStackBytes, this, 6, runtime_storage_->output_stack,
+        kOutputTaskStackBytes, this, output_priority, runtime_storage_->output_stack,
         &runtime_storage_->output_task, CONFIG_PXA_AUDIO_OUTPUT_TASK_AFFINITY < 0
             ? tskNO_AFFINITY : CONFIG_PXA_AUDIO_OUTPUT_TASK_AFFINITY);
     configASSERT(task_);
@@ -650,7 +651,6 @@ void PxaAudioOutput::Run() {
     uint32_t legacy_phase = 0, timer_phase = 0;
     int32_t legacy_previous = 0, legacy_current = 0;
     bool legacy_primed = false;
-    uint32_t stack_report_frames = 0;
     for (;;) {
         uint32_t frame_music_token=0;
         bool sounds_active = false;
@@ -669,6 +669,7 @@ void PxaAudioOutput::Run() {
         const size_t pcm_extent = pxa_esp_audio_render(frame.pcm, frame.samples);
         if (!pcm_extent && (!music_active || music_paused_.load()) &&
             !sounds_active && source_music_gain_q15 == 0 && !legacy_current && !legacy_previous) {
+            resuming_ = true;
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             last_send = xTaskGetTickCount();
             continue;
@@ -746,11 +747,7 @@ void PxaAudioOutput::Run() {
         xSemaphoreGive(music_mutex_);
         }
         const bool written=write_(write_context_, frame.pcm, frame.samples);
-        if (++stack_report_frames >= sample_rate_ / kFrameSamples * 30u) {
-            stack_report_frames = 0;
-            ESP_LOGI(kTag, "Output task stack free: %u bytes",
-                     static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
-        }
+        resuming_ = false;
         if (!written)
             ESP_LOGW(kTag, "Physical audio write failed");
         // Keep the in-flight marker set until failure is latched, so the
@@ -766,7 +763,7 @@ void PxaAudioOutput::Run() {
         // that ring mostly empty and allows scheduling jitter/clock drift to
         // insert zero-filled blocks even though every write succeeds.
         if (device_paced_) {
-            // A broken sink must not turn a priority-6 task into a busy loop.
+            // A broken sink must not turn the output task into a busy loop.
             if (!written) vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }

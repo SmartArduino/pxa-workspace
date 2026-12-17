@@ -348,17 +348,19 @@ void pxa_host_guest_timers(bool *maintenance, bool *watchdog) {
     else *maintenance = *watchdog = false;
 }
 
-bool pxa_host_request_stop(const char *identity_key) {
+pxa_status_t pxa_host_request_stop_status(const char *identity_key) {
     uint8_t publisher_root[PXA_HOST_PUBLISHER_ROOT_BYTES];
     char canonical[PXA_HOST_PACKAGE_ID_MAX];
     char app_id[PXA_HOST_APP_ID_MAX];
-    if (!g_host_ready || identity_key == NULL || identity_key[0] == '\0')
-        return false;
-    if (!resolve_package(identity_key, publisher_root, canonical,
-                         sizeof(canonical), app_id, sizeof(app_id))) {
-        return false;
-    }
-    return pxa_esp_host_is_active(canonical) && pxa_esp_host_stop(canonical);
+    if (!g_host_ready) return PXA_STATUS_UNAVAILABLE;
+    const pxa_status_t status = pxa_esp_package_store_resolve_identity(
+        identity_key, publisher_root, canonical, sizeof(canonical), app_id, sizeof(app_id));
+    if (status != PXA_STATUS_OK) return status;
+    return pxa_esp_host_management_stop(canonical);
+}
+
+bool pxa_host_request_stop(const char *identity_key) {
+    return pxa_host_request_stop_status(identity_key) == PXA_STATUS_OK;
 }
 
 bool pxa_host_runtime_launch(const char *identity_key) {

@@ -7,7 +7,8 @@
 #include <driver/gpio.h>
 #include <esp_lcd_panel_rgb.h>
 #include <esp_rom_sys.h>
-
+#include <esp_rom_gpio.h>
+#include <hal/lcd_periph.h>
 
 #include <esp_check.h>
 #include <esp_log.h>
@@ -115,7 +116,8 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
         .pull_up_en = GPIO_PULLUP_ENABLE};
     ESP_RETURN_ON_ERROR(gpio_config(&serial), "doit_panel", "shared serial pins");
     gpio_set_level(0, 1); gpio_set_level(1, 1);
-    // One common reset for display and touch; never reset touch a second time.
+    // GPIO9 是 LCD/TP 共用复位。此处必须已停止 RGB 且尚未创建 I2C0。
+    // BOOT 复用 CS，保持开漏。运行中拉低 CS 会把 I2C 数据送进屏幕。
     gpio_set_level(9, 1); vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(9, 0); vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(9, 1); vTaskDelay(pdMS_TO_TICKS(120));
@@ -127,7 +129,17 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
     const gpio_config_t sdo = {.pin_bit_mask = 1ULL << 60, .mode = GPIO_MODE_INPUT};
     ESP_RETURN_ON_ERROR(gpio_config(&sdo), "doit_panel", "SDO pin");
     const uint8_t power = read_register(0x0a), color = read_register(0x0c);
-    ESP_LOGI("doit_panel", "ST7102 SPI9 power=0x%02x color=0x%02x", power, color);
+    // MADCTL 的 BGR 位只能说明红蓝是否互换，不能用它推断三通道循环错位。
+    const uint8_t madctl = read_register(0x0b);
+    ESP_LOGI("doit_panel", "ST7102 SPI9 power=0x%02x color=0x%02x MADCTL=0x%02x route=%s",
+             power, color, madctl, PXA_DOIT_S31_PANEL_COLOR_COMPENSATION ? "diagnostic-remap" : "native565");
+    if (power == 0x94 && color == 0x77) {
+        // EN 后偶发已唤醒、已开显示但未进普通模式。仅在这个组合下补发
+        // NORON。0x9C 正常路径不变，GPIO0/1 交给 I2C0 后禁止再发 SPI。
+        command(0x13, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(25));
+        ESP_LOGI("doit_panel", "ST7102 NORON power=0x%02x", read_register(0x0a));
+    }
     if (power == 0 || power == 0xff)
         ESP_LOGW("doit_panel", "Panel readback unavailable; verify panel interface straps and SPI wiring");
     // Recover an incidental I2C start during SPI and finish with STOP.
@@ -140,7 +152,9 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
     gpio_set_level(1, 1); esp_rom_delay_us(5); gpio_set_level(0, 1);
     ESP_RETURN_ON_ERROR(gpio_reset_pin(0), "doit_panel", "release SDA");
     ESP_RETURN_ON_ERROR(gpio_reset_pin(1), "doit_panel", "release SCL");
-    // Preserve the panel sync width and back porch within the S31 frame limit.
+    const gpio_config_t shared = {.pin_bit_mask = 3, .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE, .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE};
+    ESP_RETURN_ON_ERROR(gpio_config(&shared), "doit_panel", "SDA/SCL hysteresis");
     esp_lcd_rgb_panel_config_t rgb = {
         .clk_src = LCD_CLK_SRC_PLL160M,
         .timings = {.pclk_hz = DOIT_S31_LCD_PCLK_HZ,
@@ -150,24 +164,38 @@ esp_err_t doit_s31_panel_create(esp_lcd_panel_handle_t *panel) {
             .vsync_pulse_width = DOIT_S31_LCD_VSYNC,
             .vsync_back_porch = DOIT_S31_LCD_VBP, .vsync_front_porch = DOIT_S31_LCD_VFP,
             .flags = {.pclk_active_neg = true}},
-        .data_width = 24, .in_color_format = LCD_COLOR_FMT_RGB565,
-        .out_color_format = LCD_COLOR_FMT_RGB888,
+        // 面板 COLMOD=0x77 与主控总线宽度是两个设置。保持 16 位直出，
+        // 不启用 RGB888 扩展，也不要把每组四个像素倒序，否则文字会碎裂。
+        .data_width = 16, .in_color_format = LCD_COLOR_FMT_RGB565,
+        .out_color_format = LCD_COLOR_FMT_RGB565,
         // Let the S31 AXI DMA scan the complete PSRAM buffers and switch links
         // at frame boundaries. Line refills depend on every EOF interrupt;
         // a delayed refill can leave the DMA and panel at different rows.
         .num_fbs = 2, .dma_burst_size = 64,
         .hsync_gpio_num = 42, .vsync_gpio_num = 40, .de_gpio_num = 44,
         .pclk_gpio_num = 43, .disp_gpio_num = -1,
-        // The panel COLMOD is RGB888. Preserve 24 peripheral slots even
-        // though only B3..7/G2..7/R3..7 are physically connected. The LCD
-        // converter expands the RGB565 framebuffer before driving these slots.
-        .data_gpio_nums = {
-            -1, -1, -1, 57, 7, 5, 6, 8,
-            -1, -1, 51, 52, 53, 54, 55, 56,
-            -1, -1, -1, 36, 35, 34, 33, 50,
-        },
+        // 按原理图 B3..7、G2..7、R3..7 直出。RGB 驱动在每次建屏时重建路由。
+        // 冷启动时再做三通道轮换会把蓝色商城图标变成粉色，并损失绿色最低位。
+        .data_gpio_nums = {57, 7, 5, 6, 8, 51, 52, 53, 54, 55, 56, 36, 35, 34, 33, 50},
         .flags = {.fb_in_psram = true},
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_rgb_panel(&rgb, panel), "doit_panel", "RGB panel");
-    return esp_lcd_panel_reset(*panel);
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(*panel), "doit_panel", "RGB reset");
+    ESP_RETURN_ON_ERROR(gpio_set_drive_capability(rgb.pclk_gpio_num, GPIO_DRIVE_CAP_0),
+                        "doit_panel", "PCLK drive");
+#if PXA_DOIT_S31_PANEL_COLOR_COMPENSATION
+    // 仅诊断版可对比早期热复位后的蓝/红/绿色条。此映射舍弃 G 最低位，
+    // 并复制 R 最高位。勿以一次热复位结果修改常规启动或相机转换。
+    static const uint8_t source[] = {6,7,8,9,10, 15,11,12,13,14,15, 0,1,2,3,4};
+    _Static_assert(sizeof(source) == 16, "RGB565 pin map");
+#endif
+    for (unsigned i = 0; i < rgb.data_width; ++i) {
+#if PXA_DOIT_S31_PANEL_COLOR_COMPENSATION
+        esp_rom_gpio_connect_out_signal(rgb.data_gpio_nums[i],
+            soc_lcd_rgb_signals[0].data_sigs[source[i]], false, false);
+#endif
+        ESP_RETURN_ON_ERROR(gpio_set_drive_capability(rgb.data_gpio_nums[i], GPIO_DRIVE_CAP_2),
+                            "doit_panel", "RGB pad drive");
+    }
+    return ESP_OK;
 }

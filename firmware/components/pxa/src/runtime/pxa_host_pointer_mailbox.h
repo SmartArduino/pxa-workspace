@@ -60,6 +60,10 @@ int pxa_host_pointer_mailbox_move_is_due(
     const pxa_host_pointer_mailbox_t *mailbox, uint64_t now_us,
     uint64_t move_min_interval_us);
 
+/* No pending input returns UINT64_MAX. Reliable edges bypass throttling. */
+uint64_t pxa_host_pointer_wait_us(const pxa_host_pointer_mailbox_t *mailbox,
+                                 uint64_t now_us, uint64_t interval_us);
+
 #ifdef __cplusplus
 }
 #endif

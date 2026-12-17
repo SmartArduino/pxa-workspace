@@ -86,13 +86,19 @@ int main() {
     const auto previous_delay=delay_us;events.clear();
     assert(TransportWrite(Transport::kPrimary,bytes,source.size())==static_cast<int>(source.size()));
     assert(usb==source&&delay_us==previous_delay&&(events==std::vector<char>{'U','F'}));
-    // The console lock owns a whole frame, independent of UART burst tuning.
+    // Shared console writes own a whole frame. Unpaced S31 uses the driver
+    // lock directly. Other shared consoles use one VFS write.
+    short_limit=10000;
     kUseConsoleVfs=true;
     uart.clear();events.clear();
     assert(TransportWriteChunk(Transport::kUart)>=4096);
     assert(TransportWriteChunk(Transport::kPrimary)==256);
     assert(TransportWrite(Transport::kUart,bytes,source.size())==static_cast<int>(source.size()));
+#if CONFIG_IDF_TARGET_ESP32S31 && !CONFIG_PXADB_UART_TX_BURST_BYTES
+    assert(uart==source&&(events==std::vector<char>{'W'}));
+#else
     assert(uart==source&&(events==std::vector<char>{'C'}));
+#endif
 }
 '''
 
@@ -106,10 +112,11 @@ def main():
         path = Path(temporary)
         unit, binary = path / 'test.cc', path / 'test'
         unit.write_text(source)
-        for burst, gap in ((0, 0), (32, 0), (32, 100)):
+        for s31, burst, gap in ((0, 0, 0), (0, 32, 0), (0, 32, 100), (1, 0, 0), (1, 32, 100)):
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O1',
                             '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                            f'-DCONFIG_IDF_TARGET_ESP32S31={s31}',
                             f'-DCONFIG_PXADB_UART_TX_BURST_BYTES={burst}',
                             f'-DCONFIG_PXADB_UART_TX_GAP_US={gap}',
                             str(unit), '-o', str(binary)], check=True)

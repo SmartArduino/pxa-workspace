@@ -53,15 +53,47 @@ static pxa_status_t installation_tag(void *ctx,pxa_bytes_t purpose,pxa_bytes_t b
     pxa_bytes_t body,uint8_t tag[32]) {
     (void)ctx;return pxa_esp_record_seal(purpose,binding,body,tag);
 }
-/* Only finished app homes are discovery hints. A local authenticated record
- * (including a disabled/archived one) belongs to the normal store. */
 static bool transient(pxa_status_t status) {
     return status==PXA_STATUS_IO_ERROR || status==PXA_STATUS_BUSY ||
            status==PXA_STATUS_RESOURCE_LIMIT || status==PXA_STATUS_UNAVAILABLE ||
            status==PXA_STATUS_TIMED_OUT;
 }
 
-static pxa_status_t foreign_home(const char *path,const pxa_volume_id_t *volume,const pxa_esp_card_candidate_t *item) {
+/* A factory card may contain only the signed package, with no device receipt.
+ * Do not inspect or mount a stranger's private filesystem to infer emptiness. */
+static bool program_only(int dir) {
+    DIR *entries=pxa_esp_opendirat(dir,".");
+    if(!entries)return false;
+    bool package=false,data=false,clean=true;
+    for(;;) {
+        errno=0;
+        struct dirent *entry=readdir(entries);
+        if(!entry) {if(errno)clean=false;break;}
+        const char *name=entry->d_name;
+        if(!strcmp(name,".") || !strcmp(name,".."))continue;
+        if(!strcmp(name,"package"))package=true;
+        else if(!strcmp(name,"data"))data=true;
+        else if(strcmp(name,"install.0.pxi") && strcmp(name,"install.1.pxi")) {clean=false;break;}
+    }
+    if(closedir(entries)!=0 || !clean || !package)return false;
+    if(!data)return true;
+    struct stat st;
+    if(pxa_esp_fstatat(dir,"data",&st,AT_SYMLINK_NOFOLLOW)!=0 || !S_ISDIR(st.st_mode))return false;
+    entries=pxa_esp_opendirat(dir,"data");
+    if(!entries)return false;
+    for(;;) {
+        errno=0;
+        struct dirent *entry=readdir(entries);
+        if(!entry) {if(errno)clean=false;break;}
+        if(strcmp(entry->d_name,".") && strcmp(entry->d_name,"..")) {clean=false;break;}
+    }
+    return closedir(entries)==0 && clean;
+}
+
+/* A locally authenticated installation (including a disabled or archived one)
+ * belongs to the normal catalog. Never adopt an unfinished transaction. */
+static pxa_status_t foreign_home(const char *path,const pxa_volume_id_t *volume,pxa_esp_card_candidate_t *item) {
+    item->preload=false;
     int dir=pxa_esp_open(path,directory_flags);
     if(dir<0)return errno==ENOENT?PXA_STATUS_NOT_FOUND:PXA_STATUS_IO_ERROR;
     char locator[PXA_POSIX_APP_LOCATOR_BYTES];
@@ -78,7 +110,10 @@ static pxa_status_t foreign_home(const char *path,const pxa_volume_id_t *volume,
         pxa_install_record_t record;
         status=pxa_posix_install_record_load_with_auth(dir,volume,&auth,&record);
         if(status==PXA_STATUS_OK)status=PXA_STATUS_BAD_STATE;
-        else if(status==PXA_STATUS_DENIED)status=PXA_STATUS_OK;
+        else if(status==PXA_STATUS_DENIED || status==PXA_STATUS_NOT_FOUND) {
+            item->preload=program_only(dir);
+            if(item->preload || status==PXA_STATUS_DENIED)status=PXA_STATUS_OK;
+        }
     }
     if(pxa_esp_close(dir)!=0 && status==PXA_STATUS_OK)status=PXA_STATUS_IO_ERROR;
     return status;
@@ -213,7 +248,7 @@ static void apply(card_scan_t *scan,card_action_t action,unsigned total) {
     pxa_status_t retained=pxa_esp_volumes_retain(scan->epoch);
     for(card_item_t *node=scan->items;node;node=node->next) {
         if(node->action!=action)continue;
-        pxa_esp_ui_card_progress_update(scan->progress,stage,node->app.name,done,total);
+        if(scan->progress)pxa_esp_ui_card_progress_update(scan->progress,stage,node->app.name,done,total);
         pxa_status_t status=retained;
         bool record_failure=false;
         if(retained==PXA_STATUS_OK) {
@@ -236,7 +271,16 @@ static void apply(card_scan_t *scan,card_action_t action,unsigned total) {
 #if !defined(CONFIG_PXA_DOIT2_LCD_CLOCK_HZ)
     if(action==APPROVED && scan->restored!=before)pxa_host_notify_catalog_changed();
 #endif
-    pxa_esp_ui_card_progress_update(scan->progress,stage,NULL,done,total);
+    if(scan->progress)pxa_esp_ui_card_progress_update(scan->progress,stage,NULL,done,total);
+}
+
+static card_action_t binding_action(pxa_esp_card_candidate_t *item,pxa_status_t lookup,
+                                    const pxa_install_record_t *record) {
+    if(lookup==PXA_STATUS_NOT_FOUND)return item->preload?APPROVED:NEEDS_CONSENT;
+    item->preload=false;
+    if(lookup!=PXA_STATUS_OK || (record->flags&PXA_INSTALL_RECORD_ARCHIVED))return SKIP;
+    if(!memcmp(record->manifest_sha256,item->digest,32))return APPROVED;
+    return item->sequence>record->release_sequence?NEEDS_CONSENT:SKIP;
 }
 
 static void forget_scan(uint64_t epoch) {
@@ -265,11 +309,10 @@ static void scan_task(void *arg) {
             if(node->duplicate)continue;
             pxa_posix_app_home_t home;
             pxa_status_t lookup=pxa_esp_card_home(scan->epoch,node->app.publisher,node->app.app,&home);
-            if(lookup==PXA_STATUS_NOT_FOUND) {node->action=NEEDS_CONSENT;++pending;continue;}
-            if(lookup!=PXA_STATUS_OK) {failure(scan,node->app.name,lookup,false);continue;}
-            if(home.record.flags&PXA_INSTALL_RECORD_ARCHIVED)continue;
-            if(!memcmp(home.record.manifest_sha256,node->app.digest,32)) {node->action=APPROVED;++approved;}
-            else if(node->app.sequence>home.record.release_sequence) {node->action=NEEDS_CONSENT;++pending;}
+            if(lookup!=PXA_STATUS_OK && lookup!=PXA_STATUS_NOT_FOUND) {failure(scan,node->app.name,lookup,false);continue;}
+            node->action=binding_action(&node->app,lookup,&home.record);
+            if(node->action==APPROVED)++approved;
+            if(node->action==NEEDS_CONSENT)++pending;
         }
         pxa_esp_volumes_release(scan->epoch);
     }

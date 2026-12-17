@@ -46,7 +46,11 @@ def audit(root):
    if '=> not found' in line:errors.append(str(p)+': '+line);continue
    match=re.match(r'\s*(\S+) => (\S+)',line)
    if not match:continue
-   name,path=match.groups();needed.append(name)
+   name,path=match.groups()
+   # Some glibc builds show the interpreter as an absolute alias in ldd.
+   if name=='/lib64/ld-linux-x86-64.so.2' and Path(path).resolve()==Path(name).resolve():
+    name=Path(name).name
+   needed.append(name)
    if name in BASE:
     if Path(path).resolve().is_relative_to(root.resolve()):errors.append('OS C runtime must not be bundled: '+name)
     continue

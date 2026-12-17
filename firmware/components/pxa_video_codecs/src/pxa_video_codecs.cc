@@ -959,10 +959,37 @@ bool ensure_decode_worker(Decoder *d) {
     if (job.worker) return true;
     job.finished = xSemaphoreCreateBinary();
     if (!job.finished) return false;
-    constexpr auto stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     // The vendor's second H.264 stage is pinned to core 1.
-    if (xTaskCreatePinnedToCoreWithCaps(decode_worker, d->index ? "pxa_mjpeg" : "pxa_h264", 16384, d,
-            decode_priority, &job.worker, 0, stack_caps) == pdPASS) return true;
+    constexpr size_t stack_bytes = 16384;
+    const auto start = [&](uint32_t caps) {
+        return xTaskCreatePinnedToCoreWithCaps(decode_worker, d->index ? "pxa_mjpeg" : "pxa_h264",
+            stack_bytes, d, decode_priority, &job.worker, 0, caps) == pdPASS;
+    };
+#if PXA_S31_H264_INTERNAL_STACK
+    // Keep the parser's stack off the same PSRAM bus as the DPB and LCD.
+    // With RTC heap disabled, reserve 8 KiB for the reconstruction task
+    // in addition to 32 KiB for I2S and networking. Older configurations
+    // count LP SRAM in the total and still need the separate DMA checks.
+    constexpr uint32_t fast = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
+#if CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP
+    constexpr size_t internal_reserve = 48 * 1024;
+#else
+    constexpr size_t internal_reserve = 40 * 1024;
+#endif
+    if (!d->index &&
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= stack_bytes + internal_reserve &&
+        heap_caps_get_free_size(fast) >= stack_bytes + 32 * 1024 &&
+        heap_caps_get_largest_free_block(fast) >= stack_bytes + 16 * 1024 && start(fast)) {
+        ESP_LOGI("PxaVideo", "H264 parser stack in internal SRAM");
+        return true;
+    }
+#endif
+    if (start(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) {
+#if CONFIG_IDF_TARGET_ESP32S31
+        if (!d->index) ESP_LOGI("PxaVideo", "H264 parser stack in PSRAM");
+#endif
+        return true;
+    }
     vSemaphoreDelete(job.finished);
     job.finished = nullptr;
     return false;

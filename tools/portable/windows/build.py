@@ -13,6 +13,9 @@ import sys
 
 WORKSPACE = Path(__file__).resolve().parents[3]
 SYSTEM = WORKSPACE / 'deps/pxa-system'
+sys.path.insert(0, str(SYSTEM / 'tools/release'))
+from compact import wasi_sdk_version
+
 MANIFEST = Path(__file__).resolve().parent
 TARGETS = ('pxsys_desktop_simulator', 'pxsys_product_simulator', 'pxsys_package_installer', 'pxa_windows_fs_test')
 
@@ -25,7 +28,7 @@ def run(args, *, env=None, capture=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--wasi-sdk', type=Path, help='Windows WASI SDK 34 root')
+    parser.add_argument('--wasi-sdk', type=Path, help='Windows WASI SDK 35 root')
     parser.add_argument('--vcpkg-root', type=Path, default=os.environ.get('VCPKG_ROOT'))
     parser.add_argument('--prefix', type=Path, help='Use an already reviewed native dependency prefix instead of vcpkg')
     parser.add_argument('--output', type=Path, default=WORKSPACE / 'local/artifacts/windows-native' / datetime.now().strftime('%Y%m%d-%H%M%S'))
@@ -40,8 +43,10 @@ def main():
         args.wasi_sdk = args.wasi_sdk.resolve()
         if not (args.wasi_sdk / 'bin/clang++.exe').is_file() or not (args.wasi_sdk / 'VERSION').is_file():
             parser.error('--wasi-sdk must contain bin/clang++.exe and VERSION')
-        if (args.wasi_sdk / 'VERSION').read_text(encoding='utf-8').strip().split('.')[0] != '34':
-            parser.error('This recipe requires WASI SDK 34')
+        try:
+            wasi_sdk_version(args.wasi_sdk)
+        except ValueError as error:
+            parser.error(str(error))
     for name in ('gcc', 'g++', 'git', 'cmake', 'ninja'):
         if not shutil.which(name):
             parser.error(f'Missing {name}; use a native MinGW-w64 compiler environment')
@@ -100,6 +105,9 @@ def main():
         wamrc = run([sys.executable, SYSTEM / 'tools/package/build_wamrc.py',
                      '--cache', output / 'compiler', '--jobs', args.jobs], env=env, capture=True)
         run([wamrc, '--version'], env=env)
+        s31 = run([sys.executable, SYSTEM / 'tools/package/build_wamrc.py', '--esp32s31',
+                   '--cache', output / 'compiler', '--jobs', args.jobs], env=env, capture=True)
+        run([s31, '--llvm-version'], env=env)
     # This environment file uses only native executable paths. No symlinks,
     # administrator privileges, container engine or Bash launcher are needed.
     values = {'PYTHON': sys.executable,
@@ -107,6 +115,7 @@ def main():
               'PXA_SIMULATOR_FONT': str(WORKSPACE / 'factory/base/system/fonts/noto_sans_cjk_common.ttf')}
     if wamrc:
         values['WAMRC'] = wamrc
+        values['WAMRC_ESP32S31'] = s31
     if args.wasi_sdk:
         values['WASI_SDK_DIR'] = str(args.wasi_sdk)
     escaped_prefix = str(prefix).replace('%', '%%')

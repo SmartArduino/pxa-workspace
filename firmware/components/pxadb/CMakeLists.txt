@@ -23,6 +23,9 @@ set(PXADB_PRIV_REQUIRES
     pxa)
 
 set(PXADB_SRCS "src_pxa_service.cc" "pxadb_transport.cc" "pxadb_jpeg_encode.cc")
+if(CONFIG_PXADB_ENABLED AND CONFIG_PXADB_TEST_CONTROL AND CONFIG_IDF_TARGET_ESP32S31)
+    list(APPEND PXADB_SRCS "pxadb_s31_counters.cc")
+endif()
 if(CONFIG_PXADB_LAN)
     list(APPEND PXADB_SRCS "pxadb_lan.cc")
 endif()

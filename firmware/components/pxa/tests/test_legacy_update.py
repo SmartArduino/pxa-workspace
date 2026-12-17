@@ -23,11 +23,19 @@ def main():
         "static pxa_status_t add_file(", "static pxa_status_t plan_contents(",
         "pxa_status_t pxa_esp_installations_plan(", "pxa_status_t pxa_esp_installations_plan_prepared(",
     )) + "\n" + "\n".join(function(source, signature) for signature in (
+        "static size_t manifest_stream_size(", "static int read_manifest_file(",
+        "static int manifest_matches_app_id(", "static int manifest_publisher_root(",
+        "static pxa_status_t card_read_signed(", "static pxa_status_t card_read(",
+        "static pxa_status_t card_read_update(",
         "static __attribute__((noinline)) pxa_status_t snapshot_signed_update(",
+        "static __attribute__((noinline)) pxa_status_t prepare_card_update(",
+        "static pxa_status_t snapshot_approved_update(",
         "static pxa_status_t approved_update_space(",
         "static pxa_status_t legacy_update_incoming(",
         "static __attribute__((noinline)) pxa_status_t commit_legacy_update(",
-        "static pxa_status_t install_legacy_on_volume_locked(const char *source,",
+        "static pxa_status_t remove_card_code_slot(",
+        "static __attribute__((noinline)) pxa_status_t commit_card_update(",
+        "static pxa_status_t install_update_on_volume_locked(const char *source,",
     ))
     with tempfile.TemporaryDirectory(prefix="pxa-legacy-update-") as temporary:
         temp = Path(temporary)

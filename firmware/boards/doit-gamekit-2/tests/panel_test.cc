@@ -8,7 +8,9 @@
 using namespace doit_gamekit_2;
 namespace {
 alignas(64) uint16_t dma[kNativeWidth * 64], spare[kNativeWidth * 4];
-uint16_t frame[kNativeWidth * kNativeHeight], wire[kNativeWidth * kNativeHeight];
+alignas(64) uint16_t frame[kNativeWidth * kNativeHeight], other[kNativeWidth * kNativeHeight];
+uint16_t wire[kNativeWidth * kNativeHeight];
+bool expect_borrow = true;
 int pins[16], resets, allocations, windows, bands, released;
 uint8_t command;
 size_t written;
@@ -65,10 +67,11 @@ esp_err_t spi_device_queue_trans(void* io, spi_transaction_t* tx, uint32_t wait)
         tx->rx_data[0] = command == 0x0a ? 0x9c : command == 0x0b ? 0 : 5;
     } else if (command == LCD_CMD_RAMWR || command == LCD_CMD_RAMWRC) {
         const bool primary = io == &buses[SPI2_HOST];
-        assert(tx->tx_buffer == (primary ? dma : spare) && tx->override_freq_hz == 80000000);
+        if (command == LCD_CMD_RAMWR) { written = 0; bands = 0; }
+        assert(tx->tx_buffer == (primary ? (expect_borrow ? frame + written : dma) : spare));
+        assert(tx->override_freq_hz == 80000000);
         assert(bool(tx->flags & SPI_TRANS_DMA_USE_PSRAM) == primary);
         assert(tx->length <= bus.capacity * 8 && tx->length < (1u << 18));
-        if (command == LCD_CMD_RAMWR) { written = 0; bands = 0; }
         const size_t pixels = tx->length / 16;
         assert(written + pixels <= std::size(wire));
         std::copy_n(static_cast<const uint16_t*>(tx->tx_buffer), pixels, wire + written);
@@ -94,23 +97,32 @@ int main() {
     for (size_t i = 0; i < std::size(frame); ++i) frame[i] = uint16_t(i + 123);
     primary.stalled = true;
     assert(panel.Draw(frame, {}) == ESP_ERR_TIMEOUT && panel.pending());
-    assert(primary.owned && pins[kLcdCs] && dma[0] == 123);
-    frame[0] = 789;
+    assert(primary.owned && pins[kLcdCs] && panel.Retains(frame));
+    assert(!panel.Retains(other) && primary.owned->tx_buffer == frame);
     assert(!panel.Recover() && panel.pending() && !pins[kLcdReset]);
-    assert(panel.Draw(frame, {}) != ESP_OK && dma[0] == 123);
+    assert(panel.Draw(other, {}) != ESP_OK && panel.Retains(frame));
     primary.stalled = false;
     assert(panel.Recover() && !panel.pending() && windows == 2);
+    assert(!panel.Retains(frame));
+    frame[0] = 789;
     assert(panel.Draw(frame, {}) == ESP_OK && written == std::size(frame) && bands == 5);
     assert(std::equal(std::begin(frame), std::end(frame), wire));
     underrun = true;
     assert(panel.Draw(frame, {}) == ESP_ERR_INVALID_STATE && !panel.pending());
+    assert(!panel.Retains(frame));
     underrun = false;
     assert(panel.Recover() && panel.Draw(frame, {}) == ESP_OK && windows == 3);
+    expect_borrow = false;
     assert(panel.Draw(frame, {4, 3, 11, 129}) == ESP_OK && windows == 4 && bands == 3);
     assert(written == 11 * 129);
     for (size_t i = 0; i < written; ++i)
         assert(wire[i] == frame[(3 + i / 11) * kNativeWidth + 4 + i % 11]);
     assert(panel.Draw(frame, {4, 319, 10, 2}) == ESP_ERR_INVALID_ARG);
+    assert(panel.Draw(frame, {0, 1, kNativeWidth, 2}) == ESP_OK);
+    assert(std::equal(wire, wire + 2 * kNativeWidth, frame + kNativeWidth));
+    assert(panel.Draw(frame, {0, 0, kNativeWidth, 1}) == ESP_OK);
+    assert(std::equal(wire, wire + kNativeWidth, frame));
+    expect_borrow = true;
     assert(panel.CheckStatus() && !primary.owned && allocations == 1);
 
     primary.stalled = true;
@@ -120,13 +132,13 @@ int main() {
     assert(!panel.Recover() && panel.pending() && released == 1);
     fail_spare = false;
     assert(panel.Recover() && !panel.pending());
-    frame[0] = 456;
-    assert(panel.Draw(frame, {}) == ESP_OK && bands == 80 && written == std::size(frame));
-    assert(std::equal(std::begin(frame), std::end(frame), wire));
-    assert(primary.owned == quarantined && quarantined->tx_buffer == dma && dma[0] == 789);
+    other[0] = 456;
+    assert(panel.Draw(other, {}) == ESP_OK && bands == 80 && written == std::size(frame));
+    assert(std::equal(std::begin(other), std::end(other), wire));
+    assert(primary.owned == quarantined && quarantined->tx_buffer == frame && panel.Retains(frame));
     assert(panel.CheckStatus() && primary.owned);
     primary.stalled = false;
-    assert(panel.CheckStatus() && !primary.owned);
+    assert(panel.CheckStatus() && !primary.owned && !panel.Retains(frame));
     buses[SPI3_HOST].stalled = true;
     assert(panel.Draw(frame, {}) == ESP_ERR_TIMEOUT);
     assert(!panel.Recover() && !panel.Recover() && panel.pending() && allocations == 3);

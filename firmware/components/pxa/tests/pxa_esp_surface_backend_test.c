@@ -944,6 +944,11 @@ int main(void) {
     memset(third, 0x33, sizeof(third));
     memset(alpha_pixels, 0x44, sizeof(alpha_pixels));
     pxa_esp_surface_set_frame_ready_callback(ready, &notifications);
+    /* Scrolling a Canvas without a game/video Surface already scheduled
+     * LVGL damage. It must not request a second, full-screen present. */
+    pxa_esp_surface_require_composition();
+    pxa_esp_surface_require_composition();
+    assert(notifications == 0 && !pxa_esp_surface_composition_required());
     pxa_esp_surface_set_release_ready_callback(release_ready,
                                                 &release_notifications);
     pxa_esp_surface_backend(&backend);

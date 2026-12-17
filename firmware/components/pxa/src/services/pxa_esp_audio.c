@@ -273,10 +273,12 @@ static pxa_status_t submit_pcm(void *context, uint64_t session, const uint8_t *p
     if (audio != &g_audio) return PXA_STATUS_INVALID_ARGUMENT;
     audio_lock(audio);
     int index = slot_index_locked(audio, session);
-    /* A pull sink keeps rendering until empty. Check under the same mutex
-     * as render so the first packet after a drain cannot lose its wakeup. */
+    /* A pull sink keeps rendering until empty, including the silent blocks
+     * returned by the mixer during pre-roll. Check under the render mutex
+     * so the first packet after a drain cannot lose its wakeup. */
     const bool needs_wake = !audio->device_wake || index < 0 ||
-        !audio->voices[index]->count || audio->voices[index]->buffered;
+        !audio->voices[index]->count ||
+        (audio->voices[index]->buffered && !audio->voices[index]->state.queued_samples);
     pxa_status_t status = index < 0 ? PXA_STATUS_NOT_FOUND :
         pxa_audio_mixer_write(audio->voices[index], pcm, size);
     if (status == PXA_STATUS_OK) { ++audio->submitted_frames; update_queue_peak(audio); }

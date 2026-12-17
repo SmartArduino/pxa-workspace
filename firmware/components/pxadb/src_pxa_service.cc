@@ -2,6 +2,7 @@
 #include "pxadb/pxadb_service.h"
 #include "pxadb_fs_policy.h"
 #include "pxadb_bulk.h"
+#include "pxadb_s31_counters.h"
 #if PXA_RENDER_PGO_GENERATE
 #include "pxadb_pgo.h"
 #endif
@@ -1965,6 +1966,16 @@ bool ParseUnsigned(const char* text, uint32_t maximum, uint32_t* value) {
 #if CONFIG_PXA_ENABLED
 void HandlePerf(unsigned long sequence, char* const* arguments,
                 size_t argument_count) {
+#if PXADB_S31_COUNTERS
+    if (argument_count == 2 && strcmp(arguments[0], "COUNTERS") == 0) {
+        if (CurrentSession().transport == Transport::kLan || !TestControlAvailable()) {
+            SendFrame(sequence, "ERR", "counters_require_local_test_control");
+            return;
+        }
+        SendS31Counters(sequence, arguments[1], SendFrame);
+        return;
+    }
+#endif
 #if PXA_RENDER_PGO_GENERATE
     if (argument_count == 1 && strcmp(arguments[0], "PGO") == 0) {
         if (CurrentSession().transport == Transport::kLan || !TestControlAvailable()) {
@@ -2909,9 +2920,13 @@ void HandlePackageStop(unsigned long sequence, const char* identity) {
         SendFrame(sequence, "ERR", "pxa_unavailable");
         return;
     }
-    const bool success = pxa_host_request_stop(identity);
-    SendFrame(sequence, success ? "OK" : "ERR",
-              success ? "stop_queued" : "package_not_running");
+    const auto status = pxa_host_request_stop_status(identity);
+    const char* message = status == PXA_STATUS_OK ? "stop_queued" :
+                          status == PXA_STATUS_BUSY ? "stop_queue_busy" :
+                          status == PXA_STATUS_NOT_FOUND ? "package_not_running" :
+                          status == PXA_STATUS_BAD_STATE ? "ambiguous_identity" :
+                          "stop_unavailable";
+    SendFrame(sequence, status == PXA_STATUS_OK ? "OK" : "ERR", message);
 #else
     (void)identity;
     SendFrame(sequence, "ERR", "pxa_disabled");
@@ -3791,11 +3806,24 @@ esp_err_t Start() {
         if (!session.enabled) continue;
         // Only task-context log subscribers access record payloads. Keep the
         // kernel queue control and its wait lists in internal memory.
-        session.log_queue_records = static_cast<uint8_t*>(heap_caps_malloc_prefer(
-            kLogQueueDepth * sizeof(LogRecord), 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        size_t depth = kLogQueueDepth;
+#if PXADB_S31_COUNTERS
+        // A single video stats burst can exceed four records. Increase only
+        // local test queues in external RAM, preserving the SRAM fallback.
+        if (session.transport != Transport::kLan) {
+            constexpr size_t kBurstDepth = 16;
+            session.log_queue_records = static_cast<uint8_t*>(heap_caps_malloc(
+                kBurstDepth * sizeof(LogRecord), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (session.log_queue_records) depth = kBurstDepth;
+        }
+#endif
+        if (!session.log_queue_records) {
+            session.log_queue_records = static_cast<uint8_t*>(heap_caps_malloc_prefer(
+                kLogQueueDepth * sizeof(LogRecord), 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
         if (session.log_queue_records) {
-            session.log_queue = xQueueCreateStatic(kLogQueueDepth, sizeof(LogRecord),
+            session.log_queue = xQueueCreateStatic(depth, sizeof(LogRecord),
                 session.log_queue_records, &session.log_queue_control);
         }
         session.parser = static_cast<ControlParser*>(heap_caps_calloc(
@@ -3828,9 +3856,16 @@ esp_err_t Start() {
     }
 #if CONFIG_PXADB_TEST_CONTROL
     s_input_task_active.store(true);
-    if (xTaskCreateWithCaps(PxadbInputTask, "pxadb-input",
-                            kInputTaskStackSize, nullptr, 5, nullptr,
-                            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
+    const auto start_input = [](uint32_t caps) {
+        return xTaskCreateWithCaps(PxadbInputTask, "pxadb-input", kInputTaskStackSize,
+                                   nullptr, 5, nullptr, caps | MALLOC_CAP_8BIT) == pdPASS;
+    };
+#if CONFIG_PXADB_INPUT_STACK_PSRAM
+    const bool input_started = start_input(MALLOC_CAP_SPIRAM) || start_input(MALLOC_CAP_INTERNAL);
+#else
+    const bool input_started = start_input(MALLOC_CAP_INTERNAL);
+#endif
+    if (!input_started) {
         s_input_task_active.store(false);
         ESP_LOGW(kTag,
                  "PXADB input control unavailable: free_sram=%u largest_sram=%u",

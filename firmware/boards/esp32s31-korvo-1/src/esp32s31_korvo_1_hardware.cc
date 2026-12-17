@@ -1225,6 +1225,7 @@ bool Esp32S31Korvo1Hardware::ConfigurePxadbControls() {
         return static_cast<Esp32S31Korvo1Hardware*>(context)->CaptureRgb565(
             pixels, pixel_count, after_present, info);
     };
+    adapter.presentation_fps_x10 = [](void*) { return pxa_board_performance_refresh(); };
     const esp_err_t result = pxadb::ConfigureTestControl(&adapter);
     return result == ESP_OK || result == ESP_ERR_NOT_SUPPORTED;
 }

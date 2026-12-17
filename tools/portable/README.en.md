@@ -36,7 +36,7 @@ The wrapper preserves signing identities under `.pxa-container/data`, caches und
 
 For WSL 2, use Ubuntu 24.04 and the existing Linux DevKit. Native Windows PXADB remains the simplest serial route. Direct WSL USB access uses [Microsoft's usbipd-win instructions](https://learn.microsoft.com/en-us/windows/wsl/connect-usb); [Docker USB/IP](https://docs.docker.com/desktop/features/usbip/) requires additional setup.
 
-[WASI SDK 34](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-34) provides native host compilers on more platforms, but not PXA's pinned Espressif LLVM/WAMR AOT compiler or Host simulator. A complete native port must preserve `config/wamr.json` commits and CPU backends, port POSIX-specific tooling, and validate real Guests, signatures and input. The verified Linux maintainer build is `tools/release.py`; Windows native packages retain their separate Wine-only validation scope; macOS/ARM native DevKits remain unverified. See the Chinese guide for complete commands and limitations.
+[WASI SDK 35](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35) provides native host compilers on more platforms, but not PXA's pinned Espressif LLVM/WAMR AOT compiler or Host simulator. A complete native port must preserve `config/wamr.json` commits and CPU backends, port POSIX-specific tooling, and validate real Guests, signatures and input. The verified Linux maintainer build is `tools/release.py`; Windows native packages retain their separate Wine-only validation scope; macOS/ARM native DevKits remain unverified. See the Chinese guide for complete commands and limitations.
 
 Verify before loading the image or running tools, using a separately trusted DevKit release key (or one from verified system source):
 

@@ -20,6 +20,7 @@ typedef struct {
 
 typedef struct {
     pxa_host_clock_slot_t slots[PXA_HOST_CLOCK_SLOT_COUNT];
+    uint64_t sensor_due_us;
     uint32_t paused_component;
     uint8_t component_paused;
 } pxa_host_clock_slots_t;
@@ -30,6 +31,10 @@ typedef struct {
 } pxa_host_clock_tick_t;
 
 void pxa_host_clock_slots_init(pxa_host_clock_slots_t *slots);
+
+/* An active sensor shares the one-shot timer without using a Guest slot. */
+void pxa_host_clock_set_sensor(pxa_host_clock_slots_t *slots, int active, uint64_t now_us);
+int pxa_host_clock_take_sensor(pxa_host_clock_slots_t *slots, uint64_t now_us);
 
 int pxa_host_clock_slots_set(pxa_host_clock_slots_t *slots, uint8_t slot,
                              uint32_t component, uint16_t period_ms,

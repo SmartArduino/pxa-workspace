@@ -89,18 +89,18 @@ static PxaAudioOutput* decoding_audio;
 static PxaAudioOutput* pending_output;
 static bool natural_drain;
 // One descriptor is being consumed; the remaining buffers accept writes.
-// Exercise both six-descriptor and three-descriptor board configurations.
+// Exercise 16 kHz sinks and the 48 kHz GameKit 2 clock.
 static struct {
     bool active;
     uint64_t now_us, next_dma_us;
-    unsigned queued, writes, underruns, high_water, capacity;
+    unsigned queued, writes, underruns, high_water, capacity, rate, events;
 } output_clock;
 static void advance_output_clock(uint64_t elapsed_us) {
     const uint64_t until = output_clock.now_us + elapsed_us;
     while (output_clock.next_dma_us <= until) {
         if (output_clock.queued) --output_clock.queued;
         else ++output_clock.underruns;
-        output_clock.next_dma_us += 20000;
+        output_clock.next_dma_us = ++output_clock.events * 320000000ULL / output_clock.rate;
     }
     output_clock.now_us = until;
 }
@@ -142,7 +142,8 @@ TaskHandle_t xTaskCreateStatic(void(*)(void*),const char*,uint32_t bytes,void* c
 TaskHandle_t xTaskCreateStaticPinnedToCore(void(*fn)(void*), const char* name,
     uint32_t bytes, void* ctx, unsigned priority, StackType_t* stack,
     StaticTask_t* tcb, int core) {
-    assert(bytes == kOutputTaskStackBytes && !strcmp(name, "pxa_output") && priority == 6);
+    assert(bytes == kOutputTaskStackBytes && !strcmp(name, "pxa_output"));
+    assert(priority == (CONFIG_PXA_AUDIO_OUTPUT_TASK_AFFINITY == 1 ? 18u : 6u));
     assert(core == (CONFIG_PXA_AUDIO_OUTPUT_TASK_AFFINITY < 0
         ? tskNO_AFFINITY : CONFIG_PXA_AUDIO_OUTPUT_TASK_AFFINITY));
     return xTaskCreateStatic(fn, name, bytes, ctx, priority, stack, tcb);
@@ -226,7 +227,9 @@ static bool write_pcm(void*,const int16_t* pcm,size_t n) {
     assert(audible != expect_silence); // The music fade may round its first sample to zero.
     ++frames; return !reject_output;
 }
-static bool write_clocked_pcm(void*,const int16_t* pcm,size_t n) {
+static bool write_clocked_pcm(void* context,const int16_t* pcm,size_t n) {
+    // Long DMA writes during playback must not re-arm the idle gain ramp.
+    assert(static_cast<PxaAudioOutput*>(context)->resuming() == !output_clock.writes);
     assert(n==320 && output_clock.active);
     bool audible=false; for(size_t i=0;i<n;++i) audible |= pcm[i]>0;
     assert(audible);
@@ -276,7 +279,12 @@ int main(){
         const auto device=budget_stats(owners[2]); assert(!device.charged[0] && !device.charged[1]);
         pxa_memory_release(occupied);
     }
+    // Verify the board override as well as the default priority.
+#if CONFIG_PXA_AUDIO_OUTPUT_TASK_AFFINITY == 1
+    assert(a.Initialize(write_pcm,nullptr,true,16000,false,18) && created_tasks == 1);
+#else
     assert(a.Initialize(write_pcm,nullptr,true) && created_tasks == 1);
+#endif
     assert(a.device_paced_);
     a.device_paced_=false; // Remaining legacy fixtures end at the software timer.
     const auto mixer=budget_stats(owners[2]);
@@ -336,21 +344,32 @@ int main(){
     // Exercise the actual continuous mixer against a virtual blocking DMA
     // sink. Timer pacing leaves gaps under jitter; device pacing fills the
     // existing ring and survives the identical stalls without changing PCM.
-    for (unsigned capacity : {5u, 2u}) for (bool device_paced : {false,true}) {
+    for (unsigned capacity : {5u, 2u, 7u}) for (bool device_paced : {false,true}) {
+        // Run the real idle path before waking it with another sound.
+        tick(a);
+        assert(a.resuming());
+        a.sample_rate_=capacity == 7 ? 48000 : 16000;
         assert(a.PlaySoundTrack(&a,0,signed_sound,&track));
         a.device_paced_=device_paced;
+        a.write_context_=&a;
         a.write_=write_clocked_pcm;
-        output_clock={true,0,20000,0,0,0,0,capacity};
+        output_clock={true,0,320000000ULL/a.sample_rate_,0,0,0,0,capacity,a.sample_rate_,1};
         tick(a);
         assert(output_clock.writes==320);
         if (device_paced) assert(!output_clock.underruns && output_clock.high_water==capacity);
         else assert(output_clock.underruns>0 && output_clock.high_water<=capacity);
-        if (device_paced) assert(output_clock.now_us>=6300000 && output_clock.now_us<=6400000);
+        if (device_paced) {
+            // Account for the queued blocks still waiting to be played.
+            const uint64_t played=output_clock.writes-output_clock.queued;
+            assert(output_clock.now_us == played * 320000000ULL / a.sample_rate_);
+        }
         printf("DMA clock fixture: device_paced=%u frames=%u gaps=%u buffered=%u elapsed_us=%llu\n",
             device_paced,output_clock.writes,output_clock.underruns,output_clock.high_water,
             static_cast<unsigned long long>(output_clock.now_us));
         output_clock.active=false;
+        a.sample_rate_=16000;
         a.write_=write_pcm;
+        a.write_context_=nullptr;
         a.device_paced_=false;
         assert(a.ControlSound(&a,0,&track_control));tick(a);
         assert(pxa_asset_object_reference_count(signed_sound)==1);

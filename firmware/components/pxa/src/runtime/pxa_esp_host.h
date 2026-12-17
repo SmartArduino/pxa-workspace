@@ -37,6 +37,7 @@ bool pxa_esp_host_install_package_file(const char *source_path);
 bool pxa_esp_host_launch(const char *identity);
 bool pxa_esp_host_back(void);
 bool pxa_esp_host_stop(const char *identity);
+pxa_status_t pxa_esp_host_management_stop(const char *identity);
 bool pxa_esp_host_stop_with_reason(const char *identity,
                                     uint64_t host_instance_id,
                                     uint8_t reason);

@@ -34,15 +34,20 @@ $env:Path = "$PWD\.pxa-tools\windows-python\Scripts;$env:Path"
 python -m pip install -r tools/portable/requirements.txt
 ```
 
-另行下载并校验 [WASI SDK 34 的 Windows x86_64 归档](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-34)，解压到例如 `C:\pxa\wasi-sdk-34`。该目录应包含 `bin\clang++.exe` 和 `share\wasi-sysroot`。
+另行下载并校验 [WASI SDK 35 的 Windows x86_64 归档](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35)，解压到例如 `C:\pxa\wasi-sdk-35`。该目录应包含 `bin\clang++.exe` 和 `share\wasi-sysroot`。
 
 ## 构建
 
 在仓库根目录运行（PowerShell 或 cmd.exe）：
 
 ```powershell
-python tools/portable/windows/build.py --wasi-sdk C:\pxa\wasi-sdk-34 --jobs 8
+python tools/portable/windows/build.py --wasi-sdk C:\pxa\wasi-sdk-35 --jobs 8
 ```
+
+ESP32-S31 使用基于 Espressif LLVM 23 的独立 `wamrc-esp32s31.exe`。
+源码构建会同时生成两个编译器。可用 `WAMRC_ESP32S31` 指定 S31 编译器，
+`WAMRC` 仍用于 S3、P4 和模拟器。组装时分别传入 `--wamrc-esp32s31`
+和 `--wamrc`，许可目录应包含两个 LLVM 版本及 LLVM libc 的原始许可。
 
 首次构建下载固定版本的 vcpkg 依赖、LVGL 以及 `config/wamr.json` 指定的 Espressif LLVM，LLVM 编译需要较长时间和较多磁盘空间。WAMR 与 LLVM 提交会核对；不使用任意上游 `wamrc`。构建执行 Windows 文件系统检查和模拟器 smoke/self-test；提供 `--wasi-sdk` 时，还会用独立测试身份构建包含 Windows、ESP32-S3、ESP32-S31、ESP32-P4 AOT 的 Hello 包，并在模拟器中实际运行、截图。默认输出全部在被 Git 忽略的 `local/artifacts/windows-native/<时间>/`。
 
@@ -76,7 +81,7 @@ Linux 到 Windows 的交叉编译工具链为 `deps/pxa-system/cmake/windows-min
 
 ## 发布预编译包
 
-`assemble.py` 接收已构建的模拟器、固定配方 wamrc、Windows WASI SDK 34、嵌入式 Python、CMake/Ninja、OpenSSL、审查过的 DLL 与许可目录，生成五个拆分组件、完整 ZIP 和签名 `distribution-windows-x86_64.json`。它按 PE 导入表递归收集 DLL，不打包 MSYS/Cygwin。源码必须已提交，输出目录必须为空。签名私钥通过 `--signing-key` 从工作区外传入。必须先验证原始依赖归档的官方摘要并保留版权声明，实际运行解压后的包，再上架；`--validation wine` 明确表示尚未完成原生 Windows 实机验收。
+`assemble.py` 接收已构建的模拟器、固定配方 wamrc、Windows WASI SDK 35、嵌入式 Python、CMake/Ninja、OpenSSL、审查过的 DLL 与许可目录，生成五个拆分组件、完整 ZIP 和签名 `distribution-windows-x86_64.json`。它按 PE 导入表递归收集 DLL，不打包 MSYS/Cygwin。源码必须已提交，输出目录必须为空。签名私钥通过 `--signing-key` 从工作区外传入。必须先验证原始依赖归档的官方摘要并保留版权声明，实际运行解压后的包，再上架；`--validation wine` 明确表示尚未完成原生 Windows 实机验收。
 
 打包前安装本目录 `requirements.txt` 中固定的 LIEF（Apache-2.0，仅用于构建）。打包器为未签名的 OpenSSL 合并 UTF-8 进程清单，使中文用户名和项目目录可用于签名；同时核对代码、入口、版本及版权资源保持一致。已带 Authenticode 签名且未启用 UTF-8 的 OpenSSL 会被拒绝，应提供自行构建并启用 UTF-8 的版本。
 

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <esp_lv_adapter.h>
 #include <esp_timer.h>
+#include <pxa_board_api.h>
 #include <pxa/pxa_host.h>
 
 bool EspMosaicoHardware::RouteInjectedPointerDown() {
@@ -134,6 +135,7 @@ bool EspMosaicoHardware::ConfigurePxadbControls() {
         return static_cast<EspMosaicoHardware*>(context)->CaptureRgb565(
             pixels, count, after_present, info);
     };
+    adapter.presentation_fps_x10 = [](void*) { return pxa_board_performance_refresh(); };
     const esp_err_t result = pxadb::ConfigureTestControl(&adapter);
     return result == ESP_OK || result == ESP_ERR_NOT_SUPPORTED;
 }

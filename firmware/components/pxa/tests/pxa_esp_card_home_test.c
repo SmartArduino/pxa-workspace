@@ -38,7 +38,9 @@ int main(void) {
     pxa_posix_app_home_t a,b;
     assert(pxa_esp_card_approve(&item,false,&a)==PXA_STATUS_NOT_FOUND);
     snprintf(path,sizeof(path),"%s/PXA/system",mount);assert(access(path,F_OK)<0);
-    assert(!pxa_esp_card_approve(&item,true,&a));
+    item.preload=true;
+    assert(!pxa_esp_card_approve(&item,false,&a));
+    item.preload=false;
     assert(a.record.generation==1 && a.record.data_generation==1);
     assert(!pxa_esp_card_approve(&item,false,&b) && !memcmp(&a.record,&b.record,sizeof(a.record)));
     /* Same physical card and signed app, different board key. */

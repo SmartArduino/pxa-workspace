@@ -116,7 +116,6 @@
 #endif
 #define PXA_ESP_HOST_EVENT_DRAIN_ROUNDS 3
 #define PXA_ESP_HOST_BACK_EVENT_DRAIN_LIMIT 32
-#define PXA_ESP_HOST_CLOCK_PERIOD_US 5000
 #define PXA_ESP_HOST_POINTER_MOVE_MIN_INTERVAL_US 16000
 #define PXA_ESP_HOST_MAINTENANCE_PERIOD_US 1000000
 #define PXA_ESP_HOST_LIFECYCLE_PERIOD_US 100000
@@ -287,7 +286,6 @@ typedef struct {
 
     uint64_t last_clock_us;
     uint64_t next_maintenance_us;
-    uint64_t next_lifecycle_us;
     uint8_t maintenance_pending; /* queued maintenance + scheduler, same byte */
     uint8_t watchdog_enabled; /* guarded by g_wamr_watchdog_lock */
     uint8_t watchdog_in_flight; /* guarded by g_wamr_watchdog_lock */
@@ -2484,15 +2482,16 @@ static bool provide_ui_alpha_plane(
 /* The Canvas callback runs on the LVGL task while guest callbacks run on the
  * PXA owner task. Keep edge events in order, but collapse only contiguous
  * movement when the guest cannot keep up with the sampling rate. */
-static int pointer_move_is_due(uint64_t now_us) {
-    int due;
-
+static TickType_t cap_pointer_wait(TickType_t wait) {
+    const uint64_t now = host_now_us(NULL);
     portENTER_CRITICAL(&g_pointer_mailbox_lock);
-    due = pxa_host_pointer_mailbox_move_is_due(
-        &g_host.pointer_mailbox, now_us,
-        PXA_ESP_HOST_POINTER_MOVE_MIN_INTERVAL_US);
+    const uint64_t remaining = pxa_host_pointer_wait_us(&g_host.pointer_mailbox,
+        now, PXA_ESP_HOST_POINTER_MOVE_MIN_INTERVAL_US);
     portEXIT_CRITICAL(&g_pointer_mailbox_lock);
-    return due;
+    if (remaining == UINT64_MAX) return wait;
+    const uint64_t tick_us = (uint64_t)portTICK_PERIOD_MS * 1000u;
+    const TickType_t ticks = (TickType_t)((remaining + tick_us - 1u) / tick_us);
+    return ticks < wait ? ticks : wait;
 }
 
 static void clear_pointer_mailbox(void) {
@@ -2525,8 +2524,11 @@ static void queue_ui_pointer(uint32_t surface, uint32_t node,
                  (unsigned)event.id, (unsigned)event.phase, (int)event.x, (int)event.y);
     }
     portENTER_CRITICAL(&g_pointer_mailbox_lock);
+    /* New streams can shorten the owner's timed wait. A coalesced move
+     * keeps its original deadline. Notifications are latched across sleep. */
+    const uint8_t count = g_host.pointer_mailbox.count;
     const int wake = pxa_host_pointer_mailbox_push(&g_host.pointer_mailbox, &event) &&
-        (phase != PXA_HOST_POINTER_MOVE_PHASE ||
+        (phase != PXA_HOST_POINTER_MOVE_PHASE || g_host.pointer_mailbox.count != count ||
          pxa_host_pointer_mailbox_move_is_due(&g_host.pointer_mailbox,
              event.timestamp_us, PXA_ESP_HOST_POINTER_MOVE_MIN_INTERVAL_US));
     portEXIT_CRITICAL(&g_pointer_mailbox_lock);
@@ -3199,7 +3201,7 @@ static void stop_guest_watchdog(void) {
 
 static pxa_status_t start_guest_timers(void) {
     if (esp_timer_start_periodic(g_host.maintenance_timer,
-                                 PXA_ESP_HOST_CLOCK_PERIOD_US) != ESP_OK)
+                                 PXA_ESP_HOST_LIFECYCLE_PERIOD_US) != ESP_OK)
         return PXA_STATUS_UNAVAILABLE;
     portENTER_CRITICAL(&g_wamr_watchdog_lock);
     g_host.watchdog_enabled = 1;
@@ -3352,9 +3354,19 @@ static pxa_status_t initialize_engine(uint16_t max_components) {
 
 /* --- sensor/audio providers --------------------------------------------- */
 
-/* Only the runtime task touches the service. The timer reads this flag and
- * posts a coalesced wake; it never dereferences an activation's workspace. */
+/* Only the runtime task touches subscriptions. Publish a deadline under
+ * the clock lock, never an activation workspace pointer to the timer. */
 static uint8_t g_sensor_active;
+
+static void schedule_sensor_poll(int active) {
+    if (g_sensor_active == !!active) return;
+    g_sensor_active = !!active;
+    const uint64_t now = host_now_us(NULL);
+    portENTER_CRITICAL(&g_clock_slots_lock);
+    pxa_host_clock_set_sensor(&g_host.clock_slots, active, now);
+    portEXIT_CRITICAL(&g_clock_slots_lock);
+    rearm_clock_timer();
+}
 
 static void poll_sensors(void) {
     pxa_sensor_service_t *sensor = g_host.activation.services.sensor;
@@ -3368,13 +3380,13 @@ static void poll_sensors(void) {
     pxa_peripherals_service_poll(g_host.activation.services.peripherals);
     active |= pxa_peripherals_service_pending(g_host.activation.services.peripherals);
 #endif
-    __atomic_store_n(&g_sensor_active, active ? 1u : 0u, __ATOMIC_RELEASE);
+    schedule_sensor_poll(active);
 }
 
 /* --- services ----------------------------------------------------------- */
 
 static void destroy_services(void) {
-    __atomic_store_n(&g_sensor_active, 0u, __ATOMIC_RELEASE);
+    schedule_sensor_poll(0);
     pxa_esp_services_destroy(&g_host.activation.services);
     g_host.activation.ui_component = PXA_COMPONENT_INVALID;
 }
@@ -4137,10 +4149,6 @@ static void on_maintenance_timer(void *arg) {
     uint64_t now_us;
     (void)arg;
     now_us = host_now_us(NULL);
-    /* A buffered move is useful only after its cadence limit expires. */
-    if (pointer_move_is_due(now_us)) wake_runtime_thread();
-    if (__atomic_load_n(&g_sensor_active, __ATOMIC_ACQUIRE))
-        (void)post_maintenance(PXA_ESP_HOST_CMD_SENSOR_MAINTENANCE);
     if (now_us >= g_host.next_maintenance_us) {
         g_host.next_maintenance_us =
             now_us + PXA_ESP_HOST_MAINTENANCE_PERIOD_US;
@@ -4148,12 +4156,8 @@ static void on_maintenance_timer(void *arg) {
         (void)post_maintenance(PXA_ESP_HOST_CMD_NET_MAINTENANCE);
         (void)post_maintenance(PXA_ESP_HOST_CMD_WINDOW_MAINTENANCE);
     }
-    if (now_us >= g_host.next_lifecycle_us) {
-        g_host.next_lifecycle_us =
-            now_us + PXA_ESP_HOST_LIFECYCLE_PERIOD_US;
-        (void)post_maintenance(PXA_ESP_HOST_CMD_LEASE_MAINTENANCE);
-        mark_scheduler_maintenance_due();
-    }
+    (void)post_maintenance(PXA_ESP_HOST_CMD_LEASE_MAINTENANCE);
+    mark_scheduler_maintenance_due();
 }
 
 static void on_clock_timer(void *arg) {
@@ -4165,7 +4169,9 @@ static void on_clock_timer(void *arg) {
     portENTER_CRITICAL(&g_clock_slots_lock);
     count = pxa_host_clock_slots_take_due(
         &g_host.clock_slots, now_us, ticks, PXA_HOST_CLOCK_SLOT_COUNT);
+    const int sensor_due = pxa_host_clock_take_sensor(&g_host.clock_slots, now_us);
     portEXIT_CRITICAL(&g_clock_slots_lock);
+    if (sensor_due) (void)post_maintenance(PXA_ESP_HOST_CMD_SENSOR_MAINTENANCE);
     for (index = 0; index < count; ++index) {
         memset(&command, 0, sizeof(command));
         command.type = (uint8_t)PXA_ESP_HOST_CMD_TICK;
@@ -5316,7 +5322,7 @@ static pxa_status_t host_cooperate(void *context, pxa_component_t component,
         TickType_t ticks = (TickType_t)((wait_us + tick_us - 1) / tick_us);
         /* Notifications are latched: a completion between the mailbox check
          * and this wait makes it return immediately, rather than losing wake. */
-        (void)ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1);
+        (void)ulTaskNotifyTake(pdTRUE, cap_pointer_wait(ticks ? ticks : 1));
     }
 finished:
     g_host.cooperative_active = 0;
@@ -5566,8 +5572,7 @@ static void run(void) {
                 idle_at = host_now_us(NULL);
             }
         } else {
-            (void)ulTaskNotifyTake(
-                pdTRUE,
+            const TickType_t wait =
 #if PXA_ENABLE_VOICE_TRIGGER
                 pxa_vt_service_active(g_host.activation.services.voice_trigger)
                     ? pdMS_TO_TICKS(20) :
@@ -5578,7 +5583,8 @@ static void run(void) {
                      g_host.lifecycle_delivered !=
                          g_host.lifecycle_effective)
                     ? pdMS_TO_TICKS(50)
-                    : portMAX_DELAY);
+                    : portMAX_DELAY;
+            (void)ulTaskNotifyTake(pdTRUE, cap_pointer_wait(wait));
             /* The wait may be satisfied immediately by a latched notify.
              * Keep the elapsed budget rather than assuming IDLE ran. */
         }
@@ -6047,6 +6053,7 @@ bool pxa_esp_host_initialize(void) {
     timer_args.callback = on_maintenance_timer;
     timer_args.arg = NULL;
     timer_args.name = "pxa-maintenance";
+    timer_args.skip_unhandled_events = true;
     if (esp_timer_create(&timer_args, &g_host.maintenance_timer) != ESP_OK) {
         failed_stage = "create-maintenance-timer";
         goto failed;
@@ -6175,25 +6182,37 @@ bool pxa_esp_host_stop(const char *identity) {
     return pxa_esp_host_stop_with_reason(identity, 0, PXA_STOP_NORMAL);
 }
 
+static pxa_status_t queue_stop(const char *identity, uint64_t host_instance_id,
+                               uint8_t reason, TickType_t wait) {
+    pxa_esp_host_command_t command;
+    pxa_esp_host_public_state_t state;
+    if (!g_host.initialized || !g_host.queue) return PXA_STATUS_UNAVAILABLE;
+    if (!identity || !*identity || reason > PXA_STOP_SHUTDOWN)
+        return PXA_STATUS_INVALID_ARGUMENT;
+    public_state_snapshot(&state);
+    if (!state.package_active || !state.main_instance_id ||
+        (host_instance_id && state.main_instance_id != host_instance_id) ||
+        strcmp(state.identity, identity) != 0)
+        return PXA_STATUS_NOT_FOUND;
+    memset(&command, 0, sizeof(command));
+    command.type = (uint8_t)PXA_ESP_HOST_CMD_STOP;
+    // Pin the original instance before waiting. Never retarget a relaunch.
+    command.payload.stop.host_instance_id = state.main_instance_id;
+    command.payload.stop.reason = reason;
+    if (xQueueSendToBack(g_host.queue, &command, wait) != pdTRUE)
+        return PXA_STATUS_BUSY;
+    wake_runtime_thread();
+    return PXA_STATUS_OK;
+}
+
+pxa_status_t pxa_esp_host_management_stop(const char *identity) {
+    return queue_stop(identity, 0, PXA_STOP_NORMAL, pdMS_TO_TICKS(250));
+}
+
 bool pxa_esp_host_stop_with_reason(const char *identity,
                                     uint64_t host_instance_id,
                                     uint8_t reason) {
-    pxa_esp_host_command_t command;
-    pxa_esp_host_public_state_t state;
-    if (!g_host.initialized || identity == NULL || identity[0] == '\0' ||
-        reason > PXA_STOP_SHUTDOWN)
-        return false;
-    public_state_snapshot(&state);
-    if (!state.package_active || state.main_instance_id == 0 ||
-        (host_instance_id != 0 &&
-         state.main_instance_id != host_instance_id) ||
-        strcmp(state.identity, identity) != 0)
-        return false;
-    memset(&command, 0, sizeof(command));
-    command.type = (uint8_t)PXA_ESP_HOST_CMD_STOP;
-    command.payload.stop.host_instance_id = state.main_instance_id;
-    command.payload.stop.reason = reason;
-    return post_command(&command) != 0;
+    return queue_stop(identity, host_instance_id, reason, 0) == PXA_STATUS_OK;
 }
 
 bool pxa_esp_host_is_instance_active(const char *identity,

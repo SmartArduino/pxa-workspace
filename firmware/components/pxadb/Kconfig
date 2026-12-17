@@ -138,6 +138,16 @@ menu "PXADB development service"
             product must configure a pxadb::TestControlAdapter before starting
             the service; unavailable controls are not advertised to the host.
 
+    config PXADB_INPUT_STACK_PSRAM
+        bool "Prefer PSRAM for the synthetic input task stack"
+        depends on PXADB_TEST_CONTROL && SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+        default n
+        help
+            Enable only on boards whose input callbacks can run on an
+            external stack and do not perform flash operations. The command
+            task, transport and physical input paths keep their own stacks.
+            Fall back to internal memory if PSRAM allocation fails.
+
     config PXADB_CAPTURE_MIN_INTERVAL_MS
         int "Minimum interval between screenshot captures (ms)"
         range 0 10000

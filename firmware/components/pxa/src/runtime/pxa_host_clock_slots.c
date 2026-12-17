@@ -16,6 +16,22 @@ void pxa_host_clock_slots_init(pxa_host_clock_slots_t *slots) {
     memset(slots, 0, sizeof(*slots));
 }
 
+static uint64_t next_sensor_poll(uint64_t now_us) {
+    const uint64_t period = 5000;
+    return now_us > UINT64_MAX - period ? UINT64_MAX : now_us + period;
+}
+
+void pxa_host_clock_set_sensor(pxa_host_clock_slots_t *slots, int active, uint64_t now_us) {
+    if (!active) slots->sensor_due_us = 0;
+    else if (!slots->sensor_due_us) slots->sensor_due_us = next_sensor_poll(now_us);
+}
+
+int pxa_host_clock_take_sensor(pxa_host_clock_slots_t *slots, uint64_t now_us) {
+    if (!slots->sensor_due_us || now_us < slots->sensor_due_us) return 0;
+    slots->sensor_due_us = next_sensor_poll(now_us);
+    return 1;
+}
+
 int pxa_host_clock_slots_set(pxa_host_clock_slots_t *slots, uint8_t slot,
                              uint32_t component, uint16_t period_ms,
                              uint64_t now_us) {
@@ -42,6 +58,7 @@ uint64_t pxa_host_clock_slots_next_due(const pxa_host_clock_slots_t *slots) {
     uint64_t due = 0;
     uint8_t index;
     if (slots == NULL) return 0;
+    due = slots->sensor_due_us;
     for (index = 0; index < PXA_HOST_CLOCK_SLOT_COUNT; ++index) {
         const pxa_host_clock_slot_t *entry = &slots->slots[index];
         if (!entry->period_us || entry->pending ||
@@ -73,6 +90,7 @@ void pxa_host_clock_slots_cancel_all(pxa_host_clock_slots_t *slots) {
         invalidate(&slots->slots[index]);
     }
     slots->component_paused = 0;
+    slots->sensor_due_us = 0;
 }
 
 void pxa_host_clock_slots_pause_component(pxa_host_clock_slots_t *slots,

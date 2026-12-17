@@ -76,9 +76,13 @@ def main():
 
     if not (build / 'wamr-source/.git').is_dir():
         container(['git', 'clone', '--shared', '/src/deps/pxa-system/wamr', '/build/wamr-source'])
-    compiler = container(['bash', '/src/deps/pxa-system/tools/package/build_wamrc.sh'], environment=[
-        ('PXA_WAMR_SOURCE_DIR', '/build/wamr-source'), ('PXA_WAMR_CACHE_DIR', '/build/cache'),
-        ('PXA_WAMR_JOBS', str(args.jobs)), ('PXA_WAMR_CC', 'clang'), ('PXA_WAMR_CXX', 'clang++')], capture=True).stdout.strip()
+    def build_compiler(*options):
+        return container(['bash', '/src/deps/pxa-system/tools/package/build_wamrc.sh', *options], environment=[
+            ('PXA_WAMR_SOURCE_DIR', '/build/wamr-source'), ('PXA_WAMR_CACHE_DIR', '/build/cache'),
+            ('PXA_WAMR_JOBS', str(args.jobs)), ('PXA_WAMR_CC', 'clang'), ('PXA_WAMR_CXX', 'clang++')],
+            capture=True).stdout.strip()
+    compiler = build_compiler()
+    s31_compiler = build_compiler('--esp32s31')
     wasi = container(['bash', '/src/deps/pxa-system/tools/package/resolve_wasi_sdk.sh'],
                      environment=[('PXA_WASI_SDK_CACHE_DIR', '/build/cache')], capture=True).stdout.strip()
     (build / 'empty-catalog').mkdir(exist_ok=True)
@@ -96,7 +100,7 @@ def main():
                    '-out', '/build/test-publisher.pem'])
     (build / 'test-artifacts').mkdir(exist_ok=True)
     container(['ctest', '--test-dir', native_build, '--output-on-failure', '--parallel', '2'], environment=[
-        ('WAMRC', compiler), ('WASI_SDK_DIR', wasi), ('PXA_WAMR_SOURCE_DIR', '/build/wamr-source'),
+        ('WAMRC', compiler), ('WAMRC_ESP32S31', s31_compiler), ('WASI_SDK_DIR', wasi), ('PXA_WAMR_SOURCE_DIR', '/build/wamr-source'),
         ('PXA_SIGNING_KEY', '/build/test-publisher.pem'), ('PXA_SIMULATOR_FONT', '/src/factory/base/system/fonts/noto_sans_cjk_common.ttf'),
         ('PXA_TEST_ARTIFACT_ROOT', '/build/test-artifacts'),
         ('PXA_BUILD_CACHE_DIR', '/build/wasm-test-cache'), ('SDL_VIDEODRIVER', 'dummy'), ('SDL_AUDIODRIVER', 'dummy')])
@@ -106,7 +110,7 @@ def main():
                '[shutil.copy2(Path("/native/lib")/n,p/n,follow_symlinks=True) '
                'for n in ("libcurl.so.4","libSDL2-2.0.so.0","libarchive.so.13")]', native_build])
     container(['python3', '/release-runtime/assemble_parallel.py', '--workspace', '/src',
-               '--simulator', native_build, '--wamrc', compiler, '--wasi', wasi,
+               '--simulator', native_build, '--wamrc', compiler, '--wamrc-esp32s31', s31_compiler, '--wasi', wasi,
                '--output', '/output', '--signing-key', '/run/secrets/distribution.pem',
                *(['--allow-dirty'] if args.allow_dirty else [])], signing=True)
 

@@ -29,11 +29,25 @@ if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
     if(video_board STREQUAL "doit-gamekit-2")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_GAMEKIT_SHARE_DECODE_CORE=1)
     endif()
-    if(video_board STREQUAL "doit-gamekit-2" OR
-       (video_board MATCHES "^(esp-mosaico|esp32s31-korvo-1)$" AND CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP))
-        target_sources(${COMPONENT_LIB} PRIVATE src/video_thread_stack.c)
-        target_link_options(${COMPONENT_LIB} INTERFACE
-            "-Wl,--wrap=esp_pthread_set_cfg" "-Wl,--undefined=__wrap_esp_pthread_set_cfg")
+    if(IDF_TARGET STREQUAL "esp32s31")
+        # Stack placement is independent of the display and priority policy.
+        # Other S31 boards may need the same SRAM for camera or LCD DMA.
+        set(parser_internal_default OFF)
+        if(video_board STREQUAL "doit-gamekit-2")
+            set(parser_internal_default ON)
+        endif()
+        option(PXA_S31_H264_INTERNAL_STACK "Prefer HP SRAM for the H.264 parser when headroom permits" ${parser_internal_default})
+        if(PXA_S31_H264_INTERNAL_STACK)
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_S31_H264_INTERNAL_STACK=1)
+        endif()
+        # PIE cannot save its context on an RTC stack, even with a PSRAM parser.
+        if(CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP OR PXA_S31_H264_INTERNAL_STACK
+           OR video_board STREQUAL "doit-gamekit-2")
+            target_sources(${COMPONENT_LIB} PRIVATE src/video_thread_stack.c)
+            target_link_options(${COMPONENT_LIB} INTERFACE
+                "-Wl,--wrap=esp_pthread_set_cfg" "-Wl,--undefined=__wrap_esp_pthread_set_cfg")
+        endif()
+        message(STATUS "S31 H.264: mode=${PXA_ESP_OPENH264_DECODE_MODE} prefer_internal_stack=${PXA_S31_H264_INTERNAL_STACK}")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_USE_ESP_OPENH264=1
         PXA_ESP_OPENH264_DECODE_MODE=ESP_OPENH264_DEC_MODE_${PXA_ESP_OPENH264_DECODE_MODE})

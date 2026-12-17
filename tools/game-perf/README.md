@@ -392,3 +392,56 @@ audio waveform or listening test.
 Production game entries no longer use `-sd` names. Profiles target the same canonical identity and signed publisher binding. Resource uploads and probe-mode files must use `PACKAGE paths <publisher-root>:<app-id>`; do not reuse historical AppKey paths. Historical measurements retain the original IDs and versions.
 
 After migrating to a new application ID, launch once and handle its normal audio permission dialog before automated FPS/control probes. Grants are intentionally not copied across identities; a permission prompt is not an in-level performance sample.
+
+## ESP32-S31 HP core and cache measurements
+
+Use the ESP-IDF environment with an S31-capable RISC-V GCC and esptool 5.
+Run from the workspace root. The probe measures cycles, independent of the ROM
+clock frequency. `--output` must name a new directory.
+
+```sh
+out="local/artifacts/s31-scheduling/$(date +%Y%m%d-%H%M%S)"
+python3 tools/game-perf/s31_cpu/run.py --output "$out"
+```
+
+To execute as well, add `--port <UART0-port> --mac <expected-base-MAC>` to
+that invocation. Exit applications and finish SD writes first. Opening the ROM
+loader resets the board before the MAC check. The probe executes in SRAM on
+the boot core, never writes flash, and resets to the installed firmware when
+done. Check the empty loop and compare dependent chains with independent
+chains. Each sample executes 2,048 groups of the stated width. The operand
+mix affects division timing. Do not use this probe to estimate PSRAM latency
+or assume that the cost of a taken branch equals the misprediction penalty.
+
+The runner validates every operation against the list in `probe.c` and
+reports the difference in median cycles per group for matched `_ind` controls.
+Compare `lw_store` with `lw_store_addr` to separate store data from the
+address dependency. Compare taken and untaken branches to their own controls.
+Use the gap variants to check how many independent instructions can hide a
+dependency. Confirm any tuning change on application workloads before enabling
+it, since a different instruction order can also change cache behavior.
+
+For application runs use an S31 firmware with PXADB test control and cache
+counter support. The following samples a running workload without restarting it.
+
+```sh
+python3 tools/game-perf/s31_cpu/counters.py --port /dev/ttyACM0 --seconds 60 --output "$out/run.jsonl"
+python3 tools/game-perf/s31_cpu/counters.py --analyze "$out/run.jsonl"
+```
+
+Only one local client should control the counters. `pxadb perf --counters`
+accepts `start`, `read` and `stop`. START resets all cache units. STOP freezes
+the cache counters. The sampler reads both cores every two seconds and restarts
+the cache counters every eight seconds to avoid saturation. It excludes gaps
+between cache windows from `cache_us`. The low words of cycle and instret wrap
+modulo 2^32. These count the whole core including firmware and interrupts.
+The IPC values use elapsed core cycles, including idle time. Cache miss
+percentage is 100 × line fills / accesses. Stall events measure relative
+miss latency and cannot be converted directly to pipeline stall cycles.
+
+For a compiler comparison keep the Wasm bytes, CPU features, profile, workload
+and firmware identical. Vary only the CPU name between `esp32s31` and
+`esp32s31-pxa`. Use separate test IDs from the installed apps, verify single-ABI
+signatures, and compare repeated runs in alternating order. Check frame gaps
+and audio continuity as well as total time. Use the Billy regression checker
+for same-stream playback comparisons. A missing log record invalidates a run.

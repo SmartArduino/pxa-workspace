@@ -7,6 +7,14 @@
 using namespace doit_gamekit_2;
 
 int main() {
+    assert(!ControllerReportDue(0, true, 0, true, 249));
+    assert(ControllerReportDue(0, true, 0, true, 250));
+    assert(ControllerReportDue(1, true, 0, true, 0));
+    assert(ControllerReportDue(0, true, 1, true, 0));
+    assert(ControllerReportDue(0, false, 0, true, 0));
+    assert(ControllerReportDue(0, true, 0, false, 0));
+    assert(!ControllerReportDue(1, true, 1, true, 49));
+    assert(ControllerReportDue(1, true, 1, true, 50));
     BoardUiQueue jobs;
     static int calls;
     auto count = [](void* arg) { ++*static_cast<int*>(arg); };
@@ -32,6 +40,17 @@ int main() {
     status_timer.Arm(UINT32_MAX-2, 1000);
     assert(input_timer.Remaining(1)==1 && !input_timer.Remaining(2));
     assert(status_timer.Remaining(2)==995);
+    TouchRetry retry;
+    assert(retry.healthy() && !retry.reset_low());
+    assert(retry.Failed()==20 && !retry.healthy());
+    retry.Succeeded();
+    assert(retry.healthy() && retry.Failed()==20);
+    assert(retry.Failed()==60 && !retry.reset_low());
+    assert(retry.Failed()==20 && retry.reset_low());
+    assert(retry.ReleaseReset()==300 && !retry.reset_low() && !retry.healthy());
+    for (int n=0; n<300; ++n) assert(retry.Failed()==1000 && !retry.reset_low());
+    retry.Succeeded();
+    assert(retry.healthy());
     DirectUiPacing pacing;
     assert(!pacing.Quiet(0, false, false));
     assert(!pacing.Quiet(47, true, false));

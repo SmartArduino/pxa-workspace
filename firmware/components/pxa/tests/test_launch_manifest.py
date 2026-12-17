@@ -22,7 +22,8 @@ bodies='\n'.join(function(source[source.index("static size_t manifest_size_at_ro
     'static int read_manifest_file(',
     'static int manifest_workspace_for_encoded(', 'static int load_manifest_file(',
     'static int manifest_matches_app_id(', 'static int manifest_publisher_root(', 'static bool card_variant_allowed(',
-    'static bool load_installed(', 'static bool prepare_manifest(',
+    'static bool card_launch_needs_verification(', 'static bool load_installed(', 'static bool prepare_manifest(',
+    'pxa_status_t pxa_esp_package_store_begin_ime(', 'void pxa_esp_package_store_close_ime(',
     'bool pxa_esp_package_store_prepare_metadata(', 'bool pxa_esp_package_store_prepare_launch('))
 host_source=(component/'src/runtime/pxa_esp_host.c').read_text()
 bodies+='\n'+'\n'.join(function(host_source,sig) for sig in (
@@ -41,6 +42,13 @@ with tempfile.TemporaryDirectory(prefix='pxa-launch-') as temporary:
     includes=[component/'src/package',component/'src/services',component/'include',SDK/'libpxa/include',SDK/'libpxa/adapters/include']
     flags=['-std=c99','-Wall','-Wextra','-Werror','-g']
     if os.environ.get('PXA_TEST_SANITIZERS')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
-    executable=temp/'test'
-    subprocess.run(['cc',*flags,*('-I'+str(p) for p in includes),str(fixture),str(Path(args.libpxa).resolve()),'-o',str(executable)],check=True)
-    subprocess.run([str(executable)],cwd=temp,check=True)
+    manifest=package/'manifest.pxm'
+    signed=manifest.read_bytes()
+    for enabled in (False, True):
+        # ESP-IDF omits disabled bools from sdkconfig.h. The fixture corrupts
+        # and removes the manifest, so restore the signed bytes for each run.
+        manifest.write_bytes(signed)
+        config=['-DCONFIG_PXA_VERIFY_SD_APP_ON_LAUNCH=1'] if enabled else []
+        executable=temp/('verify' if enabled else 'default')
+        subprocess.run(['cc',*flags,*config,*('-I'+str(p) for p in includes),str(fixture),str(Path(args.libpxa).resolve()),'-o',str(executable)],check=True)
+        subprocess.run([str(executable)],cwd=temp,check=True)

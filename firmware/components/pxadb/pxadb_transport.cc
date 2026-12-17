@@ -135,9 +135,17 @@ int TransportWrite(Transport transport, const uint8_t* bytes, size_t size) {
     if (TransportIsUart(transport)) {
 #if CONFIG_PXADB_TRANSPORT_UART || CONFIG_PXADB_UART_SECONDARY
         if (!size) return 0;
-        // Picolibc console output uses the UART VFS lock. Send the whole
-        // protocol line through that same lock to exclude raw console writes.
-        if (kUseConsoleVfs) return static_cast<int>(write(STDOUT_FILENO, bytes, size));
+        if (kUseConsoleVfs) {
+#if CONFIG_IDF_TARGET_ESP32S31 && !CONFIG_PXADB_UART_TX_BURST_BYTES
+            // StartUart routes the console through this same driver. The VFS
+            // calls uart_write_bytes once per character. Keep the entire
+            // newline-delimited frame under the driver's TX mutex instead.
+            // TransportWriteChunk must not split a shared-console frame.
+            return uart_write_bytes(kUart, bytes, size);
+#else
+            return static_cast<int>(write(STDOUT_FILENO, bytes, size));
+#endif
+        }
 #if CONFIG_PXADB_UART_TX_BURST_BYTES > 0
         // Drain before writing: a timeout must not mark accepted bytes as
         // unwritten, since WriteAll may retry a write that makes no progress.

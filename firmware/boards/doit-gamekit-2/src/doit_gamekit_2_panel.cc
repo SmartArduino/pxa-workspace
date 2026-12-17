@@ -97,7 +97,10 @@ esp_err_t DoitGamekit2Panel::Finish(Bus& bus, uint32_t wait_ms) {
     spi_transaction_t* retired = nullptr;
     const auto status = spi_device_get_trans_result(bus.io, &retired, pdMS_TO_TICKS(wait_ms));
     // ESP_ERR_INVALID_STATE can also be a dequeued DMA underrun.
-    if (retired == &bus.transfer) bus.pending = false;
+    if (retired == &bus.transfer) {
+        bus.pending = false;
+        bus.borrowed = nullptr;
+    }
     return bus.pending ? ESP_ERR_TIMEOUT : status;
 }
 
@@ -256,8 +259,15 @@ esp_err_t DoitGamekit2Panel::Draw(const uint16_t* native, doit_gamekit_2::Native
     for (int y = 0; y < window.height;) {
         const int rows = std::min(int(active_->rows), window.height - y);
         const size_t bytes = size_t(rows) * window.width * sizeof(uint16_t);
-        if (window.width == kNativeWidth) {
-            std::memcpy(staging, row + y * kNativeWidth, bytes);
+        const auto* first = row + y * kNativeWidth;
+        const uint16_t* pixels = staging;
+        // The native output already has panel scan order. Only borrow whole
+        // cache lines. Narrow damage and the internal-DMA spare still repack.
+        if (active_->direct && window.width == kNativeWidth &&
+            !(reinterpret_cast<uintptr_t>(first) % 64) && !(bytes % 64)) {
+            pixels = first;
+        } else if (window.width == kNativeWidth) {
+            std::memcpy(staging, first, bytes);
         } else {
             for (int i = 0; i < rows; ++i)
                 std::memcpy(staging + i * window.width, row + (y + i) * kNativeWidth,
@@ -265,7 +275,9 @@ esp_err_t DoitGamekit2Panel::Draw(const uint16_t* native, doit_gamekit_2::Native
         }
         // RAMWRC continues at the next pixel. Never refill this band's storage
         // until the driver has returned the preceding transaction.
-        const auto error = Command(y ? LCD_CMD_RAMWRC : LCD_CMD_RAMWR, staging, bytes, false, true);
+        const auto error = Command(y ? LCD_CMD_RAMWRC : LCD_CMD_RAMWR, pixels, bytes, false, true);
+        if (pending() && pixels == first && active_->transfer.tx_buffer == first)
+            active_->borrowed = native;
         if (error != ESP_OK) return error;
         y += rows;
     }

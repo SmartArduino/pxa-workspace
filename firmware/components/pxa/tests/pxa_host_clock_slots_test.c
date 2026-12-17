@@ -119,7 +119,31 @@ static void test_microsecond_deadlines_and_atomic_reject(void) {
     assert(pxa_host_clock_slots_next_due(&slots) == 0);
 }
 
+static void test_sensor_has_independent_deadline(void) {
+    pxa_host_clock_slots_t slots;
+    pxa_host_clock_slots_init(&slots);
+    assert(pxa_host_clock_slots_set(&slots, 0, 7, 16, 0));
+    pxa_host_clock_set_sensor(&slots, 1, 1000);
+    pxa_host_clock_set_sensor(&slots, 1, 2000);
+    assert(pxa_host_clock_slots_next_due(&slots) == 6000);
+    assert(!pxa_host_clock_take_sensor(&slots, 5999));
+    assert(pxa_host_clock_take_sensor(&slots, 6000));
+    assert(pxa_host_clock_slots_next_due(&slots) == 11000);
+    assert(pxa_host_clock_take_sensor(&slots, 14000));
+    assert(pxa_host_clock_slots_next_due(&slots) == 16000);
+    pxa_host_clock_slots_pause_component(&slots, 7, 1, 15100);
+    assert(pxa_host_clock_slots_next_due(&slots) == 19000);
+    assert(pxa_host_clock_take_sensor(&slots, 90000));
+    assert(!pxa_host_clock_take_sensor(&slots, 90000));
+    pxa_host_clock_set_sensor(&slots, 0, 90100);
+    assert(!pxa_host_clock_slots_next_due(&slots));
+    pxa_host_clock_set_sensor(&slots, 1, 91000);
+    pxa_host_clock_slots_cancel_all(&slots);
+    assert(!pxa_host_clock_slots_next_due(&slots));
+}
+
 int main(void) {
+    test_sensor_has_independent_deadline();
     test_microsecond_deadlines_and_atomic_reject();
     test_due_ticks_are_coalesced();
     test_reconfiguration_invalidates_queued_tick();

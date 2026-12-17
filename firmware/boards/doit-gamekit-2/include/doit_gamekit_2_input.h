@@ -9,6 +9,15 @@ inline bool NativeNavigation(bool cursor, bool modal, bool app_controller,
     return !cursor && (modal || (!app_controller && !surface_visible));
 }
 
+// Button edges and failed submissions must never wait for a refresh.
+// Keep periodic snapshots for subscription changes, but do not enqueue
+// 20 neutral controller commands per second while a movie is playing.
+inline bool ControllerReportDue(uint32_t buttons, bool connected, uint32_t previous,
+                                bool was_connected, uint32_t elapsed_ms) {
+    return buttons != previous || connected != was_connected ||
+           elapsed_ms >= (buttons ? 50u : 250u);
+}
+
 class Debouncer {
 public:
     uint32_t Update(uint32_t raw, uint32_t now_ms) {

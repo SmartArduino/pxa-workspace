@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doit_s31_camera.h"
+#include "doit_s31_bus.h"
+#include "doit_s31_gc2145.h"
+#include <cstring>
+#include <driver/gpio.h>
 
 #include <esp_cache.h>
 #include <esp_cam_ctlr_dvp.h>
@@ -10,11 +14,13 @@
 #include <esp_private/esp_cache_private.h>
 extern "C" {
 #include <esp_sccb_i2c.h>
+#include <esp_sccb_io_interface.h>
 }
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <gc2145.h>
+#include <gc2145_types.h>
 #include <pxa/pxa_esp_resource_memory.h>
 #include <pxa/raster_assets.h>
 #include <pxa_board_common/vision_port.h>
@@ -36,6 +42,9 @@ struct Camera {
     i2c_master_bus_handle_t bus = nullptr;
     esp_cam_ctlr_handle_t controller = nullptr;
     esp_sccb_io_handle_t sccb = nullptr;
+    esp_sccb_io_t timed_sccb{};
+    esp_cam_sensor_format_t format{};
+    gc2145_reginfo_t* registers = nullptr;
     esp_cam_sensor_device_t* sensor = nullptr;
     jpeg_enc_handle_t encoder = nullptr;
     void* allocation = nullptr;
@@ -69,7 +78,10 @@ esp_err_t OpenController() {
     config.dma_burst_size = 64;
     config.xclk_freq = kClockHz;
     config.pin = &pins;
-    return esp_cam_new_dvp_ctlr(&config, &camera.controller);
+    // XCLK 仍是 10 MHz。只降低 GPIO19 驱动强度，减少预览期间的干扰。
+    // 必须在 DVP 驱动配置引脚之后设置，每次重开相机都要重新执行。
+    const auto error = esp_cam_new_dvp_ctlr(&config, &camera.controller);
+    return error == ESP_OK ? gpio_set_drive_capability(pins.xclk_io, GPIO_DRIVE_CAP_0) : error;
 }
 
 esp_err_t OpenSensorBus() {
@@ -77,7 +89,61 @@ esp_err_t OpenSensorBus() {
     config.scl_speed_hz = 100000;
     config.device_address = GC2145_SCCB_ADDR;
     config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-    return sccb_new_i2c_io(camera.bus, &config, &camera.sccb);
+    const auto error = sccb_new_i2c_io(camera.bus, &config, &camera.sccb);
+    if (error != ESP_OK) return error;
+    const auto* io = camera.sccb;
+    if (!io->transmit_reg_a8v8 || !io->transmit_receive_reg_a8v8 ||
+        !io->transmit_v16 || !io->receive_v16) return ESP_ERR_NOT_SUPPORTED;
+    // esp_sccb_intf 1.0 先检查组合读回调，实际分两次调用 transmit_v16 /
+    // receive_v16。缺任一回调都可能在读 ID 时崩溃。升级组件须核对调用链。
+    // 代理只用于 GC2145 读写，底层回调和删除操作必须传原始句柄。
+    auto& timed = camera.timed_sccb;
+    timed.transmit_reg_a8v8 = [](esp_sccb_io_t*, const uint8_t* src, size_t n, int ms) {
+        doit_s31::DeferControl();
+        return camera.sccb->transmit_reg_a8v8(camera.sccb, src, n, ms);
+    };
+    timed.transmit_receive_reg_a8v8 = [](esp_sccb_io_t*, const uint8_t* src, size_t n,
+                                          uint8_t* dst, size_t count, int ms) {
+        doit_s31::DeferControl();
+        return camera.sccb->transmit_receive_reg_a8v8(camera.sccb, src, n, dst, count, ms);
+    };
+    timed.transmit_v16 = [](esp_sccb_io_t*, const uint8_t* src, size_t n, int ms) {
+        doit_s31::DeferControl();
+        return camera.sccb->transmit_v16(camera.sccb, src, n, ms);
+    };
+    timed.receive_v16 = [](esp_sccb_io_t*, uint8_t* dst, size_t n, int ms) {
+        doit_s31::DeferControl();
+        return camera.sccb->receive_v16(camera.sccb, dst, n, ms);
+    };
+    return ESP_OK;
+}
+
+esp_err_t SetSensorFormat(const esp_cam_sensor_format_t& selected) {
+    if (!selected.regs || selected.regs_size <= 0) return ESP_ERR_INVALID_ARG;
+    // 驱动会保存 cur_format 指针。格式和寄存器副本必须活到传感器释放后，
+    // 不能用栈变量，也不能原地改组件只读表。开流前回读三项，失败不启流。
+    const size_t count = selected.regs_size;
+    camera.registers = static_cast<gc2145_reginfo_t*>(
+        heap_caps_calloc(count, sizeof(gc2145_reginfo_t), MALLOC_CAP_8BIT));
+    if (!camera.registers) return ESP_ERR_NO_MEM;
+    std::memcpy(camera.registers, selected.regs, count * sizeof(gc2145_reginfo_t));
+    camera.format = selected;
+    camera.format.regs = camera.registers;
+    const auto expected = doit_s31::ConfigureGc2145(std::span(camera.registers, count));
+    if (!expected) return ESP_ERR_NOT_SUPPORTED;
+    auto error = esp_cam_sensor_set_format(camera.sensor, &camera.format);
+    if (error != ESP_OK) return error;
+    esp_cam_sensor_reg_val_t page{.regaddr = 0xfe, .value = 0};
+    esp_cam_sensor_reg_val_t drive{.regaddr = 0x24}, sync{.regaddr = 0x86}, pads{.regaddr = 0xf2};
+    error = esp_cam_sensor_ioctl(camera.sensor, ESP_CAM_SENSOR_IOC_S_REG, &page);
+    for (auto* reg : {&drive, &sync, &pads}) {
+        if (error != ESP_OK) return error;
+        error = esp_cam_sensor_ioctl(camera.sensor, ESP_CAM_SENSOR_IOC_G_REG, reg);
+    }
+    if (error != ESP_OK) return error;
+    ESP_LOGI(kTag, "GC2145 drive=0x%02x sync=0x%02x pre-stream=0x%02x",
+             unsigned(drive.value), unsigned(sync.value), unsigned(pads.value));
+    return !drive.value && !pads.value && sync.value == expected ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
 bool IRAM_ATTR NextBuffer(esp_cam_ctlr_handle_t, esp_cam_ctlr_trans_t* transfer, void*) {
@@ -115,6 +181,7 @@ esp_err_t StopCapture() {
 }
 
 void Finish(void*) {
+    doit_s31::ControlActivity activity;
     if (StopCapture() != ESP_OK) {
         ESP_LOGE(kTag, "Could not stop DVP DMA");
         return;
@@ -125,6 +192,9 @@ void Finish(void*) {
         esp_cam_sensor_del_dev(camera.sensor);
         camera.sensor = nullptr;
     }
+    heap_caps_free(camera.registers);
+    camera.registers = nullptr;
+    camera.format = {};
     if (camera.sccb) {
         esp_sccb_del_i2c_io(camera.sccb);
         camera.sccb = nullptr;
@@ -143,6 +213,7 @@ void Finish(void*) {
 }
 
 pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
+    doit_s31::ControlActivity activity;
     if (profile.id != kProfile.id) return PXA_STATUS_UNSUPPORTED;
     if (camera.controller) return PXA_STATUS_BAD_STATE;
     auto error = OpenController();
@@ -151,7 +222,7 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
     if (OpenSensorBus() != ESP_OK) return PXA_STATUS_IO_ERROR;
 
     esp_cam_sensor_config_t sensor{};
-    sensor.sccb_handle = camera.sccb;
+    sensor.sccb_handle = &camera.timed_sccb;
     sensor.sensor_port = ESP_CAM_SENSOR_DVP;
     sensor.xclk_pin = GPIO_NUM_NC;
     sensor.reset_pin = GPIO_NUM_NC;
@@ -172,7 +243,11 @@ pxa_status_t PrepareProfile(void*, const pxa_camera_profile_t& profile) {
         }
     }
     if (!selected) return PXA_STATUS_UNSUPPORTED;
-    if (esp_cam_sensor_set_format(camera.sensor, selected) != ESP_OK) return PXA_STATUS_IO_ERROR;
+    error = SetSensorFormat(*selected);
+    if (error != ESP_OK) {
+        ESP_LOGE(kTag, "GC2145 setup failed: %s", esp_err_to_name(error));
+        return error == ESP_ERR_NO_MEM ? PXA_STATUS_RESOURCE_LIMIT : PXA_STATUS_IO_ERROR;
+    }
 
     size_t alignment = 0;
     if (esp_cache_get_alignment(MALLOC_CAP_SPIRAM, &alignment) != ESP_OK ||
@@ -278,8 +353,8 @@ void DoitS31InitializeCamera(i2c_master_bus_handle_t bus) {
         error = OpenSensorBus();
     }
     uint8_t high = 0, low = 0;
-    if (error == ESP_OK) error = esp_sccb_transmit_receive_reg_a8v8(camera.sccb, 0xf0, &high);
-    if (error == ESP_OK) error = esp_sccb_transmit_receive_reg_a8v8(camera.sccb, 0xf1, &low);
+    if (error == ESP_OK) error = esp_sccb_transmit_receive_reg_a8v8(&camera.timed_sccb, 0xf0, &high);
+    if (error == ESP_OK) error = esp_sccb_transmit_receive_reg_a8v8(&camera.timed_sccb, 0xf1, &low);
     Finish(nullptr);
     if (error != ESP_OK) {
         ESP_LOGW(kTag, "SCCB 0x3c chip ID read failed: %s", esp_err_to_name(error));

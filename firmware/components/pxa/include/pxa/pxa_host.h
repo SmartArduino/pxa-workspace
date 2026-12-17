@@ -297,6 +297,9 @@ bool pxa_host_request_launch(const char *identity_key);
 void pxa_host_interrupt_launch_animation(void);
 /* Resolves an installed app ID and requests that its active runtime stops. */
 bool pxa_host_request_stop(const char *identity_key);
+/* Management clients can wait briefly for a slot. This does not wait for
+ * teardown, or block the UI and runtime stop paths. */
+pxa_status_t pxa_host_request_stop_status(const char *identity_key);
 bool pxa_host_runtime_launch(const char *identity_key);
 bool pxa_host_runtime_launch_app(
     const uint8_t publisher_root[PXA_HOST_PUBLISHER_ROOT_BYTES],

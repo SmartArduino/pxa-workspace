@@ -151,7 +151,7 @@ pxa_status_t pxa_esp_card_approve(const pxa_esp_card_candidate_t *item,bool cons
         if(!consent || item->sequence<=home->record.release_sequence)return PXA_STATUS_DENIED;
         previous=home->record.generation;
         if(previous==UINT64_MAX)return PXA_STATUS_LIMIT_EXCEEDED;
-    } else if(status==PXA_STATUS_NOT_FOUND && consent) {
+    } else if(status==PXA_STATUS_NOT_FOUND && (consent || item->preload)) {
         pxa_volume_info_t info;
         status=control_path(item->epoch,item->publisher,item->app,home,&info);
         if(status==PXA_STATUS_OK)status=create_control(home->home,item->epoch);

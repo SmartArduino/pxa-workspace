@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 WORKSPACE = Path(__file__).resolve().parents[3]
 SYSTEM = WORKSPACE / 'deps/pxa-system'
 sys.path.insert(0, str(SYSTEM / 'tools/release'))
-from compact import compact_python, compact_toolchain, strip_compiler
+from compact import compact_python, compact_toolchain, strip_compiler, wasi_sdk_version
 from assemble import archive, copy, copy_tracked_tree, host_c_abi, sha
 
 # OS libraries remain replaceable and are never copied into the DevKit.
@@ -161,7 +161,7 @@ def collect_dlls(root, directories, objdump):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('simulator', 'wamrc', 'wasi', 'python', 'cmake', 'ninja', 'openssl', 'licenses', 'output', 'signing-key'):
+    for name in ('simulator', 'wamrc', 'wamrc-esp32s31', 'wasi', 'python', 'cmake', 'ninja', 'openssl', 'licenses', 'output', 'signing-key'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--dll-directory', type=Path, action='append', default=[])
     parser.add_argument('--objdump', default='objdump' if os.name == 'nt' else 'x86_64-w64-mingw32-objdump')
@@ -173,8 +173,15 @@ def main():
         if subprocess.check_output(['git', '-C', str(checkout), 'status', '--porcelain'], text=True).strip():
             parser.error('Official packaging requires committed source: ' + str(checkout))
     version = (SYSTEM / 'VERSION').read_text().strip()
-    if (args.wasi / 'VERSION').read_text().strip().split('.')[0] != '34':
-        parser.error('Use the pinned Windows WASI SDK 34')
+    wasi_version = wasi_sdk_version(args.wasi)
+    if os.name == 'nt':
+        pin = json.loads((SYSTEM / 'config/wamr.json').read_text())['llvm_esp32s31']
+        for option, expected in (('--llvm-version', 'LLVM ' + pin['version']),
+                                 ('--pxa-llvm-revision', pin['commit']),
+                                 ('--pxa-sched-model', pin['schedule_cpu'])):
+            value = subprocess.check_output([args.wamrc_esp32s31, option], text=True).strip()
+            if value != expected:
+                parser.error('Wrong ESP32-S31 compiler: ' + value)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     root = output / f'pxa-devkit-{version}-windows-x86_64'
@@ -195,10 +202,12 @@ def main():
     for name in ('pxa.cmd', 'pxadb.cmd'):
         copy(SYSTEM / 'bin' / name, root / 'bin' / name)
     copy(args.wamrc, root / 'bin/wamrc.exe')
+    copy(args.wamrc_esp32s31, root / 'bin/wamrc-esp32s31.exe')
     copy(args.wasi, root / 'toolchains/wasi-sdk', ignore=ignore)
     compact = {'toolchain': compact_toolchain(root / 'toolchains/wasi-sdk',
         profile=args.toolchain_profile, windows=True, objdump=args.objdump),
-        'wamrc': strip_compiler(root / 'bin/wamrc.exe', args.strip)}
+        'wamrc': strip_compiler(root / 'bin/wamrc.exe', args.strip),
+        'wamrc-esp32s31': strip_compiler(root / 'bin/wamrc-esp32s31.exe', args.strip)}
     copy(args.python, root / 'runtime/python', ignore=ignore)
     compact['python'] = compact_python(root / 'runtime/python')
     for path in (root / 'runtime/python').glob('*._pth'):
@@ -240,7 +249,7 @@ window/audio/USB-driver acceptance. Windows 10 build 18362+; Windows 11 recommen
     groups = {'sdk': ['VERSION', 'LICENSE', 'sdk', 'config', 'spec', 'docs', 'extensions'],
               'devtools': ['bin/pxa.cmd', 'bin/pxadb.cmd', 'tools', 'ai', 'README.md'],
               'runtime': ['runtime', 'licenses', 'windows-runtime.json'],
-              'toolchain': ['bin/wamrc.exe', 'toolchains'], 'simulator': ['simulator', 'share']}
+              'toolchain': ['bin/wamrc.exe', 'bin/wamrc-esp32s31.exe', 'toolchains'], 'simulator': ['simulator', 'share']}
     components = []
     for name, paths in groups.items():
         path = output / f'pxa-{name}-{version}-windows-x86_64.tar.gz'
@@ -259,7 +268,7 @@ window/audio/USB-driver acceptance. Windows 10 build 18362+; Windows 11 recommen
                     sdk=sdk_identity(root), components=components,
                     devkit=dict(file=aggregate.name, size=aggregate.stat().st_size, sha256=sha(aggregate)),
                     toolchain=json.loads((SYSTEM / 'config/wamr.json').read_text()),
-                    wasi_sdk_version=(args.wasi / 'VERSION').read_text().strip())
+                    wasi_sdk_version=wasi_version)
     path = output / 'distribution-windows-x86_64.json'
     path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
     subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(args.signing_key), '-out', str(path) + '.sig', str(path)], check=True)

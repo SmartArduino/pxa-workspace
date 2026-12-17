@@ -271,8 +271,8 @@ separate directories, use the CMake WASI builder:
 The App `CMakeLists.txt` loads `PxaGuest` from `PXA_CMAKE_MODULE_DIR`, builds
 folder-level code with `pxa_add_module()`, and combines those modules with
 `pxa_add_component()`. A complete example is under
-`pxa-system/apps/tests/cmake-wasi-app`. Build packaging requires an installed
-WASI SDK 34 and an explicit `WASI_SDK_DIR`:
+`pxa-system/apps/tests/cmake-wasi-app`. The packager resolves WASI SDK 35 automatically.
+Set `WASI_SDK_DIR` to use an existing installation.
 
 ```cmake
 pxa_add_module(app_logic
@@ -290,12 +290,12 @@ reconfigure. It is intentionally non-recursive: give each subdirectory its own
 module to keep module ownership and include paths explicit.
 
 ```sh
-WASI_SDK_DIR=/opt/wasi-sdk-34.0 \
+WASI_SDK_DIR=/opt/wasi-sdk-35.0 \
   pxa-system/tools/package/package_app.sh <app-directory> simulator \
   simulator/assets/system/pxa/builtin/pxa-<app-directory>
 ```
 
-The packager resolves pinned WASI SDK 34 for both CMake and direct C builds;
+The packager resolves pinned WASI SDK 35 for both CMake and direct C builds;
 `WASI_SDK_DIR` is optional when the locked toolchain is cached or can be
 downloaded. Direct multi-source C builds compile independent sources in
 parallel, while CMake builds prefer Ninja when available. `PXA_BUILD_JOBS`
@@ -304,8 +304,8 @@ supported range: 1-64). Set it to `1` for serial builds. This does not enable
 threads inside the Guest.
 
 PXA publishes WASI Preview 1 on ESP32-S3 and the simulator. The package
-builder requires WASI SDK 34 for both C and C++ Guests. Purely in-memory
-`wasi-libc` routines do not require WASI feature declarations, but SDK 34's
+builder requires WASI SDK 35 for both C and C++ Guests. Purely in-memory
+`wasi-libc` routines do not require WASI feature declarations, but SDK 35's
 linked libc may also import `clock_time_get`; declare both clock features when
 the package import check reports that import.
 The Hosts additionally publish `monotonic-clock`, `wall-clock` and `random`.
@@ -355,7 +355,7 @@ root explicitly:
 test_root=/tmp/pxa-test-packages
 PXA_APP_SOURCE_ROOT="$PWD/pxa-system/apps/tests/wasi" \
 PXA_PACKAGE_OUTPUT_ROOT="$test_root" \
-WASI_SDK_DIR=/opt/wasi-sdk-34.0 \
+WASI_SDK_DIR=/opt/wasi-sdk-35.0 \
   pxa-system/tools/package/package_app.sh wasi-libc-lab simulator \
   "$test_root/pxa-wasi-libc-lab"
 ```
