@@ -21,9 +21,15 @@ LOCK_SCHEMA = "pxa-esp-host-sdk-lock-1"
 def component_paths(workspace: Path, system: Path) -> dict[str, str]:
     inventory = json.loads((workspace / "host/esp-idf/components.json").read_text())
     paths = {}
-    for group in inventory.values():
+    for group in (inventory["common"], inventory["product"]):
         for directory, names in group.items():
+            validate_export(directory)
+            if not isinstance(names, list) or not names:
+                raise ValueError(f"Empty SDK component group: {directory}")
             for name in names:
+                validate_export(name)
+                if "/" in name:
+                    raise ValueError(f"Invalid SDK component name: {name}")
                 path = str(relative_path(f"{directory}/{name}"))
                 source = (system / path.removeprefix("deps/pxa-system/")
                           if path.startswith("deps/pxa-system/") else workspace / path)
@@ -31,6 +37,28 @@ def component_paths(workspace: Path, system: Path) -> dict[str, str]:
                     raise ValueError(f"Duplicate or missing SDK component: {path}")
                 paths[name] = path
     return paths
+
+
+def validate_export(path: str) -> None:
+    # Git accepts options and pathspec magic where we require literal paths.
+    if (not isinstance(path, str) or path in (".", "") or path.startswith("-")
+            or str(relative_path(path)) != path or any(c in path for c in ":*?[]")):
+        raise ValueError(f"Invalid SDK export: {path}")
+
+
+def export_paths(workspace: Path) -> dict[str, list[str]]:
+    inventory = json.loads((workspace / "host/esp-idf/components.json").read_text())
+    exports = inventory["exports"]
+    if set(exports) != {"workspace", "system", "wamr"}:
+        raise ValueError("Expected workspace, system and wamr SDK exports")
+    for name, paths in exports.items():
+        if not isinstance(paths, list) or not paths:
+            raise ValueError(f"Invalid SDK export list: {name}")
+        for path in paths:
+            validate_export(path)
+        if len(paths) != len(set(paths)):
+            raise ValueError(f"Duplicate SDK export: {name}")
+    return exports
 
 
 def digest(data: bytes) -> str:
@@ -59,7 +87,7 @@ def require_clean(root: Path) -> str:
 
 
 def export_git(root: Path, destination: Path, paths: list[str]) -> None:
-    data = subprocess.check_output(["git", "-C", str(root), "archive", "HEAD", *paths])
+    data = subprocess.check_output(["git", "-C", str(root), "archive", "HEAD", "--", *paths])
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         archive.extractall(destination, filter="data")
 
@@ -154,6 +182,7 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
     if git(workspace, "ls-tree", "HEAD", "deps/pxa-system").split()[2] != system_commit:
         raise ValueError("Workspace and pxa-system commit differ")
     components = component_paths(workspace, system)
+    exports = export_paths(workspace)
     version = (system / "VERSION").read_text().strip()
     wamr_config = json.loads((system / "config/wamr.json").read_text())
     pins = {}
@@ -173,13 +202,10 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
         raise ValueError(f"Refusing to overwrite an immutable SDK archive: {archive_path}")
     with tempfile.TemporaryDirectory(prefix="pxa-host-sdk-") as temporary:
         root = Path(temporary)
-        export_git(workspace, root, [*(path for path in components.values()
-                                        if path.startswith("firmware/")),
-                                    "host/esp-idf", "firmware/cmake/bluetooth", "firmware/components/lz4",
-                                    "cmake/pxa.cmake",
-                                    "tools/host-sdk", "tools/audit-codec-memory.py",
-                                    "tools/test-audit-codec-memory.py", "cmake/pxa_host_sdk.cmake",
-                                    "docs/pxa-esp-host-sdk.zh-CN.md"])
+        workspace_components = [path for path in components.values()
+                                if not path.startswith("deps/pxa-system/")]
+        export_git(workspace, root, [*workspace_components, *exports["workspace"],
+                                     ":(exclude,glob)**/tests/**"])
         # Official boards resolve this through main. Move only the manifest
         # into the archived product entry so an embedded project never needs
         # esp_lvgl_port and existing board dependency locks stay valid.
@@ -190,15 +216,15 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
         system_dest = root / "deps/pxa-system"
         system_dest.mkdir(parents=True)
         # Guest apps and their development signing keys never enter Host SDKs.
-        core_paths = [name for name in git(system, "ls-tree", "--name-only", "HEAD").splitlines()
-                      if name not in ("apps", "wamr")]
-        export_git(system, system_dest, core_paths)
+        export_git(system, system_dest, [*exports["system"], ":(exclude,glob)**/tests/**",
+                                         ":(exclude)libpxa/bench"])
         for name in pins:
             nested = system_dest / name
             nested.mkdir(parents=True, exist_ok=True)
-            paths = ["CMakeLists.txt", "core", "build-scripts", "LICENSE",
-                     "ATTRIBUTIONS.md", "idf_component.yml"] if name == "wamr" else []
+            paths = exports["wamr"] if name == "wamr" else []
             export_git(system / name, nested, paths)
+        if component_paths(root, system_dest) != components:
+            raise ValueError("Archived SDK component inventory differs from workspace")
         header = root / "firmware/components/pxa/include/pxa/host_sdk_version.h"
         header.write_text(f'#pragma once\n#define PXA_HOST_SDK_PXA_VERSION "{version}"\n#define PXA_HOST_SDK_VERSION "{kit_version}"\n'
                           f'#define PXA_HOST_SDK_SYSTEM_COMMIT "{system_commit}"\n'

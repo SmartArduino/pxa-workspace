@@ -20,7 +20,11 @@ class HostSdkTest(unittest.TestCase):
         system = workspace / 'deps/pxa-system'
         paths = sdk.component_paths(workspace, system)
         groups = json.loads((workspace / 'host/esp-idf/components.json').read_text())
-        self.assertEqual(set(groups), {'common', 'product'})
+        self.assertEqual(set(groups), {'common', 'product', 'exports'})
+        exports = sdk.export_paths(workspace)
+        self.assertIn('host/esp-idf/examples/consumer', exports['workspace'])
+        self.assertNotIn('host/esp-idf', exports['workspace'])
+        self.assertTrue({'apps', 'sdk', 'ai', 'examples'}.isdisjoint(exports['system']))
         embedded = {name for names in groups['common'].values() for name in names}
         self.assertTrue({'pxa_embed', 'pxa_port', 'pxa', 'pxa_lvgl_ime'} <= embedded)
         self.assertFalse(embedded.intersection(
@@ -46,6 +50,43 @@ class HostSdkTest(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 inventory.write_text(json.dumps({'common': group, 'product': extra}))
                 sdk.component_paths(self.root, system)
+
+    def test_exports_are_nonempty_unique_literal_paths(self):
+        inventory = self.root / 'host/esp-idf/components.json'
+        inventory.parent.mkdir(parents=True)
+        valid = {'workspace': ['cmake/a'], 'system': ['libpxa'], 'wamr': ['core']}
+        for invalid in ([], ['.'], ['x', 'x'], [''], ['../escape'], ['a//b'], ['--all'],
+                        ['*.c'], ['a/b/'], [':(exclude)shim'], [None], 'not a list'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                inventory.write_text(json.dumps({'exports': {**valid, 'system': invalid}}))
+                sdk.export_paths(self.root)
+
+    @unittest.skipUnless(shutil.which('cmake'), 'CMake unavailable')
+    def test_input_serialization_defaults_and_invalid_values(self):
+        bootstrap = Path(__file__).resolve().parents[2] / "cmake/pxa.cmake"
+        (self.root / "cmake").mkdir()
+        (self.root / "cmake/pxa_host_sdk.cmake").write_text(
+            'function(pxa_host_sdk_configure)\nendfunction()\n')
+        (self.root / "pxa-host-sdk.lock.json").write_text('{"install_dir":"."}')
+        script = self.root / "test.cmake"
+        for option, expected in [("", "ON"), ("SERIALIZE_INPUT OFF", "OFF"),
+                                 ("SERIALIZE_INPUT bad", None), ("SERIALIZE_INPUT", None)]:
+            with self.subTest(option=option):
+                script.write_text(f'''include("{bootstrap}")
+function(idf_build_set_property name value)
+    message(STATUS "${{name}}=${{value}}")
+endfunction()
+pxa_sdk_import(MODE EMBED {option})
+pxa_sdk_configure()
+''')
+                result = subprocess.run(['cmake', '-P', script], cwd=self.root, capture_output=True, text=True)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('SERIALIZE_INPUT', result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('PXA_SERIALIZE_INPUT=' + expected, result.stdout)
+                    self.assertIn('PXA_EMBED_MANAGER=ON', result.stdout)
 
     def test_optional_wifi_flag_is_a_boolean_on_the_idf_imported_target(self):
         if shutil.which('cmake') is None:

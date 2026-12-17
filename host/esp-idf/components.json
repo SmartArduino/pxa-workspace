@@ -16,5 +16,21 @@
     "deps/pxa-system/platforms/esp-idf/components": [
       "pxa_system_reference_ui", "pxa_system_renderer_headless", "page_manager"
     ]
+  },
+  "exports": {
+    "workspace": [
+      "host/esp-idf/components.json", "host/esp-idf/cmake", "host/esp-idf/examples/consumer",
+      "firmware/cmake/bluetooth", "firmware/components/lz4",
+      "cmake/pxa.cmake", "cmake/pxa_host_sdk.cmake", "docs/pxa-esp-host-sdk.zh-CN.md",
+      "tools/host-sdk/pxa_host_sdk.py", "tools/host-sdk/prepare_wamr_overlay.py",
+      "tools/host-sdk/simulator", "tools/audit-codec-memory.py"
+    ],
+    "system": [
+      "CMakeLists.txt", "Kconfig", "idf_component.yml", "LICENSE", "VERSION",
+      "cmake", "config", "libpxa", "platforms/esp-idf", "system", "ui",
+      "tools/licensing/check_system_licenses.py", "tools/licensing/reviewed-alternatives.json",
+      "tools/wamr/metadata.py", "tools/wamr/prepare_overlay.py", "tools/wamr/patches"
+    ],
+    "wamr": ["CMakeLists.txt", "core", "build-scripts", "LICENSE", "ATTRIBUTIONS.md", "idf_component.yml"]
   }
 }

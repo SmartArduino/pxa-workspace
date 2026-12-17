@@ -61,7 +61,9 @@ project(my_product)
 1. 产品初始化 NVS。需要设备记录密钥时，先调用 `pxa_esp_security_initialize_early()`，
    再初始化射频、ADC 和 I²S。处理失败时保留原 NVS 内容。
 2. 产品创建默认 display、输入设备和唯一的 LVGL 时钟与事件循环。保留原有 DMA 和刷屏回调。
-   SDK 通过 `pxa_lvgl_input` 为事件唤醒路径串行化输入读取。确保 LVGL 互斥锁已启用。
+   SDK 默认通过 `pxa_lvgl_input` 为事件唤醒路径串行化输入读取。确保 LVGL 互斥锁已启用。
+   只有产品的唤醒读取、定时读取都使用同一把锁时，才在导入时指定 `SERIALIZE_INPUT OFF`。
+   这个选项只移除 `lv_indev_read` 的链接包装，不改变渲染器和 LVGL tick 来源。
 3. 将已挂载的 LittleFS 注册给 Host。分区标签、挂载点必须与产品配置一致。
    使用其他卷时由产品调用 `pxa_esp_storage_register_volume()`，跳过 LittleFS 帮助函数。
 4. 在没有持有显示锁时启动一次 Host。管理页、返回键和应用 API 均在 LVGL 所属线程调用。
@@ -91,6 +93,14 @@ pxa_status_t show_apps(lv_obj_t *parent) {
 `pxa_embed_back()`，返回 `false` 时再交给产品路由。删除管理页父对象会取消订阅，
 Host 和正在执行的操作继续工作。
 
+应用视图归 Host 持有，挂在默认显示的顶层，切换产品页面后仍可恢复。系统弹层、
+产品切页、休眠时分别调用 `pxa_embed_set_suspended(reason, true)`，原因依次为
+`PXA_EMBED_COVERED`、`PXA_EMBED_PAGE_HIDDEN`、`PXA_EMBED_SLEEPING`。
+对应场景结束时传入同一原因和 `false`，所有原因解除后才恢复输入和显示。
+同一原因重复设置不会累加，多层弹窗由产品在最后一个关闭时解除遮挡。
+暂停期间继续运行 LVGL 事件循环。关机前在 UI 与运行时任务之外调用
+`pxa_host_prepare_shutdown(timeout_ms)`，按返回值决定是否继续关机。
+
 若要显示安装按钮，在启动前设 `config.select_file`。回调可以打开产品自己的异步文件选择器，
 选定后在 UI 线程用 `pxa_apps_install_file(path, &id)` 提交已注册卷上的绝对路径。
 安装由原生校验与确认流程处理。示例用固定的 `/pxa/inbox/example.pxa` 演示文件交接。
@@ -100,9 +110,14 @@ Host 和正在执行的操作继续工作。
 - `pxa_apps_query(offset, rows, capacity, &count, &total)` 只复制本页记录。
   `PXA_STATUS_WOULD_BLOCK` 表示扫描中，成功且总数为零表示空目录。用记录中的
   `id`（发布者指纹和 App ID）操作应用。同名 App 的发行者可能不同。
+- 跨页读取时用 `pxa_apps_query_versioned(offset, rows, capacity, &count, &total, expected, &version)`。
+  首页传入 `expected = 0`，后续页传入首页的版本号。返回 `PXA_STATUS_BAD_STATE`
+  且版本非零时，丢弃旧选择并从首页重新读取。版本号仅用于判断同一目录快照。
 - `pxa_apps_launch` 和 `pxa_apps_stop` 关联具体的运行实例。启动、停止最多等待 30 秒，
   超时后应刷新状态，迟到事件仍可能改变实际前台。卸载、归档、清数据、启停用走
-  `pxa_apps_manage`，授权变更走 `pxa_apps_set_permission`。先停止运行中的应用。
+  `pxa_apps_manage`，授权变更走 `pxa_apps_set_permission`。卸载请求会先正常停止
+  运行实例，再复查身份、挂载代次和记录版本。两步共用一个操作号，停止失败或记录变化
+  时不会删除应用。其他要求应用空闲的管理操作需先显式停止。
 - 同一时间接受一项操作。提交成功后保存非零操作号，最终结果通过
   `PXA_APPS_COMPLETED` 或 `pxa_operation_get` 读取。后者保留最近 8 条完成记录。
   安装确认与存储操作复用 Host 队列，不增加常驻任务。管理页只在事件或翻页后刷新。
@@ -124,6 +139,18 @@ idf.py -C /path/to/my-product -DIDF_TARGET=esp32s3 -DEXAMPLE_MODE=EMBED build
 输出的 320×240 显示回调，假设有已置备的 LittleFS、16 MiB Flash 和八线 PSRAM。
 连接实际硬件前请替换示例的显示、输入和存储配置。官方固件继续使用
 `firmware/boards/<id>/`，直接读取同一份组件清单，无需安装离线包。
+
+官方板在 `board.cmake` 的 `PXA_BOARD_HOST_FEATURES` 声明所需特性。离线项目
+可在 `pxa_sdk_import` 中指定 `HOST_FEATURES` 并列出同名选项。保持默认值即可
+接入基础功能。按硬件和实测资源预算选择额外能力，未知选项会使配置失败。
+
+| 选项 | 使用条件 |
+| --- | --- |
+| `ENCODED_AUDIO`、`BUFFERED_PCM` | 内置输出需要解码器，或需要 24 个 PCM 包槽位 |
+| `RASTER_IRAM`、`OPTIMIZE_RASTER`、`OPTIMIZE_WAMR_CALLS`、`RENDER_PGO` | 板上有对应 IRAM 预算或已验证的性能构建配置 |
+| `ALPHA_CANVAS_REFRESH`、`IME_SYSTEM_FONTS` | 显示后端要求刷新透明画布，或输入法使用系统字体 |
+| `HTTP_REUSE`、`COMPACT_PACKAGE_CODE` | 有 PSRAM 可复用连接，或需要缩减包管理代码体积 |
+| `LAUNCHER_CACHE`、`FACTORY_FONT_STAMP` | 产品有启动器缓存或预置字体校验记录，须配合相应存储布局 |
 
 ## 交互能力与旋转
 
