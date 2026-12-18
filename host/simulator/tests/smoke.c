@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <stdio.h>
+#include <string.h>
 #include "pxa_package_catalog.h"
 
 bool fixture_callbacks_ready(void);
@@ -23,28 +24,54 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     lv_display_flush_ready(display);
 }
 
+static bool smoke_signed_app(const char *app_id, const char *locale, uint8_t direction)
+{
+    simulator_pxa_system_app_t app;
+    if (!simulator_pxa_set_locale(locale, direction) ||
+        simulator_pxa_system_list(&app, 1) != 1 || strcmp(app.app_id, app_id) != 0 ||
+        !simulator_pxa_start(app_id) || !simulator_pxa_is_active()) {
+        fprintf(stderr, "Signed Guest did not start for locale %s\n", locale);
+        return false;
+    }
+    lv_tick_inc(20);
+    (void)lv_timer_handler();
+    if (simulator_pxa_dispatch_back() != 0) {
+        fprintf(stderr, "Signed Guest did not leave Back to the Host\n");
+        return false;
+    }
+    simulator_pxa_stop();
+    return !simulator_pxa_is_active();
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2) return 2;
-    FILE *key = fopen(argv[1], "wb");
-    if (!key) return 2;
-    const bool key_written = fwrite(fixture_publisher, 1, sizeof(fixture_publisher), key) ==
-                             sizeof(fixture_publisher);
-    if (fclose(key) != 0 || !key_written) return 2;
+    const bool signed_app = argc == 3 && strcmp(argv[1], "--signed-app") == 0;
+    if (!signed_app) {
+        if (argc != 2) return 2;
+        FILE *key = fopen(argv[1], "wb");
+        if (!key) return 2;
+        const bool key_written = fwrite(fixture_publisher, 1, sizeof(fixture_publisher), key) ==
+                                 sizeof(fixture_publisher);
+        if (fclose(key) != 0 || !key_written) return 2;
+    }
 
     lv_init();
-    static uint32_t line[64 * 8];
-    lv_display_t *display = lv_display_create(64, 64);
+    static uint32_t line[296 * 8];
+    lv_display_t *display = lv_display_create(296, 240);
     if (!display) return 2;
     lv_display_set_buffers(display, line, NULL, sizeof(line), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
-    simulator_pxa_set_display_metrics(64, 64, NULL);
+    simulator_pxa_set_display_metrics(296, 240, NULL);
 
     bool passed = true;
     for (unsigned iteration = 0; iteration < 2; ++iteration) {
         if (!simulator_pxa_initialize()) {
             fprintf(stderr, "Simulator host initialization failed\n");
             passed = false;
+        } else if (signed_app) {
+            const char *locale = iteration == 0 ? "en-US" :
+                "ar-x-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcdefgh-abcd";
+            passed = smoke_signed_app(argv[2], locale, (uint8_t)iteration);
         } else {
             lv_tick_inc(20);
             (void)lv_timer_handler();

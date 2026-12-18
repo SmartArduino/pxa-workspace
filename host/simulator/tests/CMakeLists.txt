@@ -65,7 +65,27 @@ target_include_directories(simulator_fonts INTERFACE fixture)
 target_link_libraries(simulator_fonts INTERFACE lvgl)
 
 set(test_root "${CMAKE_CURRENT_BINARY_DIR}/smoke state")
-file(MAKE_DIRECTORY "${test_root}/built-ins")
+set(PXA_TEST_SIGNED_BUILTINS_DIR "" CACHE PATH "Directory containing one prepared signed UI Guest")
+set(PXA_TEST_SIGNED_PUBLISHER_KEY "" CACHE FILEPATH "Public DER matching the signed Guest")
+set(PXA_TEST_SIGNED_APP_ID "" CACHE STRING "Signed UI Guest App ID")
+if(PXA_TEST_SIGNED_BUILTINS_DIR OR PXA_TEST_SIGNED_PUBLISHER_KEY OR PXA_TEST_SIGNED_APP_ID)
+    if(NOT IS_DIRECTORY "${PXA_TEST_SIGNED_BUILTINS_DIR}" OR
+       NOT EXISTS "${PXA_TEST_SIGNED_PUBLISHER_KEY}" OR
+       NOT PXA_TEST_SIGNED_APP_ID)
+        message(FATAL_ERROR "Provide the signed Guest catalog, public DER and App ID together")
+    endif()
+    set(test_root "${CMAKE_CURRENT_BINARY_DIR}/signed guest state")
+    set(test_builtins "${PXA_TEST_SIGNED_BUILTINS_DIR}")
+    set(test_publisher "${PXA_TEST_SIGNED_PUBLISHER_KEY}")
+    set(test_name pxa_simulator_host_signed_guest)
+    set(test_args --signed-app "${PXA_TEST_SIGNED_APP_ID}")
+else()
+    set(test_builtins "${test_root}/built-ins")
+    set(test_publisher "${test_root}/publisher.der")
+    set(test_name pxa_simulator_host_smoke)
+    file(MAKE_DIRECTORY "${test_builtins}")
+    set(test_args "${test_publisher}")
+endif()
 include("${simulator_module}")
 pxa_add_simulator_host(
     APP_PAGES_TARGET simulator_fixture
@@ -74,15 +94,15 @@ pxa_add_simulator_host(
     LVGL_SOURCE_DIR "${PXA_TEST_LVGL_SOURCE}"
     SDL2_TARGET SDL2::SDL2
     CURL_TARGET CURL::libcurl
-    BUILTINS_DIR "${test_root}/built-ins"
+    BUILTINS_DIR "${test_builtins}"
     INBOX_DIR "${test_root}/inbox"
     STATE_DIR "${test_root}/state"
-    PUBLISHER_KEY "${test_root}/publisher.der")
+    PUBLISHER_KEY "${test_publisher}")
 
 add_executable(simulator_host_smoke smoke.c)
 target_link_libraries(simulator_host_smoke PRIVATE pxa::simulator_host)
 target_link_options(simulator_host_smoke PRIVATE "-Wl,-rpath-link,${PXA_TEST_NATIVE_RUNTIME}")
-add_test(NAME pxa_simulator_host_smoke COMMAND simulator_host_smoke "${test_root}/publisher.der")
-set_tests_properties(pxa_simulator_host_smoke PROPERTIES
+add_test(NAME ${test_name} COMMAND simulator_host_smoke ${test_args})
+set_tests_properties(${test_name} PROPERTIES
     ENVIRONMENT "LD_LIBRARY_PATH=${PXA_TEST_NATIVE_RUNTIME};SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
     TIMEOUT 20)

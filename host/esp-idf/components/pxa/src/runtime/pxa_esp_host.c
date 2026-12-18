@@ -5762,7 +5762,10 @@ static pxa_status_t set_ui_startup_config(
     uint8_t config[PXA_WAMR_ENGINE_MAX_CONFIG_BYTES];
     uint8_t payload[8];
     uint8_t environment_bytes[PXA_UI_ENVIRONMENT_WIRE_BYTES];
-    uint8_t system_environment[4u + PXA_SYSTEM_LOCALE_MAX_BYTES + 5u];
+    uint8_t system_environment[2u * PXA_RECORD_HEADER_SIZE + PXA_SYSTEM_LOCALE_MAX_BYTES + 1u];
+    _Static_assert(3u * PXA_RECORD_HEADER_SIZE + sizeof(payload) +
+                   sizeof(environment_bytes) + sizeof(system_environment) <= sizeof(config),
+                   "The complete startup environment must fit the WAMR config");
     char locale[PXA_SYSTEM_LOCALE_MAX_BYTES + 1u];
     uint8_t locale_size;
     uint8_t text_direction;

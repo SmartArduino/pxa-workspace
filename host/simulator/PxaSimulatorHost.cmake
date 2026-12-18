@@ -48,7 +48,7 @@ function(pxa_add_simulator_host)
     add_library(pxa::simulator_host ALIAS pxa_simulator_host)
     include("${sdk_root}/deps/pxa-system/cmake/PxaWamrMetadata.cmake")
     pxsys_apply_wamr_metadata(pxa_simulator_host)
-    target_compile_features(pxa_simulator_host PRIVATE c_std_99)
+    target_compile_features(pxa_simulator_host PRIVATE c_std_11)
     target_include_directories(pxa_simulator_host
         PUBLIC "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include"
         PRIVATE "${lvgl_source}" "${platform_headers}")

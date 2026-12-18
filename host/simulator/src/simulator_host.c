@@ -3200,8 +3200,12 @@ static pxa_status_t c_host_set_ui_startup_config(
     uint64_t instance_id, pxa_component_t component) {
     uint8_t config[PXA_WAMR_ENGINE_MAX_CONFIG_BYTES];
     uint8_t payload[8];
-    uint8_t environment_bytes[128];
-    uint8_t system_environment[4u + PXA_SYSTEM_LOCALE_MAX_BYTES + 5u];
+    uint8_t environment_bytes[PXA_UI_ENVIRONMENT_WIRE_BYTES];
+    uint8_t system_environment[2u * PXA_RECORD_HEADER_SIZE +
+                               PXA_SYSTEM_LOCALE_MAX_BYTES + 1u];
+    _Static_assert(3u * PXA_RECORD_HEADER_SIZE + sizeof(payload) +
+                       sizeof(environment_bytes) + sizeof(system_environment) <=
+                   sizeof(config), "Simulator UI startup records exceed the WAMR limit");
     size_t environment_size;
     pxa_ui_environment_t environment;
     pxa_writer_t writer;
@@ -3213,28 +3217,27 @@ static pxa_status_t c_host_set_ui_startup_config(
         &environment, environment_bytes, sizeof(environment_bytes),
         &environment_size);
     if (status != PXA_STATUS_OK) return status;
-    pxa_writer_init(&writer, config, sizeof(config));
-    pxa_write_u16(payload, PXA_UI_SERVICE_ID);
-    pxa_write_u16(payload + 2, PXA_UI_SERVICE_MAJOR);
-    pxa_write_u16(payload + 4, PXA_UI_SERVICE_MINOR);
-    pxa_write_u16(payload + 6, 0);
-    if (pxa_writer_record(&writer, PXA_CONFIG_SERVICE_VERSION, payload, 8) !=
-        PXA_STATUS_OK) return writer.status;
-    if (pxa_writer_record(&writer, PXA_UI_CONFIG_ENVIRONMENT,
-                          environment_bytes, environment_size) !=
-        PXA_STATUS_OK) return writer.status;
     pxa_writer_init(&system_writer, system_environment,
                     sizeof(system_environment));
     if (pxa_writer_record(&system_writer, PXA_SYSTEM_CONFIGURATION_LOCALE,
                           g_host.locale, g_host.locale_size) != PXA_STATUS_OK ||
         pxa_writer_record(&system_writer,
                           PXA_SYSTEM_CONFIGURATION_TEXT_DIRECTION,
-                          &g_host.text_direction, 1u) != PXA_STATUS_OK ||
+                          &g_host.text_direction, 1u) != PXA_STATUS_OK) {
+        return system_writer.status;
+    }
+    pxa_writer_init(&writer, config, sizeof(config));
+    pxa_write_u16(payload, PXA_UI_SERVICE_ID);
+    pxa_write_u16(payload + 2, PXA_UI_SERVICE_MAJOR);
+    pxa_write_u16(payload + 4, PXA_UI_SERVICE_MINOR);
+    pxa_write_u16(payload + 6, 0);
+    if (pxa_writer_record(&writer, PXA_CONFIG_SERVICE_VERSION, payload,
+                          sizeof(payload)) != PXA_STATUS_OK ||
+        pxa_writer_record(&writer, PXA_UI_CONFIG_ENVIRONMENT,
+                          environment_bytes, environment_size) != PXA_STATUS_OK ||
         pxa_writer_record(&writer, PXA_SYSTEM_CONFIG_ENVIRONMENT,
-                          system_writer.data, system_writer.size) !=
-            PXA_STATUS_OK) {
-        return writer.status != PXA_STATUS_OK ? writer.status
-                                               : system_writer.status;
+                          system_writer.data, system_writer.size) != PXA_STATUS_OK) {
+        return writer.status;
     }
     return pxa_wamr_engine_set_config(
         g_host.engine, instance_id,
