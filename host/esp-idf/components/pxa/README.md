@@ -159,13 +159,9 @@ actual source and current manifest bytes. The repository starts without an
 encoded-manifest buffer and grows a PSRAM-first high-water buffer only to the
 largest bounded manifest encountered by this process.
 
-The independent `pxa-system/simulator/desktop` target renders the standard
-system UI without product firmware. It intentionally does not verify or
-install `.pxa` containers and does not execute WAMR Guest code. This workspace
-does not yet contain a product runtime simulator. When one is added, it must
-share the device package verification, installation transaction and runtime
-adapter contracts rather than mock package installation. See
-[`simulator/README.md`](../../../simulator/README.md).
+The standard desktop UI lives under `deps/pxa-system/simulator/desktop`.
+Existing SDL products link [the simulator Host](../../../simulator/README.md)
+for signed packages, the application catalog and Guest execution.
 
 ## Publisher trust
 
@@ -191,7 +187,7 @@ size_t pxa_platform_trusted_publishers(
 
 The Zuowei development board enables
 `CONFIG_PXA_TRUST_BUNDLED_DEVELOPMENT_KEY` so packages generated from
-`pxa-system/apps/pxa` are accepted. That key is public development material and must not
+`deps/pxa-system/apps/pxa` are accepted. That key is public development material and must not
 be trusted by production firmware.
 
 ## Layout
@@ -227,18 +223,12 @@ Run the ESP adapter's host-only checks without invoking ESP-IDF:
 host/esp-idf/components/pxa/tests/test_host.sh
 ```
 
-App sources may live under `pxa-system/apps/pxa/<app-directory>/` or an
-external root selected with `PXA_APP_SOURCE_ROOT`. Firmware builds never package
-them. `tools/pxa/package_app.sh` explicitly creates `manifest.pxm`,
-`signature.pxs`, portable Wasm, a target AOT Artifact, inventoried resources
-and a single-file `.pxa` container for pxadb installation. Factory Packages
-are created only by the explicit partition-image tool and run in place at boot.
-See [PXA App Delivery](../../docs/pxa-app-delivery.md).
-
-The manifest generator inventories every `artifacts/main.<target>.aot` present
-in its staging directory, so one Package may contain several architecture AOT
-Artifacts plus portable Wasm fallback. Artifact selection still requires an
-exact target, engine and engine-ABI match before falling back to Wasm.
+In the workspace, `tools/pxa/package_app.sh` builds a signed package from
+`deps/pxa-system/apps/pxa/<app-directory>/` or the external root selected by
+`PXA_APP_SOURCE_ROOT`. Firmware builds leave the installed apps alone.
+Package each native architecture separately, with exactly its own AOT file.
+Sign a separate Wasm package when needed. Check the artifact list before
+publishing or installing. See [PXA App Delivery](https://github.com/SmartArduino/pxa-workspace/blob/master/docs/pxa-app-delivery.md).
 
 ## Packaging and releases
 
@@ -270,7 +260,7 @@ separate directories, use the CMake WASI builder:
 The App `CMakeLists.txt` loads `PxaGuest` from `PXA_CMAKE_MODULE_DIR`, builds
 folder-level code with `pxa_add_module()`, and combines those modules with
 `pxa_add_component()`. A complete example is under
-`pxa-system/apps/tests/cmake-wasi-app`. The packager resolves WASI SDK 35 automatically.
+`deps/pxa-system/apps/tests/cmake-wasi-app`. The packager resolves WASI SDK 35 automatically.
 Set `WASI_SDK_DIR` to use an existing installation.
 
 ```cmake
@@ -289,9 +279,8 @@ reconfigure. It is intentionally non-recursive: give each subdirectory its own
 module to keep module ownership and include paths explicit.
 
 ```sh
-WASI_SDK_DIR=/opt/wasi-sdk-35.0 \
-  pxa-system/tools/package/package_app.sh <app-directory> simulator \
-  simulator/assets/system/pxa/builtin/pxa-<app-directory>
+output="local/artifacts/simulator-packages/$(date +%Y%m%d-%H%M%S)"
+PXA_PACKAGE_TARGET=simulator tools/pxa/package_app.sh my-app "$output"
 ```
 
 The packager resolves pinned WASI SDK 35 for both CMake and direct C builds;
@@ -346,16 +335,16 @@ the wasi-libc `malloc` heap and is not a limit on the Component's linear memory.
 PXA-built Components export the linker heap boundaries so WAMR can place this
 heap in unused space in the Component's last linear-memory page when possible.
 
-Runnable CMake/WASI test Apps live under `pxa-system/apps/tests/wasi` so they do
+Runnable CMake/WASI test Apps live under `deps/pxa-system/apps/tests/wasi` so they do
 not become factory Apps automatically. Package one by selecting that source
 root explicitly:
 
 ```sh
-test_root=/tmp/pxa-test-packages
-PXA_APP_SOURCE_ROOT="$PWD/pxa-system/apps/tests/wasi" \
+test_root="$PWD/local/artifacts/test-packages/$(date +%Y%m%d-%H%M%S)"
+PXA_APP_SOURCE_ROOT="$PWD/deps/pxa-system/apps/tests/wasi" \
 PXA_PACKAGE_OUTPUT_ROOT="$test_root" \
 WASI_SDK_DIR=/opt/wasi-sdk-35.0 \
-  pxa-system/tools/package/package_app.sh wasi-libc-lab simulator \
+  deps/pxa-system/tools/package/package_app.sh wasi-libc-lab simulator \
   "$test_root/pxa-wasi-libc-lab"
 ```
 
@@ -369,7 +358,7 @@ For a planned publisher-key change, create the first lineage link with the old
 and new P-256 private keys:
 
 ```sh
-python3 pxa-system/tools/package/build_publisher_lineage.py \
+python3 deps/pxa-system/tools/package/build_publisher_lineage.py \
   <app-id> <old-private.pem> <new-private.pem> <app-dir>/publisher.pxkl
 ```
 
@@ -383,10 +372,10 @@ private key cannot be repaired by silently replacing the publisher ID.
 Host-side checks do not require ESP-IDF:
 
 ```sh
-python3 pxa-system/spec/draft/tools/test.py
-python3 pxa-system/tools/package/test_ui_vectors.py
-bash pxa-system/tools/package/test_guest_sdk.sh
-bash pxa-system/tools/package/test_package_tool.sh
+python3 deps/pxa-system/spec/draft/tools/test.py
+python3 deps/pxa-system/tools/package/test_ui_vectors.py
+bash deps/pxa-system/tools/package/test_guest_sdk.sh
+bash deps/pxa-system/tools/package/test_package_tool.sh
 ```
 
 ## Product simulator

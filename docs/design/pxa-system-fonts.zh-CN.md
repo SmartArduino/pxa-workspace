@@ -33,4 +33,4 @@ SHA-256 为 `62dbcfc50e3a39af983d70e2972251775a9e21916ab582dce3b49cbf141e9ac3`�
 
 这项实现只处理字体的位置。应用代码和私有存档仍在现有内部存储；整个应用安装到
 SD、没有 Flash 文件分区的 SystemRoot 启动方案仍见
-[完整存储设计](pxa-storage-layout.zh-CN.md)，不能用字体迁移代替其验收。
+[完整存储设计](../pxa-storage-layout.zh-CN.md)，不能用字体迁移代替其验收。

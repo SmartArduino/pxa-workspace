@@ -46,20 +46,18 @@ host/esp-idf/components/pxa/tests/test_host.sh
 发布者和 App ID 共同确定，不能只依赖 App ID。
 
 固件构建不会自动打包或烧录 PXA 应用。使用 `tools/pxa/package_app.sh` 生成供 pxadb
-安装的 `.pxa`；仅在出厂置备时使用分区镜像工具。完整流程见
-[PXA 应用交付](../../docs/zh-CN/pxa-app-delivery.md)。
+安装的 `.pxa`。每个原生包只签入目标架构的 AOT，Wasm 需要单独打包。完整流程见
+[PXA 应用交付](https://github.com/SmartArduino/pxa-workspace/blob/master/docs/zh-CN/pxa-app-delivery.md)。
 
 ## WAMR 集成
 
-WAMR 源码是 `pxa-system/wamr` 中固定提交的子模块。ESP 构建只引用该源码，另由本
-component 提供一个很小的 ESP-IDF 声明兼容头；不生成 overlay、不应用补丁、也不替换
-WAMR 源文件。固定提交和 PXA 自身的 engine ABI 标识位于
-`pxa-system/config/wamr.json`。
+系统仓库在 `deps/pxa-system/config/wamr.json` 固定 WAMR 提交和引擎 ABI。
+构建通过 `PxaWamrSource.cmake` 在构建目录准备工作副本，按目标应用已审查的补丁，
+保留原始子模块。ESP 专用配置和声明位于 `deps/pxa-system/platforms/esp-idf/`。
 
 ## 模拟器
 
-- `../../../../deps/pxa-system/simulator/desktop`：独立 SDL2/LVGL 标准系统 UI 模拟器。
-- `../../../simulator`：本工程的显示与输入 Profile；不模拟硬件驱动或 Guest 执行。
-
-协议和宿主架构详见 `../../../../deps/pxa-system/docs/zh-CN/`；ESP 集成细节详见
-`../../../../deps/pxa-system/platforms/esp-idf/README.zh-CN.md`。
+- 工作区的 `simulator/profiles/` 定义显示与输入。标准桌面实现位于
+  `deps/pxa-system/simulator/desktop/`。
+- 已有产品的 SDL 模拟器链接 [`pxa::simulator_host`](../../../simulator/README.md)，
+  由同一份 SDK 提供应用目录、签名校验、安装和运行支持。

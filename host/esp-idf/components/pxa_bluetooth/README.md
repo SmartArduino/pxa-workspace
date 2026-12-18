@@ -32,13 +32,13 @@
 
 ## 接口
 
-原生系统通过 `pxsys_bt_provider_t` 读取快照、申请扫描令牌和结束会话。系统开关状态通过各板已有的状态发布周期更新。适配器的状态转换和错误可由蓝牙页面单独读取。应用的 `bluetooth.scan` 权限和 `nearby` 范围在 Host 端检查，每个前台组件只能读取自己申请的会话。应用可以按页读取设备，每页最多四项。权限回收、组件退出或转入后台都会关闭扫描句柄。[应用协议与调用顺序](../../../../deps/pxa-system/spec/draft/bluetooth.md)
+原生系统通过 `pxsys_bt_provider_t` 读取快照、申请扫描令牌和结束会话。系统开关状态通过各板已有的状态发布周期更新。适配器的状态转换和错误可由蓝牙页面单独读取。应用的 `bluetooth.scan` 权限和 `nearby` 范围在 Host 端检查，每个前台组件只能读取自己申请的会话。应用可以按页读取设备，每页最多四项。权限回收、组件退出或转入后台都会关闭扫描句柄。[应用协议与调用顺序](https://github.com/SmartArduino/pxa-system/blob/main/spec/draft/bluetooth.md)
 
 按需初始化、适配器状态与扫描会话分离的设计参考了 openVela 的公开接口。固件直接调用 ESP-IDF 的后端。[openVela 适配器接口](https://github.com/open-vela/frameworks_bluetooth/blob/dev/framework/include/bt_adapter.h)、[openVela BLE 扫描接口](https://github.com/open-vela/frameworks_bluetooth/blob/dev/framework/include/bt_le_scan.h)、[ESP32-S31 蓝牙 API](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s31/api-reference/bluetooth/index.html)、[ESP32-S3 蓝牙 API](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/bluetooth/index.html)。
 
 ## 构建
 
-板级构建通过 `-DPXA_BLUETOOTH_DISCOVERY=ON` 启用扫描、连接和 BLE 手柄支持。ESPP4-A、Pai Touch、DOIT ESP32-S31 DevKit、GameKit 2 和 Mosaico 默认启用。切换配置时使用独立的 `PXA_FIRMWARE_BUILD_ROOT`，避免已有 sdkconfig 覆盖选项。GameKit 2 需核对板上 factory 分区和 LittleFS 地址，再选择匹配的镜像。[GameKit 2 构建与分区](../../boards/doit-gamekit-2/README.md)、[Pai Touch 构建选项](../../boards/pai-touch/README.md)
+板级构建通过 `-DPXA_BLUETOOTH_DISCOVERY=ON` 启用扫描、连接和 BLE 手柄支持。ESPP4-A、Pai Touch、DOIT ESP32-S31 DevKit、GameKit 2 和 Mosaico 默认启用。切换配置时使用独立的 `PXA_FIRMWARE_BUILD_ROOT`，避免已有 sdkconfig 覆盖选项。GameKit 2 需核对板上 factory 分区和 LittleFS 地址，再选择匹配的镜像。[GameKit 2 构建与分区](https://github.com/SmartArduino/pxa-workspace/blob/master/firmware/boards/doit-gamekit-2/README.md)、[Pai Touch 构建选项](https://github.com/SmartArduino/pxa-workspace/blob/master/firmware/boards/pai-touch/README.md)
 
 ## 真机发现回归
 

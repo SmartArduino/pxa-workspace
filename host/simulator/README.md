@@ -86,3 +86,12 @@ ctest --test-dir /path/to/artifacts/build --output-on-failure
 SDL2 和 OpenSSL 的头目录分别包含 `SDL.h` 和 `openssl/opensslv.h`，对应
 DevKit 的 SDL2 与 OpenSSL 3 运行库。真实产品的 App Pages、字体、签名包启动和
 输入行为需由对应调用方迁移后验证。
+
+验证真实应用启动时，另开构建目录，在上面的配置命令中同时传入以下三个参数。
+
+- `PXA_TEST_SIGNED_BUILTINS_DIR` 指向仅含一个已签名 UI 应用目录的内置目录。应用只包含
+  `linux-x86_64` 的 AOT，签名清单与实际文件一致。
+- `PXA_TEST_SIGNED_PUBLISHER_KEY` 指向该应用的发布者公钥 DER 文件。
+- `PXA_TEST_SIGNED_APP_ID` 填写签名清单中的完整应用 ID，包括名称中原有的前缀。
+
+CTest 依次使用英语和 63 字节的从右到左语言标签启动应用，检查前台状态与退出。
