@@ -1,6 +1,0 @@
-# Board metadata read before ESP-IDF discovers components.
-set(PXA_BOARD_TARGET "esp32s3")
-# Match the board directory name or select a shared board implementation.
-set(PXA_BOARD_COMPONENT "my-board")
-# Add optional features only after checking the board's memory budget.
-# set(PXA_BOARD_HOST_FEATURES ENCODED_AUDIO BUFFERED_PCM)

@@ -112,7 +112,7 @@ local/             本机应用仓库、覆盖配置与生成产物
 - [工作区结构与日常流程](docs/zh-CN/workspace-layout.md)
 - [应用打包、安装与出厂交付](docs/zh-CN/pxa-app-delivery.md)
 - [模拟器与显示配置](simulator/README.md)
-- [新板接入模板](templates/board/README.zh-CN.md) · [已有 LVGL 产品接入](docs/pxa-esp-host-sdk.zh-CN.md)
+- [创建新板型](docs/zh-CN/adding-a-board.md) · [已有 LVGL 产品接入](docs/pxa-esp-host-sdk.zh-CN.md)
 - [跨平台工具](tools/portable/README.md) · [Windows 原生构建](tools/portable/windows/README.md)
 
 遇到问题或有改进建议，请使用 [Issue 模板](https://github.com/SmartArduino/pxa-workspace/issues/new/choose)，选择中文或英文，并提供板型、固件版本和复现步骤。

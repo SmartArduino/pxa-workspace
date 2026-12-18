@@ -2,9 +2,30 @@
 
 [简体中文](zh-CN/adding-a-board.md)
 
-Create `firmware/boards/<id>/` as an ESP-IDF component with a `CMakeLists.txt`,
-`idf_component.yml`, `src/` and `include/`. Provide one static
-`pxa_board_port_t` instance.
+Run this command at the workspace root to create `firmware/boards/my-board/`.
+Replace the board ID and chip target with your own. The optional `--reference`
+records which board to consult.
+
+```sh
+python3 deps/pxa-system/ai/agent.py board init my-board --target esp32s3 --reference pai-touch
+```
+
+The generator creates the component, port skeleton, hardware checklist and
+partition configuration. It also starts tracking changes for this board.
+Complete `board-port.json`, the drivers, `sdkconfig.defaults` and `partitions.csv`.
+Verify pins, power and flash capacity before removing the
+`PXA_BOARD_BRINGUP_REQUIRED` compile guard. Check the implementation, end the
+board change audit and build the firmware.
+
+```sh
+python3 deps/pxa-system/ai/agent.py board check my-board
+python3 deps/pxa-system/ai/agent.py scope end
+tools/firmware.sh my-board build
+```
+
+For manual setup, create the board directory with `CMakeLists.txt`,
+`idf_component.yml`, `src/` and the board configuration. Add `include/` only
+when the board exports headers.
 
 Add `board.cmake` with `set(PXA_BOARD_TARGET "...")` and
 `set(PXA_BOARD_COMPONENT "...")`. `PXA_BOARD_COMPONENT` is the ESP-IDF
@@ -49,3 +70,10 @@ builds never create or flash this partition; see
 [PXA App Delivery](pxa-app-delivery.md) for pxadb development delivery and
 factory image generation. Add a matching `simulator/profiles/<id>.toml` only
 for display and input semantics; it must not copy board drivers.
+
+The [system clock](../host/esp-idf/components/pxa_system_clock/README.md) keeps
+time and restores it at boot. Call `pxa_system_clock_update_status()` for initial
+and periodic status updates. Call `pxa_system_clock_save()` before removing
+power, disabling RTC buses or entering deep sleep. Software restarts save
+automatically. Register UTC callbacks with `pxa_system_clock_set_source()`
+during initialization to use a hardware RTC or companion processor.

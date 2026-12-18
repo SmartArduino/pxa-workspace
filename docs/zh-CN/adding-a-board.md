@@ -2,9 +2,26 @@
 
 [English](../adding-a-board.md)
 
-创建 `firmware/boards/<id>/` 作为一个 ESP-IDF component，目录至少包含 `CMakeLists.txt`、
-`idf_component.yml`、`src/` 与 `include/`。提供一个静态的 `pxa_board_port_t`
-实例。
+在工作区根目录运行以下命令，生成 `firmware/boards/my-board/`。将板名和芯片改成实际值。
+`--reference` 可省略，用于记录参考板型。
+
+```sh
+python3 deps/pxa-system/ai/agent.py board init my-board --target esp32s3 --reference pai-touch
+```
+
+生成器写入组件声明、端口实现骨架、硬件清单和分区配置，并开始记录本次板级修改的范围。
+按原理图补全 `board-port.json`、驱动、`sdkconfig.defaults` 和 `partitions.csv`，
+核对引脚、电源和闪存容量后再移除 `PXA_BOARD_BRINGUP_REQUIRED` 编译保护。
+实现完成后运行静态检查，结束本次修改范围记录，再构建固件。
+
+```sh
+python3 deps/pxa-system/ai/agent.py board check my-board
+python3 deps/pxa-system/ai/agent.py scope end
+tools/firmware.sh my-board build
+```
+
+手动创建板型时，在该目录提供 `CMakeLists.txt`、`idf_component.yml`、`src/` 和板级配置。
+只有需要公开头文件时才创建 `include/`。
 
 添加 `board.cmake`，设置 `set(PXA_BOARD_TARGET "...")` 与
 `set(PXA_BOARD_COMPONENT "...")`。`PXA_BOARD_COMPONENT` 是导出
@@ -45,3 +62,8 @@ extern "C" const pxa_board_port_t* pxa_board_selected(void) {
 创建或烧录此分区；通过 pxadb 开发交付与出厂镜像生成详见
 [PXA 应用交付](pxa-app-delivery.md)。只为显示与输入语义新增
 `simulator/profiles/<id>.toml`，不要将板级驱动复制进模拟器。
+
+[系统时钟](../../host/esp-idf/components/pxa_system_clock/README.md)负责默认走时和关机恢复。
+初始化和周期状态更新时调用 `pxa_system_clock_update_status()`。断电、关闭 RTC 总线或进入
+深睡前调用 `pxa_system_clock_save()`，软件重启时系统自动保存。外置 RTC 或协处理器可在
+初始化时通过 `pxa_system_clock_set_source()` 注册 UTC 读写回调。
