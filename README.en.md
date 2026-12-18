@@ -37,7 +37,9 @@ Captured from the real desktop simulator. Desktop apps are installed separately;
 | --- | --- |
 | Create an app | [DevKit quick start](https://pxa.doit.am/docs/first-app/); no firmware build required |
 | Run or modify existing apps | [pxa-apps](https://github.com/SmartArduino/pxa-apps) |
-| Modify firmware, connect hardware or customize a product | Continue below |
+| Add an app manager to an existing LVGL product | [Host SDK tutorial (Chinese)](docs/pxa-esp-host-sdk.zh-CN.md) · [Example project](host/esp-idf/examples/consumer/) |
+| Port the PXA desktop to new hardware | [Board port guide](docs/adding-a-board.md) · [Step-by-step tutorial (Chinese)](docs/zh-CN/adding-a-board.md) |
+| Build firmware for an existing board | [Build firmware](#build-firmware) |
 | Change the runtime, system UI or SDK | [pxa-system](https://github.com/SmartArduino/pxa-system) |
 
 ## Build firmware

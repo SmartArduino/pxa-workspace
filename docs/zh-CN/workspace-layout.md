@@ -25,7 +25,9 @@
 ESP Host、存储、系统桥接与可选整机服务都在 `host/esp-idf/components/`。
 `firmware/components/` 只保留跨板驱动工具、触控驱动和板级视频后端。新增系统组件应注册在
 `deps/pxa-system/platforms/esp-idf/components/`，在清单中按是否需要桌面选择分组。
-接入方式见 [Host SDK 指南](../pxa-esp-host-sdk.zh-CN.md)。
+保留原有产品导航时，按[已有固件接入教程](../pxa-esp-host-sdk.zh-CN.md)挂载管理页或自绘列表。
+如果设备主界面就是 PXA 桌面，选择[独立整机工程](../pxa-esp-host-sdk.zh-CN.md#独立整机工程)
+或在工作区[新增板型](adding-a-board.md)。
 
 ## 板级开发
 
