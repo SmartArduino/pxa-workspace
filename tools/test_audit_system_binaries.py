@@ -109,12 +109,15 @@ class BinaryPolicyTest(unittest.TestCase):
         self.assertIsNone(re.fullmatch(vendor[0]['archive_pattern'],
             'boards/other/vendor/p4_wireless/lib/libp4_wireless.a'))
         runtime=[r for r in rules if r['license'].startswith('share/licenses/newlib/')]
-        self.assertEqual(len(runtime),3)
-        directory='riscv32-esp-elf/lib/rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf/ilp32f/no-rtti/'
-        for library in ('libc.a','libm.a','libnosys.a'):
-            matches=[r for r in runtime if re.fullmatch(r['archive_pattern'],directory+library)]
-            self.assertEqual(len(matches),1)
-            self.assertTrue(matches[0].get('archive_sha256'))
-        for library in ('libgomp.a','libquadmath.a','libiberty.a'):
-            self.assertFalse(any(re.fullmatch(r['archive_pattern'],directory+library) for r in runtime))
+        multilibs = ('rv32imafc_zicsr_zifencei_zaamo_zalrsc',
+                     'rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf')
+        self.assertEqual(len(runtime), 6)
+        for multilib in multilibs:
+            directory = f'riscv32-esp-elf/lib/{multilib}/ilp32f/no-rtti/'
+            for library in ('libc.a', 'libm.a', 'libnosys.a'):
+                matches = [r for r in runtime if re.fullmatch(r['archive_pattern'], directory + library)]
+                self.assertEqual(len(matches), 1)
+                self.assertTrue(matches[0].get('archive_sha256'))
+            for library in ('libgomp.a', 'libquadmath.a', 'libiberty.a'):
+                self.assertFalse(any(re.fullmatch(r['archive_pattern'], directory + library) for r in runtime))
 if __name__=='__main__':unittest.main()

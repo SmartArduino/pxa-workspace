@@ -134,6 +134,33 @@
   },
   {
     "root": "toolchain",
+    "archive_pattern": "riscv32-esp-elf/lib/rv32imafc_zicsr_zifencei_zaamo_zalrsc/ilp32f/no-rtti/libc\\.a",
+    "archive_sha256": "e56248a7836b2033aa05209de59cad66711b0cd1ae67df46e6fa08b664bc53d5",
+    "license": "share/licenses/newlib/COPYING.NEWLIB",
+    "license_sha256": "fcfb5ec69b6ab52676dcc4dab7cf4338c8000ef97812dadd35b8592a640a8419",
+    "selected": "BSD/MIT/ISC permissive newlib runtime bundle",
+    "evidence": "Official Espressif esp-15.2.0_20251204 RISC-V bare-metal ilp32f no-RTTI archive for ESP-IDF 6.1.1. Member list compared with the reviewed 16.1 archive. The older RISC-V memmove stub has SiFive's BSD grant. COPYING.NEWLIB sections (21) and (22) apply only to Linux targets. Preserve the full attribution bundle."
+  },
+  {
+    "root": "toolchain",
+    "archive_pattern": "riscv32-esp-elf/lib/rv32imafc_zicsr_zifencei_zaamo_zalrsc/ilp32f/no-rtti/libm\\.a",
+    "archive_sha256": "fb5701b8ecd264e7809dccdeb0dd1710765671dd364edfd06e2b490720f79f0f",
+    "license": "share/licenses/newlib/COPYING.NEWLIB",
+    "license_sha256": "fcfb5ec69b6ab52676dcc4dab7cf4338c8000ef97812dadd35b8592a640a8419",
+    "selected": "BSD/MIT/ISC permissive newlib runtime bundle",
+    "evidence": "Official Espressif esp-15.2.0_20251204 RISC-V bare-metal ilp32f no-RTTI math archive for ESP-IDF 6.1.1. Same member list as the reviewed 16.1 archive. The COPYING.NEWLIB difference is the Atari-only notice added later. Preserve the full attribution bundle."
+  },
+  {
+    "root": "toolchain",
+    "archive_pattern": "riscv32-esp-elf/lib/rv32imafc_zicsr_zifencei_zaamo_zalrsc/ilp32f/no-rtti/libnosys\\.a",
+    "archive_sha256": "7ee954372dab59226e8ff7d0ae2e8b31dfd43b50057f7924bbc1f9a4d2af3110",
+    "license": "share/licenses/newlib/COPYING.LIBGLOSS",
+    "license_sha256": "bdaffd5fff30cb5fc7a239a4fa0b95f703590f7b3813ca7f4e76ff46437aeb81",
+    "selected": "BSD permissive libnosys stubs",
+    "evidence": "Official Espressif esp-15.2.0_20251204 RISC-V bare-metal ilp32f no-RTTI stubs for ESP-IDF 6.1.1. Same member list as the reviewed 16.1 archive. Red Hat's BSD grant applies to these stubs. The ESP32-P4 link map selects no members from this archive."
+  },
+  {
+    "root": "toolchain",
     "archive_pattern": "riscv32\\-esp\\-elf/lib/rv32imafc_zicsr_zmmul_zaamo_zalrsc_zca_zcf/ilp32f/no\\-rtti/libc\\.a",
     "archive_sha256": [
       "4b5adb79fb7615a9ac8ca4e71df11c046b5727bf8f14929955acea0fa256b6e0",

@@ -4,7 +4,10 @@ import argparse
 import hashlib
 from pathlib import Path
 
-UPSTREAM_SHA256 = "a235f01f9bb2dd665624fb0fde57998a1c7446db1aaa32a75c487bba82723e49"
+UPSTREAM_WITHOUT_TRANSACTION_RESET = {
+    "a235f01f9bb2dd665624fb0fde57998a1c7446db1aaa32a75c487bba82723e49",
+    "379fd2327b476647d76f907aca797cd6b0a1d9d28317141dfba16614227ff08e",  # v6.1.1
+}
 # Both upstream revisions already reset contains_read and clear stale interrupts.
 # Their probe sequences are identical. Keep the review tied to file contents.
 UPSTREAM_WITH_TRANSACTION_RESET = {
@@ -55,7 +58,7 @@ def patch_source(text, upstream_resets_transaction=False):
 def prepare(source, output):
     data = source.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    if digest != UPSTREAM_SHA256 and digest not in UPSTREAM_WITH_TRANSACTION_RESET:
+    if digest not in UPSTREAM_WITHOUT_TRANSACTION_RESET and digest not in UPSTREAM_WITH_TRANSACTION_RESET:
         raise ValueError("Unreviewed ESP-IDF i2c_master.c; review the ESP-IDF I2C fix before upgrading IDF")
     patched = patch_source(data.decode(), digest in UPSTREAM_WITH_TRANSACTION_RESET).encode()
     output.parent.mkdir(parents=True, exist_ok=True)
