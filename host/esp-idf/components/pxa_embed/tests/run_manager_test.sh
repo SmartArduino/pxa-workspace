@@ -21,7 +21,7 @@ mkdir -p "$build_dir"
     '-DLV_CONF_KCONFIG_EXTERNAL_INCLUDE="lv_conf.h"' '-DLV_CONF_PATH="lv_conf.h"' \
     -I"$system/simulator/desktop" -I"$lvgl_source" -I"$lvgl_source/include" \
     -I"$component/include" -I"$workspace/host/esp-idf/components/pxa_port/include" \
-    -I"$workspace/firmware/components/pxa/include" -I"$system/libpxa/include" \
+    -I"$workspace/host/esp-idf/components/pxa/include" -I"$system/libpxa/include" \
     -I"$system/system/core/include" -I"$system/system/standard/include" \
     -I"$system/system/runtimes/native/include" \
     "$component/manager.c" "$component/tests/manager_test.c" "$lvgl_library" \

@@ -133,10 +133,10 @@ Guest 更新、几何、编码、排队也尚无分别独立的耗时分布；�
 | 原生转换、alpha 与标量回退 | [watcher_pxa_surface.cc](../src/watcher_pxa_surface.cc)：`PackNativeRgb565Band`、`SwapRgb565Pixels`、`ComposeFrame` |
 | 双事务、参数与错误回收 | [watcher_lcd_io.cc](../src/watcher_lcd_io.cc)：`LcdIo::Color`、`Parameters`、`Drain` |
 | S3 向量内核 | [watcher_rgb565_swap.S](../src/watcher_rgb565_swap.S) |
-| 大资源分配策略 | [pxa_esp_surface.c](../../../components/pxa/src/services/pxa_esp_surface.c) 与 [PXA Kconfig](../../../components/pxa/Kconfig) |
-| 截图 hash / 日志分帧 | [src_pxa_service.cc](../../../components/pxadb/src_pxa_service.cc)：`Sha256Bytes`、`PxaLogVprintf` |
-| 可选 JPEG 内存适配 | [pxadb_jpeg_memory.cc](../../../components/pxadb/pxadb_jpeg_memory.cc)、[pxadb_jpeg_encode.cc](../../../components/pxadb/pxadb_jpeg_encode.cc) |
-| 板级选择与 O3 | [sdkconfig.defaults](../sdkconfig.defaults)、[板级 CMake](../CMakeLists.txt)、[Host CMake](../../../components/pxa/CMakeLists.txt) |
+| 大资源分配策略 | [pxa_esp_surface.c](../../../../host/esp-idf/components/pxa/src/services/pxa_esp_surface.c) 与 [PXA Kconfig](../../../../host/esp-idf/components/pxa/Kconfig) |
+| 截图 hash / 日志分帧 | [src_pxa_service.cc](../../../../host/esp-idf/components/pxadb/src_pxa_service.cc)：`Sha256Bytes`、`PxaLogVprintf` |
+| 可选 JPEG 内存适配 | [pxadb_jpeg_memory.cc](../../../../host/esp-idf/components/pxadb/pxadb_jpeg_memory.cc)、[pxadb_jpeg_encode.cc](../../../../host/esp-idf/components/pxadb/pxadb_jpeg_encode.cc) |
+| 板级选择与 O3 | [sdkconfig.defaults](../sdkconfig.defaults)、[板级 CMake](../CMakeLists.txt)、[Host CMake](../../../../host/esp-idf/components/pxa/CMakeLists.txt) |
 
 迁移建议按下面顺序推进；分块行数、核心绑定、PSRAM 阈值和栈大小都需要该板实测，不直接复制十二行配置。
 
@@ -151,8 +151,8 @@ Guest 更新、几何、编码、排队也尚无分别独立的耗时分布；�
 
 ```sh
 bash firmware/boards/sensecap-watcher/tests/test_host.sh
-bash firmware/components/pxadb/tests/test_host.sh
-PXA_TEST_SANITIZERS=1 bash firmware/components/pxa/tests/test_host.sh
+bash host/esp-idf/components/pxadb/tests/test_host.sh
+PXA_TEST_SANITIZERS=1 bash host/esp-idf/components/pxa/tests/test_host.sh
 python3 -m unittest discover -s tools/pxadb -p test_pxadb.py
 ```
 

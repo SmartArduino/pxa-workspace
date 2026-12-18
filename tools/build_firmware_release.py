@@ -365,7 +365,7 @@ def main():
     parser.add_argument('--boards', nargs='+', choices=BOARDS, default=BOARDS)
     parser.add_argument('--skip-build', action='store_true')
     parser.add_argument('--store-host-profile-release', default=store_profile_release(
-                        ROOT / 'firmware/components/pxa/src/services/pxa_store_host_profile.h'),
+                        ROOT / 'host/esp-idf/components/pxa/src/services/pxa_store_host_profile.h'),
                         help='published capability snapshot; defaults to the firmware Host profile declaration')
     parser.add_argument('--build-root', type=Path, default=ROOT / 'build/firmware')
     parser.add_argument('--idf-python', type=Path, default=Path(sys.executable))

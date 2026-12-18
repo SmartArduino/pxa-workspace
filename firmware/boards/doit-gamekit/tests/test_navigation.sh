@@ -8,7 +8,7 @@ lvgl_source="$project_dir/firmware/managed_components/lvgl__lvgl"
 test_output="${PXA_TEST_OUTPUT_ROOT:-$project_dir/local/artifacts/gamekit-navigation/$(date +%Y%m%d-%H%M%S)}"
 lvgl_build="$test_output/lvgl-navigation-asan"
 cmake -S "$lvgl_source" -B "$lvgl_build" -DCMAKE_BUILD_TYPE=Debug \
-    -DLV_BUILD_CONF_PATH="$project_dir/firmware/components/pxa_integration/tests/lv_conf_overlay.h" \
+    -DLV_BUILD_CONF_PATH="$project_dir/host/esp-idf/components/pxa_product/tests/lv_conf_overlay.h" \
     -DCONFIG_LV_BUILD_DEMOS=OFF -DCONFIG_LV_BUILD_EXAMPLES=OFF \
     -DCONFIG_LV_USE_THORVG=OFF -DCONFIG_LV_USE_SDL=ON \
     -DCONFIG_LV_USE_FREETYPE=ON -DLV_BUILD_INSTALL=OFF \
@@ -20,11 +20,12 @@ test_build="$test_output/doit-gamekit"
 mkdir -p "$test_build"
 read -ra libraries <<< "$(pkg-config --libs sdl2 freetype2)"
 shared_includes=(-I"$project_dir/firmware/components/pxa_board_common/include"
+    -I"$project_dir/host/esp-idf/components/pxa_product/include"
     -I"$project_dir/deps/pxa-system/libpxa/include"
     -I"$project_dir/deps/pxa-system/libpxa/adapters/include")
 navigation_flags=(-std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations
     -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -DLV_KCONFIG_IGNORE
-    "-DLV_CONF_PATH=\"$project_dir/firmware/components/pxa_integration/tests/lv_conf_overlay.h\""
+    "-DLV_CONF_PATH=\"$project_dir/host/esp-idf/components/pxa_product/tests/lv_conf_overlay.h\""
     -I"$lvgl_source" -I"$lvgl_source/include" "${shared_includes[@]}")
 for test in navigation refresh; do
     "${CXX:-clang++}" "${navigation_flags[@]}" -I"$test_dir/../include" \
@@ -45,7 +46,7 @@ done
 ime_source="$project_dir/deps/pxa-system/libpxa/adapters/lvgl"
 ime_flags=(-O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations
     -fsanitize=address,undefined -fno-omit-frame-pointer -pthread -DLV_KCONFIG_IGNORE
-    "-DLV_CONF_PATH=\"$project_dir/firmware/components/pxa_integration/tests/lv_conf_overlay.h\""
+    "-DLV_CONF_PATH=\"$project_dir/host/esp-idf/components/pxa_product/tests/lv_conf_overlay.h\""
     -I"$lvgl_source" -I"$lvgl_source/include"
     "${shared_includes[@]}"
     -I"$project_dir/deps/pxa-system/libpxa/include")
@@ -59,10 +60,10 @@ done
 
 # Use the actual firmware dialog constructors with each board's input router.
 dialog_flags=("${ime_flags[@]}" -ffunction-sections -fdata-sections
-    -I"$project_dir/firmware/components/pxa/tests/esp_stubs"
-    -I"$project_dir/firmware/components/pxa/include"
-    -I"$project_dir/firmware/components/pxa/src/runtime"
-    -I"$project_dir/firmware/components/pxa/src/package"
+    -I"$project_dir/host/esp-idf/components/pxa/tests/esp_stubs"
+    -I"$project_dir/host/esp-idf/components/pxa/include"
+    -I"$project_dir/host/esp-idf/components/pxa/src/runtime"
+    -I"$project_dir/host/esp-idf/components/pxa/src/package"
     -I"$project_dir/deps/pxa-system/libpxa/runtime/include")
 "${CC:-clang}" -std=c11 "${dialog_flags[@]}" -c "$test_dir/dialog_fixture.c" -o "$test_build/dialog_fixture.o"
 for board in doit-gamekit doit-gamekit-1; do

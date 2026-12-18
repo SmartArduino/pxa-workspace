@@ -72,16 +72,16 @@ Wi-Fi 获取 IP 地址后，板子会通过 `pool.ntp.org` 校准系统时间。
 [PXA 应用交付](../../../docs/zh-CN/pxa-app-delivery.md)。
 
 `idf_component.yml` 管理本板的 CST826 触控、按键、电池估算和 FreeType。
-联网与配网由共享组件 [pxa_wifi](../../components/pxa_wifi/include/pxa_wifi/manager.h) 提供。
+联网与配网由共享组件 [pxa_wifi](../../../host/esp-idf/components/pxa_wifi/include/pxa_wifi/manager.h) 提供。
 跨板的 LVGL、LVGL port 与 LittleFS 依赖保留在
-`firmware/main/idf_component.yml`。
+`host/esp-idf/components/pxa_product/idf_component.yml`。
 
 `src/pai_touch_board_port.cc` 是唯一的 PXA 集成 sidecar：它将既有硬件对象映射为
 `pxa_board_port_t`。`parallel_sw_rotation_flush.h` 继续拥有 PXA 直接帧提交和 SPI DMA
 热路径，不会被通用层复制或转发。
 
-component 在 `include/pxa_board.h` 中导出
-`pxa_board_register_selected()`；`main` 使用该稳定名称，而不包含 pai-touch 专用头文件。
+板级组件实现 `pxa_board_common/selected.h` 声明的 `pxa_board_selected()`，
+整机入口在启动时绑定返回的硬件描述符。
 
 ## GC2145 摄像头
 

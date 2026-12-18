@@ -93,8 +93,9 @@ Use your actual serial port. Add `--watch` to rebuild and restart after changes.
 ## Repository layout
 
 ```text
-host/esp-idf/      Shared Host APIs, component inventory and consumer example
-firmware/          ESP-IDF product, board drivers and Host implementation
+host/esp-idf/      Host, ports, manager, reference desktop entry and standalone example
+host/simulator/    Product SDL simulator Host library and tests
+firmware/          Official product entry, board configurations and hardware drivers
 simulator/         Desktop display and input profiles
 factory/           Board-specific factory presets
 extensions/        Product extension services
@@ -110,7 +111,7 @@ local/             Local app checkout, overrides and generated output
 - [Workspace layout and workflow](docs/workspace-layout.md)
 - [App packaging, installation and factory delivery](docs/pxa-app-delivery.md)
 - [Simulator and display profiles](simulator/README.md)
-- [New board template](templates/board/README.md) · [Existing firmware adapter](templates/legacy-board-adapter/README.md)
+- [New board template](templates/board/README.md) · [Existing LVGL product](host/esp-idf/examples/consumer/)
 - [Cross-platform tools](tools/portable/README.en.md) · [Native Windows builds](tools/portable/windows/README.md)
 
 For bugs or suggestions, use the [issue templates](https://github.com/SmartArduino/pxa-workspace/issues/new/choose) in Chinese or English. Include your board, firmware version and reproduction steps.

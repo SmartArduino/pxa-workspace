@@ -38,7 +38,7 @@ def check(build, mode):
             paths[path.relative_to(sdk).as_posix()] += 1
     require(paths, "No archived SDK sources compiled")
     require(not any(count != 1 for count in paths.values()), "SDK source compiled more than once")
-    require(not any(p.startswith("firmware/boards/") for p in paths), "Official board in SDK")
+    require(not (sdk / "firmware").exists(), "SDK must not contain the official firmware tree")
     manager = "host/esp-idf/components/pxa_embed/manager.c"
     require((manager in paths) == (mode == "EMBED"), "Unexpected manager selection")
     flags = (build / "build.ninja").read_text()
@@ -49,7 +49,7 @@ def check(build, mode):
     listing = subprocess.check_output([nm, "--defined-only", build / description["app_elf"]], text=True)
     symbols = {line.split()[-1] for line in listing.splitlines() if line.strip()}
     if mode == "PRODUCT":
-        required = {"pxa_product_start", "pxsys_reference_lvgl_create", "pxa_board_register"}
+        required = {"pxa_product_start", "pxsys_reference_lvgl_create", "pxa_port_register"}
     else:
         required = {"pxa_embed_start"}
         if mode == "EMBED":
@@ -57,7 +57,7 @@ def check(build, mode):
         forbidden = ("pxsys_reference_", "pxa_bluetooth_", "pxadb_", "pxa_product_", "pxa_board_")
         linked = sorted(s for s in symbols if s.startswith(forbidden))
         require(not linked, f"Unexpected Product symbols: {linked[:10]}")
-        excluded = ("pxa_system_reference_ui", "pxa_bluetooth", "pxadb", "pxa_board_api", "pxa_integration")
+        excluded = ("pxa_system_reference_ui", "pxa_bluetooth", "pxadb", "pxa_product")
         require(not any(f"/{component}/" in path for component in excluded for path in paths),
                 "Unexpected Product component compiled")
     require(required <= symbols, f"Missing symbols: {required - symbols}")

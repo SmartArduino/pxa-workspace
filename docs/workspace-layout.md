@@ -6,10 +6,11 @@ The workspace groups code by responsibility.
 
 | Path | Owns | Does not own |
 | --- | --- | --- |
-| `host/esp-idf/` | Shared Host APIs, component inventory, example and tests | Physical device initialization |
+| `host/esp-idf/` | ESP Host, ports, product services, PXADB, examples and tests | Physical device initialization |
 | `deps/pxa-system/` | Portable system, runtimes, renderers, reference UI and their IDF registration | Board drivers and product storage policy |
-| `firmware/` | ESP-IDF product, boards, drivers and pxadb service | PXA App source and factory image creation |
+| `firmware/` | Official product entry, board profiles and device drivers | PXA App source and factory image creation |
 | `factory/` | Versioned per-board factory selection and static base content | Developer-specific source paths |
+| `host/simulator/` | SDL Host target and integration tests | Product UI and fonts |
 | `simulator/` | Desktop display and input profiles | ESP-IDF drivers, DMA and physical peripherals |
 | `local/` | Private App catalog, temporary factory overlays and local artifacts | Any tracked product policy |
 
@@ -21,9 +22,9 @@ release notes. Reports enter version control only at the user's explicit request
 ## Shared Host
 
 Use `pxa_embed` for an existing LVGL product and `pxa_product` for a board running the
-reference desktop. Both use `host/esp-idf/components.json`. Public entries and the minimal
-port live in `host/esp-idf/components/`. The ESP Host, storage, bridge and board services
-remain in `firmware/components/`. Register System components under
+reference desktop. Both use `host/esp-idf/components.json`. The ESP Host, storage, bridge,
+optional services and product entry live in `host/esp-idf/components/`. Shared hardware
+helpers and board-only backends live in `firmware/components/`. Register System components under
 `deps/pxa-system/platforms/esp-idf/components/` and select the appropriate inventory group.
 See the [consumer example](../host/esp-idf/examples/consumer/).
 

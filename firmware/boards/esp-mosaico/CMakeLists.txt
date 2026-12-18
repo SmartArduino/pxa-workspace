@@ -47,7 +47,7 @@ idf_component_register(
         espressif__esp_tinyusb
         lvgl
         pxa
-        pxa_board_api
+        pxa_product
         pxa_board_common
         pxa_lvgl_memory
         pxa_system_reference_ui

@@ -10,8 +10,7 @@
 #include <esp_log.h>
 #include <nvs_flash.h>
 
-#include "pxa_board.h"
-#include "pxa_board_api.h"
+#include <pxa_board_common/selected.h>
 #include "pxa/pxa_product.h"
 #include <pxa/pxa_esp_system_font.h>
 #include <pxa/pxa_esp_security.h>
@@ -53,11 +52,6 @@ extern "C" void app_main(void) {
     if(security!=PXA_STATUS_OK)
         ESP_LOGW(kTag,"Device record authentication unavailable: %ld",long(security));
 
-    if (!pxa_board_register_selected()) {
-        ESP_LOGE(kTag, "Unable to register selected board port");
-        return;
-    }
-
 #if CONFIG_PXA_ENABLED && (CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31)
     if (!pxa_esp_video_set_backend(pxa_video_codecs_backend())) {
         ESP_LOGE(kTag, "Unable to register the PXA video backend");
@@ -72,8 +66,8 @@ extern "C" void app_main(void) {
     profile.display_scheme = PXSYS_COLOR_SCHEME_DARK;
     profile.mount_storage = true;
 
-    if (!pxa_product_start(&profile, pxa_board_current())) {
-        ESP_LOGE(kTag, "PXA integration did not start");
+    if (!pxa_product_start(&profile, pxa_board_selected())) {
+        ESP_LOGE(kTag, "PXA product did not start");
         return;
     }
 }

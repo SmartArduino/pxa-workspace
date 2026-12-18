@@ -15,7 +15,7 @@
 #if CONFIG_PXA_ENABLED
 #include <pxa/pxa_esp_surface.h>
 #include <pxa/pxa_surface_transform.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #endif
 
 #include <atomic>

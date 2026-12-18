@@ -25,7 +25,7 @@
 #include <esp_netif_sntp.h>
 #include <pxa/pxa_esp_surface.h>
 #include <pxa/pxa_host.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #include <pxsys/standard_system.h>
 #include <pxsys/reference_lvgl.h>
 #include <src/core/lv_refr_private.h>

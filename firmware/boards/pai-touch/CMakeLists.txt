@@ -53,7 +53,7 @@ idf_component_register(
         nvs_flash
         pxa
         pxadb
-        pxa_board_api
+        pxa_product
         pxa_board_common
         pxa_system_reference_ui
         pxa_system_standard)

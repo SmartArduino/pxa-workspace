@@ -4,7 +4,7 @@
 
 ESPP4-A 默认构建 BLE 支持，通过板载 AIC8800D40LS-N 的 SDIO 接口与 Wi-Fi 共用无线驱动。开机后可在「设置 → 蓝牙」或控制中心开启。让手柄进入 BLE 配对模式，在蓝牙详情页扫描，发现手柄后即可点选。显示「手柄已就绪」后，支持 PXA 手柄事件的前台游戏即可接收按键。系统记住蓝牙开关和上次就绪的手柄，重启后可自动回连。
 
-关闭蓝牙会断开手柄、清空按键并释放 NimBLE 的运行时内存。迁移旧构建配置时，使用新的 `PXA_FIRMWARE_BUILD_ROOT` 后执行 `tools/firmware.sh espp4-a build`。[手柄操作与构建配置](../../components/pxa_bluetooth/README.md)
+关闭蓝牙会断开手柄、清空按键并释放 NimBLE 的运行时内存。迁移旧构建配置时，使用新的 `PXA_FIRMWARE_BUILD_ROOT` 后执行 `tools/firmware.sh espp4-a build`。[手柄操作与构建配置](../../../host/esp-idf/components/pxa_bluetooth/README.md)
 
 SmartArduino ESPP4-A / ESP32-P4 DevKit v1.1 的 PXA 板级适配。
 硬件参数和 ST7102 初始化表来自
@@ -363,7 +363,7 @@ RGB565 颜色、对齐和相邻保护区；此检查及其计时日志默认关�
 ## 无线与许可证
 
 无线驱动随源码保存在 `vendor/p4_wireless/`，固定于上述上游提交并保持原样。
-它支持 STA 或 SoftAP，不支持 APSTA。共享的 [pxa_wifi](../../components/pxa_wifi/include/pxa_wifi/manager.h)
+它支持 STA 或 SoftAP，不支持 APSTA。共享的 [pxa_wifi](../../../host/esp-idf/components/pxa_wifi/include/pxa_wifi/manager.h)
 先停止当前模式，再启动另一模式。热点配网提交后，设备关闭热点并尝试连接目标网络。
 日常联网可直接在系统 Wi-Fi 设置中扫描和连接。
 `espp4_a_sdio.cc` 在 SDMMC 公共 API 边界为不满足当前 IDF DMA 对齐要求的

@@ -1,12 +1,10 @@
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 
 #include <pxa_board_common/display_profile.h>
-#include <pxa_board_common/register.h>
 
 #include "esp32s31_korvo_1_config.h"
 #include "esp32s31_korvo_1_hardware.h"
 #include <esp_lvgl_port.h>
-#include "pxa_board_api.h"
 
 namespace {
 Esp32S31Korvo1Hardware g_hardware;
@@ -71,8 +69,4 @@ const pxa_board_port_t kPort = {
 };
 }
 
-extern "C" bool board_esp32s31_korvo_1_register(void) {
-    return pxa_board_register(&kPort);
-}
-
-PXA_BOARD_REGISTER_SELECTED(board_esp32s31_korvo_1_register)
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

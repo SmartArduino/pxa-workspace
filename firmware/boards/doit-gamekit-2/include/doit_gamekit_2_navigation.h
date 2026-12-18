@@ -1,7 +1,7 @@
 #pragma once
 #include "doit_gamekit_2_config.h"
-#include "pxa_board_common/lvgl_key_navigation.h"
+#include "pxa/lvgl_key_navigation.h"
 
 namespace doit_gamekit_2 {
-using KeyNavigation = pxa_board_common::KeyNavigation;
+using KeyNavigation = pxa::KeyNavigation;
 }

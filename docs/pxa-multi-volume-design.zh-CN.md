@@ -4,7 +4,7 @@ Host 按已挂载文件系统管理卷，应用按能力句柄访问资源。物
 
 ## Host 卷接口
 
-`firmware/components/pxa/include/pxa/pxa_esp_storage.h` 是板驱动与 Host 的接入边界；核心模型位于 libpxa 的 `volume.h`、`install_plan.h`、`install_record.h`。
+`host/esp-idf/components/pxa/include/pxa/pxa_esp_storage.h` 是板驱动与 Host 的接入边界；核心模型位于 libpxa 的 `volume.h`、`install_plan.h`、`install_record.h`。
 
 板驱动先挂载文件系统，再调用 `pxa_esp_storage_register_volume()`，提供原生路径、设备/分区身份、名称、读写能力、最大文件大小、分配单位及容量查询回调。FAT 可使用 `pxa_esp_storage_register_fat()`。不能将同一物理设备上的不同分区注册为同一身份，也不能把枚举顺序作为身份。
 

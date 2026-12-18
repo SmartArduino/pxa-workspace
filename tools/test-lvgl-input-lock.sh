@@ -11,8 +11,8 @@ flags=(-std=c11 -O2 -pthread -D_POSIX_C_SOURCE=200809L -DLV_KCONFIG_IGNORE
     -I"$lvgl_source" -I"$lvgl_source/include")
 read -ra libraries <<< "$(pkg-config --libs sdl2 freetype2)"
 "${CC:-clang}" "${flags[@]}" \
-    "$root/firmware/components/pxa_lvgl_input/input_lock_test.c" \
-    "$root/firmware/components/pxa_lvgl_input/lvgl_serialized_input.c" \
+    "$root/host/esp-idf/components/pxa_lvgl_input/input_lock_test.c" \
+    "$root/host/esp-idf/components/pxa_lvgl_input/lvgl_serialized_input.c" \
     "$lvgl_library" "${libraries[@]}" -lm -Wl,--wrap=lv_indev_read \
     -o "$test_dir/input-lock"
 "$test_dir/input-lock"

@@ -18,7 +18,7 @@ endif()
 idf_component_register(SRCS "app_main.cc"
     INCLUDE_DIRS "."
     REQUIRES ${pxa_board_component} pxa_product pxadb
-    PRIV_REQUIRES nvs_flash ${video_dependency} ${storage_probe_dependency})
+    PRIV_REQUIRES pxa_board_common nvs_flash ${video_dependency} ${storage_probe_dependency})
 if(pxa_board_component STREQUAL "esp32s31-korvo-1")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_KORVO_CHECK_FLASH_READ=1)
 endif()

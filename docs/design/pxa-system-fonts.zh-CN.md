@@ -21,7 +21,7 @@ GameKit 启动时明确选择已挂载的 SD 卷，系统字体使用卷内固�
 普通 PXADB 写入禁止固定系统目录及其祖先的破坏操作，比较时处理 FAT 大小写，
 并拒绝尾随点、空格和短文件名别名。Guest 的 SD 授权仍为只读。
 
-`firmware/components/pxa/tests/test_system_font.py` 在 ASan/UBSan 下执行实际迁移源码，
+`host/esp-idf/components/pxa/tests/test_system_font.py` 在 ASan/UBSan 下执行实际迁移源码，
 覆盖相同文件、SD 单副本重启、损坏哈希、保留内部副本、同步/发布失败、缺卡和自定义
 字体保护。原生路径策略另有边界测试。
 

@@ -12,13 +12,13 @@ ESP-IDF component。
 - `sdkconfig.defaults` 与 `partitions.csv` 定义板级构建和分区布局。其中应定义一个
   `data/littlefs` PXA 数据分区，并在 `CONFIG_PXA_STORAGE_PARTITION_LABEL` 中写入完全
   一致的标签，同时配置绝对路径 `CONFIG_PXA_MOUNT_POINT`。
-- `include/pxa_board.h` 导出 `pxa_board_register_selected()`。
+- 引入 `<pxa_board_common/selected.h>`，实现 `pxa_board_selected()` 并返回静态端口描述符。
 - `src/` 存放驱动以及 `pxa_board_port_t` 的实现。
 
 除非每个支持的板子都需要，否则不要把板级依赖加入
-`firmware/main/idf_component.yml`。
+`host/esp-idf/components/pxa_product/idf_component.yml`。
 
-系统时间由 [pxa_system_clock](../../firmware/components/pxa_system_clock/README.md)
+系统时间由 [pxa_system_clock](../../host/esp-idf/components/pxa_system_clock/README.md)
 提供默认走时和关机恢复。板卡的初始及周期状态调用
 `pxa_system_clock_update_status()`；断电、关闭 RTC 总线或进入深睡前调用
 `pxa_system_clock_save()`，软件重启自动保存。外置 RTC、芯片 RTC 或协处理器可以在

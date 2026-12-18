@@ -6,7 +6,7 @@ build_dir=${PXA_TEST_ARTIFACT_DIR:-"$root/local/artifacts/mosaico-peripherals/$(
 mkdir -p "$build_dir"
 flags=(-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -g)
 includes=(-I"$root/firmware/components/pxa_board_common/include" -I"$source_dir/peripheral_stubs" -I"$source_dir/../include"
-  -I"$root/firmware/components/pxa/include" -I"$root/deps/pxa-system/libpxa/include"
+  -I"$root/host/esp-idf/components/pxa/include" -I"$root/deps/pxa-system/libpxa/include"
   -I"$root/deps/pxa-system/system/core/include" -I"$root/deps/pxa-system/system/standard/include"
   -I"$root/deps/pxa-system/system/runtimes/native/include"
   -I"$source_dir/../vendor/bmi270" -I"$source_dir/../vendor/bmm150")
@@ -14,7 +14,7 @@ for file in bmi270/bmi2 bmi270/bmi270 bmm150/bmm150; do
   "${CC:-cc}" -std=c99 "${flags[@]}" "${includes[@]}" -c "$source_dir/../vendor/$file.c" -o "$build_dir/$(basename "$file").o"
 done
 "${CC:-cc}" -std=c99 "${flags[@]}" "${includes[@]}" -c \
-  "$root/firmware/components/pxa/src/services/pxa_esp_sensor.c" -o "$build_dir/provider.o"
+  "$root/host/esp-idf/components/pxa/src/services/pxa_esp_sensor.c" -o "$build_dir/provider.o"
 "${CXX:-c++}" -std=c++17 "${flags[@]}" "${includes[@]}" "$source_dir/sensors_test.cc" \
   "$build_dir/bmi2.o" "$build_dir/bmi270.o" "$build_dir/bmm150.o" "$build_dir/provider.o" -o "$build_dir/sensors"
 "$build_dir/sensors"

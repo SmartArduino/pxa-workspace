@@ -31,7 +31,7 @@ python3 tools/pxadb/pxadb.py logcat --port "$port" --baud 2000000 --dump > "$out
 
 - `info` 用于对照版本、ELF 指纹和 Guest 状态。它也可能刷新 LittleFS 空间统计，放在计时区间之外。应用列表、截图和内存详情同样单独采集。环形日志可能包含上次操作，按启动时间和当前 `BILI_STREAM` 划定区间。
 - `perf` 是单次读取。连续测量可用[同一个 PXADB 连接](../../../../tools/pxadb/pxadb.py)订阅日志并每秒请求 `PERF FPS`，避免每次重新握手。按单调时钟记下返回时刻，遇到超时保留缺口。读数为零与查询失败要分开。测稳态时关闭悬浮层，另外记录暂停、定位、重新缓冲和菜单操作。
-- `memory` 返回堆快照。`heap.sram_free` 是当前片内空闲量，`heap.sram_largest` 是同类内存的最大连续块，两者都没有限定 DMA 能力。`heap.sram_min` 默认包含从开机到现在的低点，可能来自安装或截图。启用 `CONFIG_PXADB_TEST_CONTROL` 时，可在同一连接上发送协议请求 `MEMORY START`，完成一项操作后发送 `MEMORY STOP`，从后者的 `scope=heap` 数据帧读取区间最低值。只在启动监测成功后配对停止，异常退出路径也要执行。两条请求是[固件协议](../../../components/pxadb/src_pxa_service.cc)命令，命令行的 `memory` 只读快照。
+- `memory` 返回堆快照。`heap.sram_free` 是当前片内空闲量，`heap.sram_largest` 是同类内存的最大连续块，两者都没有限定 DMA 能力。`heap.sram_min` 默认包含从开机到现在的低点，可能来自安装或截图。启用 `CONFIG_PXADB_TEST_CONTROL` 时，可在同一连接上发送协议请求 `MEMORY START`，完成一项操作后发送 `MEMORY STOP`，从后者的 `scope=heap` 数据帧读取区间最低值。只在启动监测成功后配对停止，异常退出路径也要执行。两条请求是[固件协议](../../../../host/esp-idf/components/pxadb/src_pxa_service.cc)命令，命令行的 `memory` 只读快照。
 - 对照组和改动组使用同一固件配置、同一 AOT 架构、资源包、场景和采样窗口，每轮只替换待比较的因素。不要把不同网络状况或不同片段的单轮差异归因于某个参数。无法长时间维持目标帧率时，一同报告低帧区间、音画差和声音停顿。
 
 ## 直通显示和界面休眠
@@ -50,7 +50,7 @@ python3 tools/pxadb/pxadb.py logcat --port "$port" --baud 2000000 --dump > "$out
 | 电量、网络和音量发布 | 1 s | 保持 1 s，独立于画面提交 |
 | LVGL 定时器 | 依照下次到期时间，最长等待 10 ms | 连续安静 48 ms 后将后台处理间隔限制在 32–100 ms，新事件可提前唤醒 |
 
-[PXA Host](../../../components/pxa/src/runtime/pxa_esp_host.c) 的维护时钟与板级输入采样分开。应用运行期间每 100 ms 处理生命周期和租约，每秒处理一轮常规维护。传感器订阅或外设待处理期间，复用应用的单次定时器安排 5 ms 轮询，迟到时合并处理。触摸按下和抬起立即通知运行线程，连续移动按 16 ms 间隔合并。若有待发送的移动事件，运行线程只睡到最近的发送期限，避免依赖维护时钟唤醒。
+[PXA Host](../../../../host/esp-idf/components/pxa/src/runtime/pxa_esp_host.c) 的维护时钟与板级输入采样分开。应用运行期间每 100 ms 处理生命周期和租约，每秒处理一轮常规维护。传感器订阅或外设待处理期间，复用应用的单次定时器安排 5 ms 轮询，迟到时合并处理。触摸按下和抬起立即通知运行线程，连续移动按 16 ms 间隔合并。若有待发送的移动事件，运行线程只睡到最近的发送期限，避免依赖维护时钟唤醒。
 
 按键和连接状态有变化时立即提交，失败后继续重试。状态不变时，按住按键每 50 ms 重发，空闲每 250 ms 重发。这样在新应用订阅后仍能恢复完整状态，同时减少重复命令对运行队列的占用。
 
@@ -62,7 +62,7 @@ FT6336U 的 I²C 读取和交帧共用显示任务。一次读取超时就可能
 
 Guest 回调由核 1 的 `pxa_runtime` 串行执行。切换到 AOT 只改变执行方式。[运行时导入检查](../../../../deps/pxa-system/libpxa/adapters/wamr/pxa_wamr_engine.c)只接受 PXA Core 和声明过的 WASI 功能，即使 WAMR 本身编入了 pthread 和共享内存，应用也不能自行创建 pthread 或 WASI 线程。
 
-游戏可以将连续的填充和贴图操作合并成一次 [RGB565 批处理](../../../../deps/pxa-system/sdk/guest-c/include/pxa_game_render_rgb565.h)。[Host 光栅实现](../../../components/pxa/src/services/pxa_esp_surface.c)在启用并行渲染、批次达到 2048 像素且可安全分区时，能把一部分计算交给另一颗核。调用返回前两部分都要完成，借用的 Guest 缓冲区不能留到下一次调用。小批次或不满足分区条件时走单核。
+游戏可以将连续的填充和贴图操作合并成一次 [RGB565 批处理](../../../../deps/pxa-system/sdk/guest-c/include/pxa_game_render_rgb565.h)。[Host 光栅实现](../../../../host/esp-idf/components/pxa/src/services/pxa_esp_surface.c)在启用并行渲染、批次达到 2048 像素且可安全分区时，能把一部分计算交给另一颗核。调用返回前两部分都要完成，借用的 Guest 缓冲区不能留到下一次调用。小批次或不满足分区条件时走单核。
 
 音视频适合异步提交。Guest 管理时间戳，Host 处理 H.264、AAC 和显示。在 GameKit 2 上，H.264 前端运行在核 0，图像重建运行在核 1。使用 [视频接口](../../../../deps/pxa-system/sdk/guest-c/include/pxa_video.h) 时要注意三点。
 
@@ -92,7 +92,7 @@ Guest 回调由核 1 的 `pxa_runtime` 串行执行。切换到 AOT 只改变执
 
 ## 看门狗与 LCD 恢复
 
-PXA 的 [Kconfig](../../../components/pxa/Kconfig) 默认使用 `CONFIG_PXA_CALL_TIMEOUT_MS=30000` 和 `CONFIG_PXA_WATCHDOG_PERIOD_MS=2000`。各板继承默认值。已有构建目录可能保留旧的显式配置，检查实际生成的 `sdkconfig.h`。应用运行时的检查频率由原来每秒 20 次降到每两秒 1 次，不能据此推算整机 CPU 提升。
+PXA 的 [Kconfig](../../../../host/esp-idf/components/pxa/Kconfig) 默认使用 `CONFIG_PXA_CALL_TIMEOUT_MS=30000` 和 `CONFIG_PXA_WATCHDOG_PERIOD_MS=2000`。各板继承默认值。已有构建目录可能保留旧的显式配置，检查实际生成的 `sdkconfig.h`。应用运行时的检查频率由原来每秒 20 次降到每两秒 1 次，不能据此推算整机 CPU 提升。
 
 从受监控回调设置期限起，通常在 30–32 秒发现超时，任务调度拥塞还会增加延迟。选择等待会重新设置期限。部分阻塞式 Host 调用会暂停或重设期限，界面停在同一张图上的时间不能直接替代这个计时。输入法启动具有单独的 15 秒期限，共享检查间隔。通过 PXADB 的 `INFO` 查看 `guest_watchdog`、`guest_maintenance`，并核对 `elf_sha256`。空桌面无需一直轮询 Guest。
 
@@ -112,5 +112,5 @@ ESP 任务看门狗独立运行，本板保留 5 秒配置。若出现 `task_wdt
 
 - 对同一段网络视频固定清晰度、音轨、倍速和控件状态，至少两轮从头播放。把网络打开时间、首帧、稳态、定位后恢复分开。记录低帧率区间、最大音画差和混音器停顿。短于采样周期的断音需要实际听测或 I2S 采集。
 - 对游戏固定存档或场景，分别测试无覆盖、打开音量条、切换指针、唤起最近任务、返回桌面。检查释放键、长按、手柄接管、触摸抬起和首次合成帧。调优后如果空闲 CPU 增加而音频变差，优先回查唤醒延迟和队列水位。
-- 板级回归运行 [GameKit 2 测试](../tests/test_host.sh)、[PXA 适配层测试](../../../components/pxa/tests/test_host.sh) 和 [PXADB 测试](../../../components/pxadb/tests/test_host.sh)。交付包按目标单独签名，确认 S31 只含对应 AOT。刷机前正常退出前台应用，确认分区表和固件大小，刷机后比对应用身份、版本和固件指纹。
+- 板级回归运行 [GameKit 2 测试](../tests/test_host.sh)、[PXA 适配层测试](../../../../host/esp-idf/components/pxa/tests/test_host.sh) 和 [PXADB 测试](../../../../host/esp-idf/components/pxadb/tests/test_host.sh)。交付包按目标单独签名，确认 S31 只含对应 AOT。刷机前正常退出前台应用，确认分区表和固件大小，刷机后比对应用身份、版本和固件指纹。
 - 应用列表与图标的分阶段验证见[开机扫描与图标缓存](launcher-cache.md)。正式说明记录机制、约束和复测方法，逐轮日志与采样保存在仓库忽略的本地产物目录。

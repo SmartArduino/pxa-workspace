@@ -206,13 +206,6 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
                                 if not path.startswith("deps/pxa-system/")]
         export_git(workspace, root, [*workspace_components, *exports["workspace"],
                                      ":(exclude,glob)**/tests/**"])
-        # Official boards resolve this through main. Move only the manifest
-        # into the archived product entry so an embedded project never needs
-        # esp_lvgl_port and existing board dependency locks stay valid.
-        export_git(workspace, root, ["firmware/main/idf_component.yml"])
-        (root / "firmware/main/idf_component.yml").rename(
-            root / "host/esp-idf/components/pxa_product/idf_component.yml")
-        (root / "firmware/main").rmdir()
         system_dest = root / "deps/pxa-system"
         system_dest.mkdir(parents=True)
         # Guest apps and their development signing keys never enter Host SDKs.
@@ -225,7 +218,7 @@ def package(workspace: Path, system: Path, output: Path, revision: int) -> tuple
             export_git(system / name, nested, paths)
         if component_paths(root, system_dest) != components:
             raise ValueError("Archived SDK component inventory differs from workspace")
-        header = root / "firmware/components/pxa/include/pxa/host_sdk_version.h"
+        header = root / "host/esp-idf/components/pxa/include/pxa/host_sdk_version.h"
         header.write_text(f'#pragma once\n#define PXA_HOST_SDK_PXA_VERSION "{version}"\n#define PXA_HOST_SDK_VERSION "{kit_version}"\n'
                           f'#define PXA_HOST_SDK_SYSTEM_COMMIT "{system_commit}"\n'
                           f'#define PXA_HOST_SDK_WORKSPACE_COMMIT "{workspace_commit}"\n')

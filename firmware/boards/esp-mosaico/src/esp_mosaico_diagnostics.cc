@@ -5,7 +5,7 @@
 #include <cstring>
 #include <esp_lv_adapter.h>
 #include <esp_timer.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #include <pxa/pxa_host.h>
 
 bool EspMosaicoHardware::RouteInjectedPointerDown() {

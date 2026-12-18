@@ -96,6 +96,10 @@ idf_build_set_property(DEPENDENCIES_LOCK "dependencies.lock.${PXA_BOARD}")
 # relying on the top-level PXA_BOARD cache variable in that process.
 idf_build_set_property(PXA_BOARD_COMPONENT "${PXA_BOARD_COMPONENT}")
 idf_build_set_property(PXA_BOARD_ID "${PXA_BOARD}")
+foreach(option IN ITEMS SYSTEM_FONT THUMBNAIL_BYTES RUNTIME_BEFORE_PXADB BT_NAME BT_P4_WIRELESS
+                        COPY_PIXELS COPY_ROWS NET_TASK_PRIORITY SURFACE_ZERO_SLICE_BYTES)
+    idf_build_set_property(PXA_${option} "${PXA_BOARD_${option}}")
+endforeach()
 idf_build_set_property(PXA_HOST_FEATURES "${PXA_BOARD_HOST_FEATURES}")
 idf_build_set_property(PXA_GAMEKIT2_LARGE_APP "${PXA_GAMEKIT2_LARGE_APP}")
 if(pxa_esp_openh264_dir)
@@ -108,10 +112,6 @@ idf_build_set_property(PXA_ENABLE_VOICE_TRIGGER "${PXA_ENABLE_VOICE_TRIGGER}")
 idf_build_set_property(PXA_ENABLE_PERIPHERALS "${PXA_BOARD_ENABLE_PERIPHERALS}")
 idf_build_set_property(PXA_WIFI_LOCATION_ENABLED "${PXA_ENABLE_WIFI_LOCATION}")
 idf_build_set_property(MINIMAL_BUILD ON)
-# The generic ESP PXA host has no app_pages dependency. Legacy products can
-# provide their own compatibility component without changing this project.
-idf_build_set_property(PXA_ENABLE_APP_PAGES_COMPAT OFF)
-
 project(pxa_esp_platform)
 if(PXA_BOARD STREQUAL "doit-gamekit-2")
     pxa_gamekit2_check_build_profile()

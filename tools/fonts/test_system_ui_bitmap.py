@@ -7,8 +7,8 @@ from build_system_ui_bitmap import COMPONENT, p4_ui_characters
 
 class SystemUiBitmapTest(unittest.TestCase):
     def test_every_role_has_pixels_for_every_fixed_character(self):
-        source = (COMPONENT / "system_ui_font_data_p4.inc").read_text()
-        pixels = (COMPONENT / "system_ui_glyphs_p4.bin").read_bytes()
+        source = (COMPONENT / "fonts/system_ui_font_data_p4.inc").read_text()
+        pixels = (COMPONENT / "fonts/system_ui_glyphs_p4.bin").read_bytes()
         required = set(p4_ui_characters())
         self.assertTrue(set(map(ord, "繁體￥键盘空格分词下一页上滑解锁")) <= required)
         # Candidate dictionaries stay independent of the firmware UI repertoire.

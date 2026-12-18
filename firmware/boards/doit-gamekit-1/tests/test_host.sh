@@ -16,5 +16,5 @@ done
     "$test_dir/battery_test.cc" "$test_dir/../src/doit_gamekit_1_battery.cc" \
     -o "$test_build/battery_test"
 "$test_build/battery_test"
-python3 "$project_dir/firmware/components/pxa_integration/tests/test_wifi_preferences.py"
+python3 "$project_dir/host/esp-idf/components/pxa_product/tests/test_wifi_preferences.py"
 echo "DOIT GameKit 1 input, touch, native portrait wire and battery tests passed"

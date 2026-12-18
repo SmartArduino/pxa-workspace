@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 #include "doit_s31_panel.h"
 #include "doit_s31_audio.h"
 #include "doit_s31_camera.h"
@@ -31,7 +31,6 @@
 #include <esp_wifi.h>
 #include <pxa/display_rotation.h>
 #include <pxa/pxa_host.h>
-#include <pxa_board_api.h>
 #include <pxa_board_common/boot_screen.h>
 #include <pxa_board_common/ledc_backlight.h>
 #include <pxa_board_common/sd_volume.h>
@@ -1137,4 +1136,4 @@ const pxa_board_port_t port = {
 }
 void doit_s31::DeferControl() { board.DeferControl(); }
 
-extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&port); }
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &port; }

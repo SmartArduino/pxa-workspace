@@ -24,7 +24,7 @@ run_logged core-configure cmake -S "$pxa_root/libpxa" -B "$test_root/core" \
     -DCMAKE_C_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g'
 run_logged core-build cmake --build "$test_root/core" -j "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 run_logged core-test ctest --test-dir "$test_root/core" --output-on-failure
-run_logged esp-host-test env PXA_TEST_SANITIZERS=1 bash "$project_root/firmware/components/pxa/tests/test_host.sh"
+run_logged esp-host-test env PXA_TEST_SANITIZERS=1 bash "$project_root/host/esp-idf/components/pxa/tests/test_host.sh"
 run_logged board-common-test bash "$project_root/firmware/components/pxa_board_common/tests/test_host.sh"
 run_logged korvo-touch-test bash "$project_root/firmware/boards/esp32s31-korvo-1/tests/test_host.sh"
 run_logged pxadb-input-test bash "$project_root/tools/test-pxadb-input.sh"

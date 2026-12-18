@@ -18,7 +18,7 @@ for orientation in portrait landscape; do
     "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
         -fsanitize=address,undefined -fno-omit-frame-pointer \
         -I"$test_build/$orientation" -I"$test_dir/../include" \
-        -I"$project_dir/firmware/components/pxa/include" \
+        -I"$project_dir/host/esp-idf/components/pxa/include" \
         -I"$project_dir/firmware/components/pxa_board_common/include" \
         -I"$project_dir/deps/pxa-system/libpxa/include" \
         "$test_dir/surface_test.cc" "$test_dir/../src/epdiy_surface.cc" \

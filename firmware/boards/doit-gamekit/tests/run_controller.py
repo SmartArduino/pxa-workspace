@@ -173,7 +173,7 @@ def main():
     source = (BOARD / "src/doit_gamekit_board.cc").read_text()
     begin = source.index("void Gamekit::ReportController(")
     end = source.index("\nbool Gamekit::ConfigureDiagnostics()", begin)
-    service = (BOARD.parents[1] / "components/pxadb/src_pxa_service.cc").read_text()
+    service = (BOARD.parents[2] / "host/esp-idf/components/pxadb/src_pxa_service.cc").read_text()
     ack_begin = service.index("void SendInputAck(")
     ack_end = service.index("\nbool QueueInput(", ack_begin)
     with tempfile.TemporaryDirectory(prefix="gamekit-controller-") as tmp:

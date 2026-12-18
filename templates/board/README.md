@@ -13,13 +13,13 @@ Keep the board component self-contained:
   flash layout. Define one `data/littlefs` PXA storage partition and set its
   exact label in `CONFIG_PXA_STORAGE_PARTITION_LABEL`, together with an
   absolute `CONFIG_PXA_MOUNT_POINT`.
-- `include/pxa_board.h` exports `pxa_board_register_selected()`.
+- Include `<pxa_board_common/selected.h>` and return a static descriptor from `pxa_board_selected()`.
 - `src/` contains drivers and the `pxa_board_port_t` implementation.
 
-Do not add a board's dependencies to `firmware/main/idf_component.yml` unless every
+Do not add a board's dependencies to `host/esp-idf/components/pxa_product/idf_component.yml` unless every
 supported board needs them.
 
-[pxa_system_clock](../../firmware/components/pxa_system_clock/README.md) supplies
+[pxa_system_clock](../../host/esp-idf/components/pxa_system_clock/README.md) supplies
 a ticking default time and restores the time saved at shutdown. Call
 `pxa_system_clock_update_status()` for initial and periodic status, and
 `pxa_system_clock_save()` before cutting power, disabling RTC buses or entering

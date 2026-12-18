@@ -1,7 +1,6 @@
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 
 #include "esp_mosaico_hardware.h"
-#include "pxa_board_api.h"
 #include <esp_lv_adapter.h>
 
 namespace {
@@ -90,6 +89,4 @@ const pxa_board_port_t kPort = {
 
 }
 
-extern "C" bool pxa_board_register_selected(void) {
-    return pxa_board_register(&kPort);
-}
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

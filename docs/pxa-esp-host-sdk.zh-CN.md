@@ -2,7 +2,7 @@
 
 这是固件集成包。开发 PXA App 使用 Guest DevKit；让现有固件运行 App 使用本包。
 包内含固定的 libpxa、PXA System、WAMR、PageManager、ESP Host、系统桥接、
-LVGL 输入同步、渲染辅助、通用板级 API、时钟服务和 PXADB。它不包含板级驱动、产品主程序、旧应用或开发私钥。
+LVGL 输入同步、渲染辅助、整机端口、时钟服务和 PXADB。它不包含板级驱动、产品主程序、旧应用或开发私钥。
 
 ## 固件依赖与产品边界
 
@@ -56,8 +56,7 @@ project(my_product)
 `host/esp-idf/examples/consumer/main/idf_component.yml` 及 `sdkconfig.defaults`
 核对已有依赖和配置。开启 PXA、LVGL 9 的 FreeRTOS 锁、FreeType 和所需字体。
 使用项目自己的分区表、显示和内存参数。产品已有 LZ4 组件时可在导入前设
-`PXA_HOST_SDK_EXTERNAL_LZ4=ON`。旧系统仍可直接引入 `cmake/pxa_host_sdk.cmake`
-并调用 `pxa_host_sdk_configure()`，已有 `app_pages` 工程保留原后端设置。
+`PXA_HOST_SDK_EXTERNAL_LZ4=ON`。导入脚本先校验完整归档内容，再加载组件清单。
 
 ## 嵌入现有 LVGL 页面
 
@@ -160,6 +159,7 @@ idf.py -C /path/to/my-product -DIDF_TARGET=esp32s3 -DEXAMPLE_MODE=EMBED build
 | `ENCODED_AUDIO`、`BUFFERED_PCM` | 内置输出需要解码器，或需要 24 个 PCM 包槽位 |
 | `RASTER_IRAM`、`OPTIMIZE_RASTER`、`OPTIMIZE_WAMR_CALLS`、`RENDER_PGO` | 板上有对应 IRAM 预算或已验证的性能构建配置 |
 | `ALPHA_CANVAS_REFRESH`、`IME_SYSTEM_FONTS` | 显示后端要求刷新透明画布，或输入法使用系统字体 |
+| `LARGE_PPA_FILL`、`COMPACT_PXADB` | 已验证大面积 PPA 填充，或需要压缩调试服务的代码体积 |
 | `HTTP_REUSE`、`COMPACT_PACKAGE_CODE` | 有 PSRAM 可复用连接，或需要缩减包管理代码体积 |
 | `LAUNCHER_CACHE`、`FACTORY_FONT_STAMP` | 产品有启动器缓存或预置字体校验记录，须配合相应存储布局 |
 
@@ -174,7 +174,6 @@ idf.py -C /path/to/my-product -DIDF_TARGET=esp32s3 -DEXAMPLE_MODE=EMBED build
 `pxa_host_interaction_register_with_viewport` 提供只读的当前逻辑宽高回调。回调应从
 一次旋转状态采样写出完整的非零宽高，支持并发查询，不改变屏幕或启动应用；查询
 失败、只写一个维度或写零值时，本次描述返回未知。传空回调沿用描述中的固定尺寸。
-旧描述结构与固定尺寸注册接口保持兼容；使用新入口前须更新包含它的 Host 集成包。
 
 ## 音频所有权
 
@@ -214,17 +213,18 @@ C/C++ 应用、显示输入/系统弹窗、前后台/重复启动、原生媒体
 不支持 `%llu`，除了统计错误还会使后续 `%s` 错读参数，在截图时触发崩溃。
 组件配置会拒绝这种组合。保留完整格式支持，不以这项代码体积节省换取功能风险。
 
-`paixueji_nertc_demo_new` 是保留旧桌面与共享 GMF 音频的消费示例。
-已有产品模拟器可以逐步把直接编译 `pxa_c_host.c` 的方式替换为
-`pxa::simulator_host`。产品仍提供自己的 App Pages、字体、LVGL 与平台依赖。
-详见[产品模拟器接入](../tools/host-sdk/simulator/README.md)。旧入口在已知消费项目完成迁移前保留。
+## 迁移已有接入
 
-## 0.3.0 集成修订
+本次调整改变了构建入口和源码目录。升级时同时替换锁、归档和产品保存的
+`cmake/pxa.cmake`，并使用新的构建目录。需要回滚时一并恢复这三项。
 
-Host SDK 基于已提交的 PXA 0.3.0 / Core 2。产品可选择 `app_pages`
-后端，并关闭 `PXA_HOST_SDK_BUILTIN_AUDIO`，复用已有原生音频管线。
-独立固件仍默认使用自带输出模块。离线包通过已校验的清单应用 WAMR
-补丁，补丁输出只写入构建目录，不需要 Git 元数据，也不修改 SDK。
+- 移除旧 IDF 聚合目录、手写的组件列表和旧的 Host 配置调用，按上文的
+  `pxa_sdk_import()` 与 `pxa_sdk_configure()` 顺序接入。
+- 已有页面选择 EMBED。自绘列表将目录订阅、文件选择、安装结果和返回路由接至
+  `pxa_apps_*` 与 `pxa_embed_back()`。自有音频继续使用公开的音频 sink。
+- 使用参考桌面的板卡包含 `pxa/pxa_product.h`，直接把完整的静态端口描述符传入
+  `pxa_product_start()`，不再自行注册。官方板卡的接线见工作区的 `docs/zh-CN/adding-a-board.md`。
+- 桌面产品调用 `pxa_sdk_open()` 校验锁后链接 `pxa::simulator_host`。删除原有的逐文件
+  编译列表，参考[产品模拟器接入说明](../host/simulator/README.md)。
 
-打包源必须是干净、已提交的检出目录；主工作区有改动时使用独立 worktree，
-不能把未提交的板级改动无意带入通用 SDK。
+目录迁移无需更改应用身份、挂载点和设备分区。首次使用新镜像前核对分区表。

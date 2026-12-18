@@ -1,4 +1,4 @@
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 #include "doit_gamekit_audio.h"
 #include "doit_gamekit_config.h"
 #include "doit_gamekit_input.h"
@@ -39,7 +39,6 @@
 #include <pxa/pxa_esp_storage.h>
 #include <pxa/pxa_esp_system_font.h>
 #include <diskio_sdmmc.h>
-#include <pxa_board_api.h>
 #include <pxa_board_common/ledc_backlight.h>
 #include <pxa_board_common/boot_screen.h>
 #include <pxa_board_common/lcd_render_trace.h>
@@ -565,7 +564,7 @@ void Gamekit::DrawPerformanceOverlay(uint16_t* native) {
 }
 
 bool Gamekit::InitializeSd() {
-    const auto* board=pxa_board_current();
+    const auto* board=pxa_board_selected();
     const bool primary=CONFIG_PXA_STORAGE_PARTITION_LABEL[0] &&
         (esp_littlefs_mounted(CONFIG_PXA_STORAGE_PARTITION_LABEL) ||
          (board && board->initialize_before_storage && esp_partition_find_first(
@@ -1102,4 +1101,4 @@ const pxa_board_port_t kPort = {
 };
 }
 
-extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&kPort); }
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

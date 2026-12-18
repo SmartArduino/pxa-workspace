@@ -1,5 +1,6 @@
 option(PXA_GAMEKIT2_LARGE_APP "Provision GameKit 2 with a larger app partition (moves LittleFS)" OFF)
 if(PXA_GAMEKIT2_LARGE_APP)
+    set(PXA_BOARD_SYSTEM_FONT "gamekit_2")
     list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.large-app.defaults")
 elseif(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON")
     include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/bluetooth/compact.cmake")

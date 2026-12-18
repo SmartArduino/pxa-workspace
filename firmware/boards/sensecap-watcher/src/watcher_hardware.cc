@@ -27,7 +27,7 @@
 #include <iot_knob.h>
 #include <pxa/pxa_esp_surface.h>
 #include <pxa/pxa_host.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #include <pxa_board_common/display_completion.h>
 #include <pxa_board_common/rgb_port.h>
 #include <pxa_board_common/i2c_port.h>

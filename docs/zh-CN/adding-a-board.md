@@ -3,15 +3,15 @@
 [English](../adding-a-board.md)
 
 创建 `firmware/boards/<id>/` 作为一个 ESP-IDF component，目录至少包含 `CMakeLists.txt`、
-`idf_component.yml`、`src/` 与 `include/`。实现并注册一个 `pxa_board_port_t`
+`idf_component.yml`、`src/` 与 `include/`。提供一个静态的 `pxa_board_port_t`
 实例。
 
 添加 `board.cmake`，设置 `set(PXA_BOARD_TARGET "...")` 与
 `set(PXA_BOARD_COMPONENT "...")`。`PXA_BOARD_COMPONENT` 是导出
-`pxa_board.h` 的 ESP-IDF component，通常与板子目录名相同。根工程会在 ESP-IDF
+`pxa_board_selected()` 的 ESP-IDF component，通常与板子目录名相同。根工程会在 ESP-IDF
 发现 component 前读取这些元数据，使选中的板子、工具链和依赖解析器始终使用同一目标芯片。
 
-所有板子都需要的软件包放在 `firmware/main/idf_component.yml`。显示、触控、编解码器、
+所有板子都需要的软件包放在 `host/esp-idf/components/pxa_product/idf_component.yml`。显示、触控、编解码器、
 蜂窝网络、电源等物理板级软件包，只放在 `firmware/boards/<id>/idf_component.yml`。ESP-IDF
 只会处理已选中 component 的 manifest，因此未选中板子不会进入当前依赖图。根目录
 自动生成的 `dependencies.lock.<board>` 应提交到版本控制，但绝不可手工修改。
@@ -24,11 +24,19 @@
 DMA；不要通过 `pxa_board_port_t` 复制帧，也不要通过通用 callback 逐像素、逐音频采样
 或逐 DMA chunk 转发数据。
 
-对已有产品，board port 可以是与原板级源码并列的 `legacy_board_adapter.cc`。它包装
-已有公开 API，不要求重组原驱动或业务代码。
+板级组件声明 `PRIV_REQUIRES pxa_product pxa_board_common`，包含
+`<pxa_board_common/selected.h>`，实现以下函数。描述符和回调上下文在本次开机期间
+一直有效，`struct_size` 填 `sizeof(pxa_board_port_t)`。
 
-每个板子都导出 `include/pxa_board.h` 和 `pxa_board_register_selected()`。产品 `main`
-仅调用这个稳定入口，因此通过 `-DPXA_BOARD=<id>` 选择板子时无需修改应用入口。
+```cpp
+extern "C" const pxa_board_port_t* pxa_board_selected(void) {
+    return &kPort;
+}
+```
+
+`main` 只调用一次 `pxa_product_start(&profile, pxa_board_selected())`。共用驱动的
+板型在 `board.cmake` 指定相同的组件名即可。已有 LVGL 工程可以直接使用
+[嵌入式应用管理页](../pxa-esp-host-sdk.zh-CN.md)，无需创建官方板型。
 
 在板子的 `partitions.csv` 中定义一个 `data/littlefs` 分区，再在板级
 `sdkconfig.defaults` 中设置完全一致的 `CONFIG_PXA_STORAGE_PARTITION_LABEL` 与绝对路径

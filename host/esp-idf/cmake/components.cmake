@@ -1,14 +1,13 @@
 # Used before project.cmake, both from a checkout and a verified archive.
-# IDF discovers firmware/components automatically in the official project.
 function(pxa_collect_idf_components output root system_root mode)
-    if(NOT mode MATCHES "^(EMBED|PRODUCT|LEGACY)$")
+    if(NOT mode MATCHES "^(EMBED|PRODUCT)$")
         message(FATAL_ERROR "Unknown PXA SDK mode: ${mode}")
     endif()
     set(index "${root}/host/esp-idf/components.json")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${index}")
     file(READ "${index}" inventory)
     set(groups common)
-    if(NOT mode STREQUAL "EMBED")
+    if(mode STREQUAL "PRODUCT")
         list(APPEND groups product)
     endif()
     set(names)
@@ -34,10 +33,12 @@ function(pxa_collect_idf_components output root system_root mode)
                 if(NOT EXISTS "${path}/CMakeLists.txt")
                     message(FATAL_ERROR "Missing PXA component ${name} at ${path}")
                 endif()
-                if(NOT (dir STREQUAL "firmware/components" AND
-                        "${CMAKE_SOURCE_DIR}" STREQUAL "${root}/firmware"))
-                    list(APPEND paths "${path}")
+                # A product can provide its own audited LZ4 implementation.
+                if(name STREQUAL "lz4" AND (PXA_HOST_SDK_EXTERNAL_LZ4 OR
+                        EXISTS "${CMAKE_SOURCE_DIR}/components/lz4/CMakeLists.txt"))
+                    continue()
                 endif()
+                list(APPEND paths "${path}")
             endforeach()
         endforeach()
     endforeach()

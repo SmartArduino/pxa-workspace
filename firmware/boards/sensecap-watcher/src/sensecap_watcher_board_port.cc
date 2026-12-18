@@ -1,10 +1,7 @@
-#include "board_sensecap_watcher.h"
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 
 #include <pxa_board_common/display_profile.h>
-#include <pxa_board_common/register.h>
 
-#include "pxa_board_api.h"
 #include "watcher_hardware.h"
 
 namespace {
@@ -103,8 +100,4 @@ const pxa_board_port_t kPort = {
 };
 }  // namespace
 
-extern "C" bool board_sensecap_watcher_register(void) {
-    return pxa_board_register(&kPort);
-}
-
-PXA_BOARD_REGISTER_SELECTED(board_sensecap_watcher_register)
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

@@ -23,7 +23,7 @@ if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
         message(FATAL_ERROR "PXA_ESP_OPENH264_DECODE_MODE must be FAST or MAX_SPEED")
     endif()
     idf_component_register(SRCS src/pxa_video_codecs.cc src/video_pixels.cpp src/video_pie.S
-        INCLUDE_DIRS include PRIV_INCLUDE_DIRS src "../pxa/src/services" ${video_board_linker}
+        INCLUDE_DIRS include PRIV_INCLUDE_DIRS src ${video_board_linker}
         PRIV_REQUIRES pxa esp_openh264 espressif__esp_audio_codec espressif__esp_new_jpeg
             esp_timer esp_driver_ppa ${video_jpeg_driver})
     if(video_board STREQUAL "doit-gamekit-2")
@@ -281,7 +281,6 @@ idf_component_register(SRCS src/pxa_video_codecs.cc src/video_pixels.cpp src/vid
     PRIV_INCLUDE_DIRS src "${video_overlay}" "${video_vendor}/codec/api" "${video_vendor}/codec/api/wels"
         "${video_vendor}/codec/common/inc" "${video_vendor}/codec/decoder/core/inc"
         "${video_vendor}/codec/decoder/plus/inc"
-        "../pxa/src/services"
     PRIV_REQUIRES pxa espressif__esp_audio_codec espressif__esp_new_jpeg
         esp_timer pthread esp_driver_ppa ${video_jpeg_driver})
 target_compile_options(${COMPONENT_LIB} PRIVATE -O3 -fno-strict-aliasing -Wno-error -Wno-unused-function)

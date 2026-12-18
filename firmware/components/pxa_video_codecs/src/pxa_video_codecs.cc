@@ -49,7 +49,7 @@ extern "C" void pxa_video_pack_half444(const uint8_t *,const uint8_t *,const uin
 extern "C" bool pxa_video_pack_ppa420(const uint8_t *,const uint8_t *,const uint8_t *,
     unsigned,unsigned,unsigned,unsigned,uint8_t *,unsigned);
 #include "pxa_h264_limits.hpp"
-#include "pxa_esp_resource_memory.h"
+#include "pxa/pxa_esp_resource_memory.h"
 #include "esp_jpeg_dec.h"
 #if CONFIG_SOC_JPEG_DECODE_SUPPORTED && CONFIG_SOC_PPA_SUPPORTED
 #include "driver/jpeg_decode.h"
@@ -62,7 +62,7 @@ extern "C" bool pxa_video_pack_ppa420(const uint8_t *,const uint8_t *,const uint
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
-#include "pxa_codec_memory.h"
+#include "pxa/pxa_codec_memory.hpp"
 #include "esp_aac_dec.h"
 #include <algorithm>
 #include <atomic>

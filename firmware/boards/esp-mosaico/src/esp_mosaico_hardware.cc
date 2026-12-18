@@ -38,7 +38,7 @@
 #include "esp_mosaico_input_lvgl.h"
 #include <pxa/pxa_esp_surface.h>
 #include <pxa/pxa_host.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #include <tinyusb.h>
 #include <tinyusb_cdc_acm.h>
 #include <tinyusb_console.h>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 #include "espp4_a_panel.h"
 #include "espp4_a_audio.h"
 #include "espp4_a_pixels.h"
@@ -45,7 +45,6 @@
 #include <pxa/pxa_host.h>
 #include <pxa/pxa_debug_install.h>
 #include <pxa/pxa_host_interaction.h>
-#include <pxa_board_api.h>
 #include <pxa/display_rotation.h>
 #include <pxa_board_common/boot_screen.h>
 #include <pxa_board_common/ledc_backlight.h>
@@ -1572,4 +1571,4 @@ const pxa_board_port_t port = {
     .wake_for_gamepad = [](void*) { return board.Wake(); },
 };
 }
-extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&port); }
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &port; }

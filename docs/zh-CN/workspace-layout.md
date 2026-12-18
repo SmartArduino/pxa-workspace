@@ -6,10 +6,11 @@
 
 | 目录 | 负责内容 | 不负责内容 |
 | --- | --- | --- |
-| `host/esp-idf/` | Host 公共接入接口、组件清单、示例与测试 | 具体硬件初始化 |
+| `host/esp-idf/` | ESP Host、端口、整机服务、PXADB、示例与测试 | 具体硬件初始化 |
 | `deps/pxa-system/` | 跨平台系统、运行时、渲染器、参考桌面及其 IDF 组件注册 | 产品驱动与存储策略 |
-| `firmware/` | ESP-IDF 产品、板子、驱动与 pxadb 服务 | PXA App 源码和出厂镜像生成 |
+| `firmware/` | 官方产品入口、板卡配置与硬件驱动 | PXA App 源码和出厂镜像生成 |
 | `factory/` | 受版本控制的板级出厂预置选择与静态基础内容 | 开发者本机源码路径 |
+| `host/simulator/` | 产品 SDL 模拟器 Host 库与集成测试 | 产品页面与字体 |
 | `simulator/` | 桌面显示与输入 Profile | ESP-IDF 驱动、DMA 与物理外设 |
 | `local/` | 私有 App catalog、临时出厂覆盖和本地产物 | 任何需要追踪的产品策略 |
 
@@ -21,8 +22,8 @@
 
 已有 LVGL 产品通过 `pxa_embed` 挂载管理页，或只使用应用接口。官方固件和新板通过
 `pxa_product` 启动参考桌面。两条路径都读取 `host/esp-idf/components.json`。
-公共入口与最小端口位于 `host/esp-idf/components/`，原有 ESP Host、存储、系统桥接
-与板级服务实现保留在 `firmware/components/`。新增系统组件应注册在
+ESP Host、存储、系统桥接与可选整机服务都在 `host/esp-idf/components/`。
+`firmware/components/` 只保留跨板驱动工具、触控驱动和板级视频后端。新增系统组件应注册在
 `deps/pxa-system/platforms/esp-idf/components/`，在清单中按是否需要桌面选择分组。
 接入方式见 [Host SDK 指南](../pxa-esp-host-sdk.zh-CN.md)。
 

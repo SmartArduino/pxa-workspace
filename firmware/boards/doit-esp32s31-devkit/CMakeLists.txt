@@ -9,14 +9,8 @@ idf_component_register(
         pxa_wifi
         espressif__esp_cam_sensor espressif__esp_sccb_intf espressif__esp_new_jpeg
         espressif__esp_codec_dev espressif__esp_lv_decoder espressif__freetype
-        pxa pxadb pxa_board_api pxa_board_common pxa_lvgl_memory
+        pxa pxadb pxa_product pxa_board_common pxa_lvgl_memory
         pxa_system_standard pxa_system_reference_ui)
-
-# The RGB scan engine shares PSRAM bandwidth with Host video surfaces.
-idf_component_get_property(doit_s31_pxa pxa COMPONENT_LIB)
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../components/pxa/src/services/pxa_esp_surface.c"
-    TARGET_DIRECTORY ${doit_s31_pxa} APPEND PROPERTY COMPILE_DEFINITIONS
-    PXA_HOST_SURFACE_ZERO_SLICE_BYTES=16384)
 
 idf_component_get_property(doit_s31_lvgl lvgl__lvgl COMPONENT_LIB)
 target_link_libraries(${doit_s31_lvgl} PUBLIC idf::pxa_lvgl_memory PRIVATE idf::espressif__freetype)

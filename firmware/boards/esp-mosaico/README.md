@@ -367,7 +367,7 @@ failures fall back to the CPU path: native composition byte-swaps pixel pairs;
 division, then copies repeated rows. Damage detection compares equal prefixes
 with SIMD where eligible, finds the last changed pixel from the row end, and
 skips the interior once its bounds are known. The diagnostics overlay remains
-excluded from application damage. See `firmware/components/pxa_render_accel/README.md`
+excluded from application damage. See `host/esp-idf/components/pxa_render_accel/README.md`
 for shared-backend configuration and verification commands.
 RGB565 frames with transparent system/guest overlays first use the fast
 base copy/scale path, then blend clipped overlay intersections, skipping zero
@@ -558,7 +558,7 @@ only the 60×16 diagnostic strip (rounded for the panel); those transfers do not
 feed FPS or PXADB PERF. Turning the HUD off requests a clean UI redraw.
 No additional task, framebuffer or queue is allocated. The shared HUD's decimal,
 sampling, rollover and concurrency checks run with
-`bash firmware/components/pxa_board_api/tests/test_host.sh` from the repository root.
+`bash host/esp-idf/components/pxa_product/tests/test_host.sh` from the repository root.
 Overruns indicate that a completed
 transfer missed its predicted next-scan deadline (with a 250 us margin); they
 need investigation under load. This policy assumes the default top-to-bottom

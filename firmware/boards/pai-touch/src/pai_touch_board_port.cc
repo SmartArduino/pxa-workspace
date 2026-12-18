@@ -1,12 +1,9 @@
-#include "board_pai_touch.h"
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 
 #include <pxa_board_common/display_profile.h>
-#include <pxa_board_common/register.h>
 
 #include "pai_touch_hardware.h"
 #include "parallel_sw_rotation_flush.h"
-#include "pxa_board_api.h"
 #include <esp_lvgl_port.h>
 
 namespace {
@@ -112,8 +109,4 @@ const pxa_board_port_t kPort = {
 };
 }  // namespace
 
-extern "C" bool board_pai_touch_register(void) {
-    return pxa_board_register(&kPort);
-}
-
-PXA_BOARD_REGISTER_SELECTED(board_pai_touch_register)
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

@@ -101,6 +101,6 @@ entries:
     psnames (korvo_cold_data)
 
 [mapping:korvo_ui_integration]
-archive: libpxa_integration.a
+archive: libpxa_product.a
 entries:
     * (korvo_ui_psram)

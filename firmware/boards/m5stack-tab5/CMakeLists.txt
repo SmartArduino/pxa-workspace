@@ -10,19 +10,10 @@ idf_component_register(
         esp_netif esp_wifi fatfs sdmmc espressif__esp_hosted
         pxa_wifi espressif__esp_lcd_touch_st7123
         espressif__esp_codec_dev espressif__esp_lv_decoder espressif__freetype
-        pxa pxadb pxa_board_api pxa_board_common pxa_lvgl_memory
+        pxa pxadb pxa_product pxa_board_common pxa_lvgl_memory
         pxa_system_standard pxa_system_reference_ui)
 
 target_sources(${COMPONENT_LIB} PRIVATE src/m5stack_tab5_pixels.cc src/m5stack_tab5_pixels.S)
-idf_component_get_property(tab5_video_host pxa COMPONENT_LIB)
-set_property(SOURCE "${PXSYS_ROOT}/libpxa/src/services/video/video_service.c"
-    TARGET_DIRECTORY ${tab5_video_host} APPEND PROPERTY COMPILE_DEFINITIONS
-    PXA_VIDEO_COPY_PIXELS=m5stack_tab5_copy_frame PXA_VIDEO_COPY_ROWS=m5stack_tab5_copy_video_rows
-    PXA_VIDEO_PACKED_SCALE=1)
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../components/pxa/src/services/pxa_esp_surface.c"
-    TARGET_DIRECTORY ${tab5_video_host} APPEND PROPERTY COMPILE_DEFINITIONS
-    PXA_SURFACE_COPY_PIXELS=m5stack_tab5_copy_frame)
-
 option(PXA_TAB5_PIXEL_ACCEL "Use P4 v3 PIE RGB565 pixel primitives" ON)
 option(PXA_TAB5_NATIVE_UI_DIRECT "Redraw only damaged native LVGL regions between guest frames" ON)
 option(PXA_TAB5_SD_SINGLE_BLOCK "Diagnostic single-block TF transfers" OFF)

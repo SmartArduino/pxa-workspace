@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <esp_log.h>
 #include <esp_timer.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 
 namespace pxa::board {
 // UI-task-only timing. With performance logging off, no clocks are sampled.

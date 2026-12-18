@@ -51,7 +51,7 @@ idf_component_register(
         espressif__led_strip
         lvgl
         pxa
-        pxa_board_api
+        pxa_product
         pxa_board_common
         pxa_system_clock
         pxa_lvgl_memory

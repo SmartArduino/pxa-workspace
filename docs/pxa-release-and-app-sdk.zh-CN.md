@@ -264,7 +264,7 @@ PXA 的 engine ABI 必须覆盖实际装载/调用契约，包括定制 WAMR、r
 - `sdk/cmake/PxaGuest.cmake`、`sdk/guest-cpp/README.zh-CN.md`、`VALIDATION.zh-CN.md`。
 - `spec/draft/abi-1.0-envelope.json`、`pxa-core.json`、各服务 JSON、`package.md`、Package/Container JSON。
 - `libpxa/src/package/inventory.c`、`artifact_select.c`、`manifest_decode.c`、`config/wamr.json`。
-- `simulator/desktop/CMakeLists.txt`、产品工作区 `tools/simulator.sh`、`firmware/components/pxadb/src_pxa_service.cc`、PXADB Python 工具。
+- `simulator/desktop/CMakeLists.txt`、产品工作区 `tools/simulator.sh`、`host/esp-idf/components/pxadb/src_pxa_service.cc`、PXADB Python 工具。
 
 外部设计依据为 [SemVer](https://semver.org/spec/v2.0.0.html)、[WASI SDK 官方用法](https://github.com/WebAssembly/wasi-sdk/blob/main/README.md)、[WAMR AOT 兼容说明](https://github.com/wasm-micro-runtime/wasm-micro-runtime/blob/main/doc/build_wasm_app.md#aot-compiled-module-compatibility-among-wamr-versions)、[CMake 预构建包集成](https://cmake.org/cmake/help/latest/guide/using-dependencies/index.html)及 [GitHub 不可变发布](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。本方案依据当前本地源码与既有验证记录，不把外部上游支持列表当作 PXA 实测认证。
 

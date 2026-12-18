@@ -17,9 +17,9 @@ target_include_directories(lvgl PUBLIC "${workspace}/deps/pxa-system/simulator/d
 target_link_libraries(lvgl PUBLIC SDL2::SDL2 Freetype::Freetype PNG::PNG)
 
 add_executable(mosaico_test "${CMAKE_CURRENT_LIST_DIR}/../lvgl_partial_test.cc"
-    "${workspace}/firmware/components/pxa_render_accel/pixels.c")
+    "${workspace}/host/esp-idf/components/pxa_render_accel/pixels.c")
 target_include_directories(mosaico_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include"
-    "${workspace}/firmware/components/pxa_render_accel/include")
+    "${workspace}/host/esp-idf/components/pxa_render_accel/include")
 target_compile_features(mosaico_test PRIVATE cxx_std_17)
 target_compile_options(mosaico_test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(mosaico_test PRIVATE lvgl m)

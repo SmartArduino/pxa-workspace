@@ -57,7 +57,7 @@ injection with `input_session_busy`; physical input cancels synthetic activity.
 
 The production parser/dispatcher, framing, transfer ownership, log fanout and
 input response routing are exercised by
-`firmware/components/pxadb/tests/test_host.sh`. Host prerequisites include
+`host/esp-idf/components/pxadb/tests/test_host.sh`. Host prerequisites include
 Python 3, a C++17 compiler, MbedTLS headers and its Base64 implementation
 (`libmbedcrypto`), plus the managed JPEG headers used by the existing codec
 tests. These are test dependencies, not an additional firmware dependency.

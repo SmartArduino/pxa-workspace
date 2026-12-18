@@ -57,9 +57,9 @@ H.264 前端优先把 16 KiB 栈放在片内高速 SRAM，减少与参考图像�
 
 在 1 倍速 DASH 播放中，首帧就绪后用混音器实际消费的采样校准媒体时间。Host AAC 路径允许提交的包起始时间最多提前 750 ms。已缓存的音频可以继续播放，即使视频正在解码、换段或等待网络。变速和同步 PCM 回退仍受画面进度约束。暂停和定位要重建时钟，统计时分段比较。
 
-[Host AAC 队列](../../../components/pxa/src/services/pxa_esp_encoded_audio.cc)在 PSRAM 中保存最多 24 包、32 KiB 的压缩数据，每包按 4 字节对齐。跨队尾的包可写进末端预留区，解码线程持有队首直至解码完成。工作线程取包后释放队列锁，解码期间允许生产者继续写入。更新队列时要保留整批容量检查和关闭时的线程所有权，避免覆盖仍在解码的数据。
+[Host AAC 队列](../../../../host/esp-idf/components/pxa/src/services/pxa_esp_encoded_audio.cc)在 PSRAM 中保存最多 24 包、32 KiB 的压缩数据，每包按 4 字节对齐。跨队尾的包可写进末端预留区，解码线程持有队首直至解码完成。工作线程取包后释放队列锁，解码期间允许生产者继续写入。更新队列时要保留整批容量检查和关闭时的线程所有权，避免覆盖仍在解码的数据。
 
-PCM 按 20 ms 送入混音器。[滑动缓冲区](../../../components/pxa/src/services/pxa_aac_buffers.hpp)用额外 8 KiB PSRAM 供解码器连续追加数据，只有下一帧空间不足或地址未对齐时才搬移未提交的尾部。混音器返回 `WOULD_BLOCK` 时必须保留原数据。异步 H.264 仍需要独立保存压缩包，应用在同步提交返回后就能改写或释放 HTTP 缓存。
+PCM 按 20 ms 送入混音器。[滑动缓冲区](../../../../host/esp-idf/components/pxa/src/services/pxa_aac_buffers.hpp)用额外 8 KiB PSRAM 供解码器连续追加数据，只有下一帧空间不足或地址未对齐时才搬移未提交的尾部。混音器返回 `WOULD_BLOCK` 时必须保留原数据。异步 H.264 仍需要独立保存压缩包，应用在同步提交返回后就能改写或释放 HTTP 缓存。
 
 小屏软件解码 360p 时，从头播放首批音频和视频的合并上限分别为 256 KiB 和 576 KiB。首批完整到达、常速且至少已有约 8 秒视频和 19 秒音频时，播放器按首批传输耗时和下一段大小估算余量。下一次视频预取最多延后 3.5 秒，给首批解码让出时间，至少留出 6 秒取数。慢连接、分页或出错重试时不主动延后。单独记录首帧等待时间，避免把下载开销漏掉。
 
@@ -119,7 +119,7 @@ Billy 曾经在覆盖安装后持续掉帧，正常退出再打开仍然慢，�
 
 - [板级默认配置](../sdkconfig.defaults)关闭 `CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP`。[界面任务](../src/doit_gamekit_2_board.cc)显式要求片内、可按字节访问、支持 DMA 的栈，用这组能力筛选高速 SRAM。保留 LVGL 绘制栈和 PXA 运行时栈各 32 KiB。
 - [H.264 前端](../../../components/pxa_video_codecs/src/pxa_video_codecs.cc)按上文的余量条件选择栈。沿用启用 RTC 堆的旧配置时，片内总空闲门槛仍为 64 KiB。另查[重建线程的栈分配](../../../components/pxa_video_codecs/src/video_thread_stack.c)，前端成功不代表重建线程也分到了高速 SRAM。
-- [PXADB 调试输入任务](../../../components/pxadb/src_pxa_service.cc)开启 `CONFIG_PXADB_INPUT_STACK_PSRAM` 后，12 KiB 栈优先用 PSRAM，失败时回退到片内。安装、写 Flash 的命令任务仍用片内栈。新增调试输入回调时，将写 Flash 的动作交给片内栈任务执行。已有构建目录要核对生成的 `sdkconfig`，只改默认文件可能沿用旧值。
+- [PXADB 调试输入任务](../../../../host/esp-idf/components/pxadb/src_pxa_service.cc)开启 `CONFIG_PXADB_INPUT_STACK_PSRAM` 后，12 KiB 栈优先用 PSRAM，失败时回退到片内。安装、写 Flash 的命令任务仍用片内栈。新增调试输入回调时，将写 Flash 的动作交给片内栈任务执行。已有构建目录要核对生成的 `sdkconfig`，只改默认文件可能沿用旧值。
 
 ### 不重启的回归顺序
 

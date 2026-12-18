@@ -6,19 +6,19 @@ test_build="${PXA_TEST_OUTPUT:-$project_dir/local/artifacts/espp4-a/$(date +%Y%m
 mkdir -p "$test_build"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa/include" \
+    -I"$test_dir/../include" -I"$project_dir/host/esp-idf/components/pxa/include" \
     -I"$project_dir/firmware/components/pxa_board_common/include" \
-    -I"$project_dir/firmware/components/pxa_render_accel/include" \
+    -I"$project_dir/host/esp-idf/components/pxa_render_accel/include" \
     -I"$project_dir/deps/pxa-system/libpxa/include" \
     "$test_dir/surface_test.cc" "$test_dir/../src/espp4_a_surface.cc" \
-    "$test_dir/../src/espp4_a_pixels.cc" "$project_dir/firmware/components/pxa_render_accel/pixels.c" \
+    "$test_dir/../src/espp4_a_pixels.cc" "$project_dir/host/esp-idf/components/pxa_render_accel/pixels.c" \
     -o "$test_build/surface_test"
 "$test_build/surface_test"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa_render_accel/include" \
+    -I"$test_dir/../include" -I"$project_dir/host/esp-idf/components/pxa_render_accel/include" \
     "$test_dir/pixels_test.cc" "$test_dir/../src/espp4_a_pixels.cc" \
-    "$project_dir/firmware/components/pxa_render_accel/pixels.c" -o "$test_build/pixels_test"
+    "$project_dir/host/esp-idf/components/pxa_render_accel/pixels.c" -o "$test_build/pixels_test"
 "$test_build/pixels_test"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -38,7 +38,7 @@ mkdir -p "$test_build"
 "$test_build/rotation_test"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/firmware/components/pxadb/include" \
+    -I"$test_dir/../include" -I"$project_dir/host/esp-idf/components/pxadb/include" \
     "$test_dir/touch_test.cc" -o "$test_build/touch_test"
 "$test_build/touch_test"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
@@ -53,7 +53,7 @@ mkdir -p "$test_build"
 "$test_build/sd_test"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -g \
     -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$project_dir/firmware/cmake" -I"$project_dir/firmware/components/pxa/tests/esp_stubs" \
+    -I"$project_dir/firmware/cmake" -I"$project_dir/host/esp-idf/components/pxa/tests/esp_stubs" \
     "$test_dir/fatfs_linkmap_test.c" -o "$test_build/fatfs_linkmap_test"
 "$test_build/fatfs_linkmap_test"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \

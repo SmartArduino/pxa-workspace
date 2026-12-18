@@ -17,5 +17,5 @@ idf_component_register(
         "src/ledc_backlight.cc"
         ${_board_extra_sources}
     INCLUDE_DIRS "include"
-    REQUIRES esp_driver_ledc lvgl pxa_board_api pxa_system_core
+    REQUIRES esp_driver_ledc lvgl pxa_product pxa_system_core
     PRIV_REQUIRES ${_board_extra_dependencies})

@@ -116,16 +116,16 @@ because PXA Packages use PNG icons and UI assets. See
 and explicit factory-image creation.
 
 Its `idf_component.yml` manages CST826 touch support, buttons, battery estimation and FreeType.
-The shared [pxa_wifi](../../components/pxa_wifi/include/pxa_wifi/manager.h) component handles Wi-Fi and provisioning.
+The shared [pxa_wifi](../../../host/esp-idf/components/pxa_wifi/include/pxa_wifi/manager.h) component handles Wi-Fi and provisioning.
 The cross-board LVGL, LVGL port and LittleFS dependencies remain in
-`firmware/main/idf_component.yml`.
+`host/esp-idf/components/pxa_product/idf_component.yml`.
 
 `src/pai_touch_board_port.cc` is the only PXA integration sidecar. It maps the
 existing hardware object to `pxa_board_port_t`; `parallel_sw_rotation_flush.h`
 continues to own the direct PXA frame and SPI DMA path.
 
-The component exports `pxa_board_register_selected()` in `include/pxa_board.h`;
-`main` uses that stable name rather than a pai-touch-specific header.
+The board supplies `pxa_board_selected()` through `pxa_board_common/selected.h`.
+The shared product entry binds the returned hardware descriptor at startup.
 
 ## GC2145 camera
 

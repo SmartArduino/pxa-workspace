@@ -15,7 +15,7 @@
 #include <pxa/pxa_esp_surface.h>
 #include <pxa/pxa_surface_transform.h>
 #include <pxa_board_common/surface_rgb565_rows.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #include <pxa_board_common/display_completion.h>
 
 #include "esp32s31_korvo_1_config.h"

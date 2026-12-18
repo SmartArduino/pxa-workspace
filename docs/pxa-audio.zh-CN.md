@@ -122,7 +122,7 @@ Sensecap 新增了文件解码线程和缓冲，相比原来只输出 PCM 的版
 ## 验证
 
 ```sh
-bash firmware/components/pxa/tests/test_host.sh
+bash host/esp-idf/components/pxa/tests/test_host.sh
 cmake --build build/simulator/pai-touch --target pxsys_audio_test -j8
 python3 deps/pxa-system/tools/package/test_audio_backend.py \
   build/simulator/pai-touch/pxsys_audio_test \

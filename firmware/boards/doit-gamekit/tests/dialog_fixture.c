@@ -1,7 +1,7 @@
 /* Compile the production permission / ANR dialogs, not an approximate mask. */
 #include "lvgl.h"
 #define ESP_PLATFORM 1
-#include "../../../components/pxa/src/ui/pxa_esp_standalone.c"
+#include "../../../../host/esp-idf/components/pxa/src/ui/pxa_esp_ui_shell.c"
 #include <assert.h>
 
 unsigned dialog_decisions;

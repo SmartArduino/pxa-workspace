@@ -15,7 +15,7 @@ idf_component_register(
     PRIV_REQUIRES driver esp_driver_gpio esp_driver_i2c esp_driver_rmt
         esp_driver_ledc esp_lcd esp_timer esp_netif
         pxa_wifi espressif__esp_lv_decoder espressif__freetype
-        lvgl pxa pxadb pxa_board_api pxa_board_common pxa_lvgl_memory
+        lvgl pxa pxadb pxa_product pxa_board_common pxa_lvgl_memory
         pxa_system_standard pxa_system_reference_ui)
 
 # Upstream's C formatting predates IDF's int32_t format checks.

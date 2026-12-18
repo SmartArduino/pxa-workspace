@@ -9,7 +9,7 @@ idf_component_register(
         esp_driver_i2s esp_driver_i2c esp_lcd esp_netif esp_rom esp_timer fatfs sdmmc
         esp_partition joltwallet__littlefs
         espressif__esp_lv_decoder espressif__esp_lvgl_port
-        lvgl pxa pxadb pxa_board_api pxa_board_common pxa_system_reference_ui
+        lvgl pxa pxadb pxa_product pxa_board_common pxa_system_reference_ui
         pxa_system_standard)
 
 if(TARGET lvgl_docoder_lib)

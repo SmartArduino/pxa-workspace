@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Based on firmware/components/pxa_render_accel/pixels_s31.S (MIT).
+ * Based on host/esp-idf/components/pxa_render_accel/pixels_s31.S (MIT).
  * ESP32-P4 v3 PIE kernels. Whole blocks only, task context only.
  * No SAR, rounding mode, scalar callee-saved register or HW loop state changes.
  */

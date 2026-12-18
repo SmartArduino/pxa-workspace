@@ -28,13 +28,19 @@ class HostSdkTest(unittest.TestCase):
         embedded = {name for names in groups['common'].values() for name in names}
         self.assertTrue({'pxa_embed', 'pxa_port', 'pxa', 'pxa_lvgl_ime'} <= embedded)
         self.assertFalse(embedded.intersection(
-            {'pxa_product', 'pxa_board_api', 'pxa_system_reference_ui', 'pxa_bluetooth',
+            {'pxa_product', 'pxa_system_reference_ui', 'pxa_bluetooth',
              'pxa_wifi', 'pxa_system_clock', 'pxadb', 'page_manager'}))
         self.assertIn('pxa_product', paths)
         for name, path in paths.items():
             self.assertEqual(Path(path).name, name)
-            if path.startswith('deps/pxa-system/'):
-                self.assertFalse((workspace / 'firmware/components' / name / 'CMakeLists.txt').exists())
+            self.assertTrue(path.startswith(('host/esp-idf/components/', 'deps/pxa-system/platforms/esp-idf/components/')))
+            self.assertFalse((workspace / 'firmware/components' / name / 'CMakeLists.txt').exists())
+        for directory in ('host/esp-idf/components', 'deps/pxa-system/platforms/esp-idf/components'):
+            actual = {p.parent.name for p in (workspace / directory).glob('*/CMakeLists.txt')}
+            declared = {name for name, path in paths.items() if Path(path).parent == Path(directory)}
+            self.assertEqual(actual, declared, directory)
+        self.assertFalse(any(path.startswith('firmware/') for path in exports['workspace']))
+        self.assertEqual(set(paths).intersection({'pxa_board_api', 'pxa_integration', 'pxa_board_common'}), set())
 
     def test_invalid_component_inventory_fails_before_export(self):
         inventory = self.root / 'host/esp-idf/components.json'
@@ -64,22 +70,27 @@ class HostSdkTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('cmake'), 'CMake unavailable')
     def test_input_serialization_defaults_and_invalid_values(self):
         bootstrap = Path(__file__).resolve().parents[2] / "cmake/pxa.cmake"
-        (self.root / "cmake").mkdir()
-        (self.root / "cmake/pxa_host_sdk.cmake").write_text(
-            'function(pxa_host_sdk_configure)\nendfunction()\n')
-        (self.root / "pxa-host-sdk.lock.json").write_text('{"install_dir":"."}')
-        script = self.root / "test.cmake"
+        modules = self.root / "host/esp-idf/cmake"
+        modules.mkdir(parents=True)
+        (modules / "components.cmake").write_text(
+            'function(pxa_collect_idf_components)\nendfunction()\n')
+        script = self.root / "CMakeLists.txt"
         for option, expected in [("", "ON"), ("SERIALIZE_INPUT OFF", "OFF"),
                                  ("SERIALIZE_INPUT bad", None), ("SERIALIZE_INPUT", None)]:
             with self.subTest(option=option):
-                script.write_text(f'''include("{bootstrap}")
+                script.write_text(f'''cmake_minimum_required(VERSION 3.20)
+project(input_options NONE)
+include("{bootstrap}")
+function(pxa_sdk_open)
+    set(PXA_HOST_SDK_ROOT "${{CMAKE_SOURCE_DIR}}" PARENT_SCOPE)
+endfunction()
 function(idf_build_set_property name value)
     message(STATUS "${{name}}=${{value}}")
 endfunction()
 pxa_sdk_import(MODE EMBED {option})
 pxa_sdk_configure()
 ''')
-                result = subprocess.run(['cmake', '-P', script], cwd=self.root, capture_output=True, text=True)
+                result = subprocess.run(['cmake', '-S', self.root, '-B', self.base / 'options'], cwd=self.root, capture_output=True, text=True)
                 if expected is None:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('SERIALIZE_INPUT', result.stderr)
@@ -92,7 +103,7 @@ pxa_sdk_configure()
         if shutil.which('cmake') is None:
             self.skipTest('CMake unavailable')
         upstream = Path(__file__).resolve().parents[2]
-        component = (upstream / 'firmware/components/pxa/CMakeLists.txt').read_text()
+        component = (upstream / 'host/esp-idf/components/pxa/CMakeLists.txt').read_text()
         flag = re.search(r'idf_build_get_property\(PXA_WIFI_LOCATION_ENABLED\s+(\w+)\)', component)[1]
         project = (upstream / 'firmware/CMakeLists.txt').read_text()
         self.assertIn(f'idf_build_set_property({flag} "${{PXA_ENABLE_WIFI_LOCATION}}")', project)
@@ -215,7 +226,7 @@ endforeach()
         if shutil.which('cmake') is None:
             self.skipTest('CMake unavailable')
         upstream = Path(__file__).resolve().parents[2]
-        for name in ['tools/host-sdk/pxa_host_sdk.py', 'cmake/pxa_host_sdk.cmake']:
+        for name in ['tools/host-sdk/pxa_host_sdk.py', 'cmake/pxa.cmake']:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(upstream / name, path)
@@ -227,9 +238,8 @@ endforeach()
         self.lock['install_dir'] = 'source'
         lock.write_bytes(sdk.json_bytes(self.lock))
         (self.base / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16)
-file(READ "${CMAKE_CURRENT_LIST_DIR}/pxa-host-sdk.lock.json" lock)
-string(JSON sdk_dir GET "${lock}" install_dir)
-include("${CMAKE_CURRENT_LIST_DIR}/${sdk_dir}/cmake/pxa_host_sdk.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/source/cmake/pxa.cmake")
+pxa_sdk_open()
 project(sdk_guard NONE)
 ''')
         build = self.base / 'build'

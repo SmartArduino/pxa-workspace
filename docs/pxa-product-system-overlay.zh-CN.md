@@ -8,7 +8,7 @@ Toast 出现时，板级显示适配必须切回合成。仅停用直出或重�
 发布实际可见的可信系统 UI 根对象；首次发布会自动启用透明层提供者，无需调用
 SDK 私有函数。最多支持 `PXA_ESP_SYSTEM_OVERLAY_MAX_REFERENCE_OBJECTS`（24）
 个根对象。隐藏对象会被排除；销毁对象前须更新列表。不要传入桌面、应用或游戏根。
-旧 app_pages 产品未发布列表时仍使用原有不透明回退，保持集成兼容。
+未发布可信系统根对象时，合成器使用不透明回退。
 
 在布局完成、显示刷新开始时更新缓存，合成顺序为：LVGL 背景、游戏 Surface、
 Guest HUD、系统 RGB565+A8 层；`suppress_guest_alpha` 为真时跳过 Guest HUD。

@@ -1,4 +1,4 @@
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 #include "doit_gamekit_2_audio.h"
 #include "doit_gamekit_2_battery.h"
 #include "doit_gamekit_2_config.h"
@@ -43,7 +43,6 @@
 #include <pxa/pxa_esp_storage.h>
 #include <pxa/pxa_esp_system_font.h>
 #include <diskio_sdmmc.h>
-#include <pxa_board_api.h>
 #include <pxa_board_common/ledc_backlight.h>
 #include <pxa_board_common/ppa_rgb565.h>
 #include <pxa_board_common/rgb_port.h>
@@ -861,7 +860,7 @@ bool Gamekit::DrawPerformanceOverlay(uint16_t* native) {
 }
 
 bool Gamekit::InitializeSd() {
-    const auto* board=pxa_board_current();
+    const auto* board=pxa_board_selected();
     const bool primary=CONFIG_PXA_STORAGE_PARTITION_LABEL[0] &&
         (esp_littlefs_mounted(CONFIG_PXA_STORAGE_PARTITION_LABEL) ||
          (board && board->initialize_before_storage && esp_partition_find_first(
@@ -1632,4 +1631,4 @@ extern "C" bool pxa_board_post_ui(void (*callback)(void*), void* context) {
 extern "C" bool pxa_board_set_ui_alarm(void (*callback)(void), uint32_t delay_ms) {
     return g_board.ScheduleUi(callback, delay_ms);
 }
-extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&kPort); }
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

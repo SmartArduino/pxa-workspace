@@ -96,8 +96,9 @@ tools/dev.sh device --board doit-gamekit-2 pixel-dungeon --port /dev/ttyACM0
 ## 工作区结构
 
 ```text
-host/esp-idf/      共用 Host 接口、组件清单与独立接入示例
-firmware/          ESP-IDF 产品工程、板级驱动与 Host 实现
+host/esp-idf/      固件 Host、端口、应用管理页、参考桌面入口与独立示例
+host/simulator/    产品 SDL 模拟器的 Host 库和测试
+firmware/          官方产品入口、板卡配置与硬件驱动
 simulator/         桌面显示与输入配置
 factory/           板级出厂预置
 extensions/        产品扩展服务
@@ -111,7 +112,7 @@ local/             本机应用仓库、覆盖配置与生成产物
 - [工作区结构与日常流程](docs/zh-CN/workspace-layout.md)
 - [应用打包、安装与出厂交付](docs/zh-CN/pxa-app-delivery.md)
 - [模拟器与显示配置](simulator/README.md)
-- [新板接入模板](templates/board/README.zh-CN.md) · [已有固件适配](templates/legacy-board-adapter/README.zh-CN.md)
+- [新板接入模板](templates/board/README.zh-CN.md) · [已有 LVGL 产品接入](docs/pxa-esp-host-sdk.zh-CN.md)
 - [跨平台工具](tools/portable/README.md) · [Windows 原生构建](tools/portable/windows/README.md)
 
 遇到问题或有改进建议，请使用 [Issue 模板](https://github.com/SmartArduino/pxa-workspace/issues/new/choose)，选择中文或英文，并提供板型、固件版本和复现步骤。

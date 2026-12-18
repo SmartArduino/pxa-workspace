@@ -18,10 +18,10 @@ def main():
         ROOT / 'local/artifacts/gamekit2-interaction' / datetime.now().strftime('%Y%m%d-%H%M%S'))))
     output.mkdir(parents=True, exist_ok=True)
     flags = ['-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
-             '-fno-omit-frame-pointer', '-I' + str(ROOT / 'firmware/components/pxa/include')]
+             '-fno-omit-frame-pointer', '-I' + str(ROOT / 'host/esp-idf/components/pxa/include')]
     obj = output / 'interaction.o'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c99', *flags, '-c', str(
-        ROOT / 'firmware/components/pxa/src/runtime/pxa_host_interaction.c'), '-o', str(obj)], check=True)
+        ROOT / 'host/esp-idf/components/pxa/src/runtime/pxa_host_interaction.c'), '-o', str(obj)], check=True)
     binary = output / 'interaction'
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', *flags,
                     '-I' + str(BOARD / 'include'), str(BOARD / 'tests/interaction_test.cc'),

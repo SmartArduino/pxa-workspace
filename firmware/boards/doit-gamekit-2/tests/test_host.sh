@@ -23,6 +23,6 @@ done
     "$test_dir/panel_test.cc" "$test_dir/../src/doit_gamekit_2_panel.cc" \
     -o "$test_build/panel_test"
 "$test_build/panel_test"
-python3 "$project_dir/firmware/components/pxa_integration/tests/test_wifi_preferences.py"
+python3 "$project_dir/host/esp-idf/components/pxa_product/tests/test_wifi_preferences.py"
 PXA_TEST_OUTPUT="$test_build/interaction" python3 "$test_dir/test_interaction.py"
 echo "DOIT GameKit 2 input, touch, native portrait wire, LCD recovery, gain and battery tests passed"

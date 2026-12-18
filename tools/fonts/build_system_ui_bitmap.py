@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FACTORY = ROOT / "factory/base/system/fonts"
 FONT = FACTORY / "noto_sans_cjk_common.ttf"
 CATALOG = ROOT / "deps/pxa-system/ui/reference/lvgl/src/reference_lvgl.c"
-COMPONENT = ROOT / "firmware/components/pxa_integration"
+COMPONENT = ROOT / "host/esp-idf/components/pxa_product"
 # Reference typography sizes after the board's DPI scaling.
 PROFILES = {
     "esp-mosaico": ("", (18, 21, 24, 36)),
@@ -34,10 +34,10 @@ PROFILES = {
 def p4_ui_characters():
     """Fixed system strings only. Candidate dictionaries and app content are data."""
     sdk = ROOT / "deps/pxa-system"
-    host = ROOT / "firmware/components/pxa/src"
+    host = ROOT / "host/esp-idf/components/pxa/src"
     sources = [sdk / "libpxa/adapters/lvgl/pxa_lvgl_ime.c",
                sdk / "libpxa/adapters/lvgl/pxa_lvgl_file_picker.c",
-               COMPONENT / "pxa_integration.cc"]
+               COMPONENT / "src/pxa_product.cc"]
     for directory in (host / "ui", host / "runtime", host / "package",
                       ROOT / "firmware/boards/espp4-a/src",
                       sdk / "ui/reference/src", CATALOG.parent):
@@ -208,7 +208,7 @@ def generate(rasterizer, output, board, cjk_source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rasterizer", type=Path)
-    parser.add_argument("--output", type=Path, default=COMPONENT)
+    parser.add_argument("--output", type=Path, default=COMPONENT / "fonts")
     parser.add_argument("--board", choices=PROFILES, default="esp-mosaico")
     parser.add_argument("--cjk-source", type=Path,
                         default=Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"))

@@ -8,7 +8,7 @@ trap 'rm -rf -- "$build_dir"' EXIT
   -fsanitize=address,undefined -fno-omit-frame-pointer -g \
   -ffunction-sections -Wl,--gc-sections \
   -I"$tests_dir/stubs" -I"$tests_dir/../include" \
-  -I"$project_dir/firmware/components/pxa/include" \
+  -I"$project_dir/host/esp-idf/components/pxa/include" \
   -I"$project_dir/deps/pxa-system/libpxa/include" \
   "$tests_dir/compositor_test.cc" -o "$build_dir/compositor_test"
 "$build_dir/compositor_test"
@@ -16,7 +16,7 @@ trap 'rm -rf -- "$build_dir"' EXIT
   -fsanitize=address,undefined -fno-omit-frame-pointer -g \
   -ffunction-sections -Wl,--gc-sections \
   -I"$tests_dir/stubs" -I"$tests_dir/../include" \
-  -I"$project_dir/firmware/components/pxa/include" \
+  -I"$project_dir/host/esp-idf/components/pxa/include" \
   -I"$project_dir/deps/pxa-system/libpxa/include" \
   "$tests_dir/lcd_io_test.cc" -o "$build_dir/lcd_io_test"
 "$build_dir/lcd_io_test"
@@ -25,10 +25,10 @@ trap 'rm -rf -- "$build_dir"' EXIT
 "$build_dir/rtc_calendar_test"
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I"$tests_dir/sensor_stubs" -I"$tests_dir/stubs" -I"$tests_dir/../include" \
-  -I"$project_dir/firmware/components/pxa/include" \
+  -I"$project_dir/host/esp-idf/components/pxa/include" \
   -I"$project_dir/deps/pxa-system/libpxa/include" \
   "$tests_dir/sensors_test.cc" \
-  "$project_dir/firmware/components/pxa/src/services/pxa_esp_sensor.c" \
+  "$project_dir/host/esp-idf/components/pxa/src/services/pxa_esp_sensor.c" \
   -o "$build_dir/sensors_test"
 "$build_dir/sensors_test"
 "$build_dir/sensors_test" missing

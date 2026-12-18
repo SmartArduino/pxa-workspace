@@ -20,7 +20,7 @@ The reference system UI otherwise renders its fixed strings with FreeType from
 the factory `noto_sans_cjk_common.ttf`. On this board each first-time glyph
 load reads the font file through littlefs and takes about 19 ms, which made
 CJK labels dominate scrolling even after the glyph was measured once.
-`firmware/components/pxa_integration/system_ui_glyphs_korvo.bin` therefore
+`host/esp-idf/components/pxa_product/fonts/system_ui_glyphs_korvo.bin` therefore
 embeds 4-bit bitmaps for the settings, input-method, theme and launcher strings
 at the six reference typography sizes (13, 15, 17, 22, 26 and 30 px). Text at
 those sizes no longer touches FreeType; glyphs outside the embedded set fall
@@ -37,7 +37,7 @@ python3 tools/fonts/build_system_ui_bitmap.py /tmp/raster_system_ui \
 ```
 
 The generator writes `system_ui_font_data_korvo.inc` and
-`system_ui_glyphs_korvo.bin` into `firmware/components/pxa_integration/`,
+`system_ui_glyphs_korvo.bin` into `host/esp-idf/components/pxa_product/fonts/`,
 drops characters the factory face does not contain, and appends the OFL
 notices to the bitmap payload.
 

@@ -1,5 +1,7 @@
 set(PXA_BOARD_TARGET "esp32p4")
 set(PXA_BOARD_COMPONENT "m5stack-tab5")
+set(PXA_BOARD_COPY_PIXELS m5stack_tab5_copy_frame)
+set(PXA_BOARD_COPY_ROWS m5stack_tab5_copy_video_rows)
 set(PXA_BOARD_MAINTENANCE_STATUS "active")
 set(PXA_BOARD_ENABLE_PERIPHERALS ON)
 set(PXA_BOARD_BOOTLOADER_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/bootloader_components")

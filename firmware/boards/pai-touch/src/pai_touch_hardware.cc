@@ -40,7 +40,7 @@
 #include <pxa/pxa_esp_surface.h>
 #include <pxa/pxa_host.h>
 #include <pxa/pxa_host_interaction.h>
-#include <pxa_board_api.h>
+#include <pxa/pxa_board_port.h>
 #include <pxsys/reference_lvgl.h>
 #include <pxsys/standard_system.h>
 #include <pxsys/task_manager.h>

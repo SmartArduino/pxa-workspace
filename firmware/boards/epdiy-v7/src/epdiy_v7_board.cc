@@ -1,4 +1,4 @@
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 #include "epdiy_config.h"
 #include "epdiy_capture.h"
 #include <atomic>
@@ -15,7 +15,6 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <pxa/pxa_host.h>
-#include <pxa_board_api.h>
 #include <pxa_board_common/boot_screen.h>
 #include <pxadb/pxadb_service.h>
 #include <pxadb_pointer_samples.h>
@@ -575,4 +574,4 @@ const pxa_board_port_t kPort = {
     .initialize_before_storage = true,
 };
 }
-extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&kPort); }
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

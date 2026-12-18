@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // LilyGo T-Deck / T-Deck Plus. Written from the vendor's published pin map
 // and the component datasheets; not yet verified on hardware.
-#include "pxa_board.h"
+#include <pxa_board_common/selected.h>
 #include "lilygo_t_deck_audio.h"
 #include "lilygo_t_deck_backlight.h"
 #include "lilygo_t_deck_battery.h"
@@ -48,7 +48,6 @@
 #include <pxa/pxa_esp_storage.h>
 #include <pxa/pxa_esp_system_font.h>
 #include <diskio_sdmmc.h>
-#include <pxa_board_api.h>
 #include <pxa_board_common/rgb_port.h>
 #include <pxa_board_common/boot_screen.h>
 #include <pxa_board_common/lcd_render_trace.h>
@@ -698,7 +697,7 @@ bool TDeck::DrawPerformanceOverlay(uint16_t* native) {
 }
 
 bool TDeck::InitializeSd() {
-    const auto* board=pxa_board_current();
+    const auto* board=pxa_board_selected();
     const bool primary=CONFIG_PXA_STORAGE_PARTITION_LABEL[0] &&
         (esp_littlefs_mounted(CONFIG_PXA_STORAGE_PARTITION_LABEL) ||
          (board && board->initialize_before_storage && esp_partition_find_first(
@@ -1366,4 +1365,4 @@ const pxa_board_port_t kPort = {
 };
 }
 
-extern "C" bool pxa_board_register_selected(void) { return pxa_board_register(&kPort); }
+extern "C" const pxa_board_port_t* pxa_board_selected(void) { return &kPort; }

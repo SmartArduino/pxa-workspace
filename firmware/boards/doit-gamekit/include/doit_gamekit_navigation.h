@@ -1,6 +1,6 @@
 #pragma once
 #include "doit_gamekit_config.h"
-#include "pxa_board_common/lvgl_key_focus.h"
+#include "pxa/lvgl_key_focus.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -405,15 +405,15 @@ private:
         }
         lv_obj_t* best = nullptr;
         uint32_t best_button = LV_BUTTONMATRIX_BUTTON_NONE;
-        pxa_board_common::DirectionalFocusRank best_rank{true, true, std::numeric_limits<int64_t>::max()};
+        pxa::DirectionalFocusRank best_rank{true, true, std::numeric_limits<int64_t>::max()};
         const bool vertical = key == LV_KEY_UP || key == LV_KEY_DOWN;
         auto* current_scroll = vertical ? ScrollOwner(current) : nullptr;
         auto consider = [&](lv_obj_t* candidate, const lv_area_t& to, uint32_t button) {
             if (candidate == current && (!IsMatrix(current) ||
                 button == lv_buttonmatrix_get_selected_button(current))) return;
-            pxa_board_common::DirectionalFocusRank rank;
+            pxa::DirectionalFocusRank rank;
             const bool same_scroll = !vertical || current_scroll == ScrollOwner(candidate);
-            if (pxa_board_common::RankDirectionalFocus(from, to, key, same_scroll, rank) && rank < best_rank) {
+            if (pxa::RankDirectionalFocus(from, to, key, same_scroll, rank) && rank < best_rank) {
                 best_rank = rank;
                 best = candidate;
                 best_button = button;
