@@ -644,9 +644,9 @@ same baud. Existing configurations should disable `ESPTOOLPY_NO_STUB` as well.
 Without an automatic reset circuit, enter download mode manually while the
 serial connection is open, and reset manually after a verified write.
 
-The build directory is `build/firmware/esp-mosaico`. The generated configuration
-and dependency resolution are isolated in `firmware/sdkconfig.esp-mosaico` and
-`firmware/dependencies.lock.esp-mosaico`. No reference checkout is required to build.
+The build directory is `build/firmware/idf-<major.minor>/esp-mosaico`. The generated configuration
+and dependency resolution are isolated in `build/firmware/idf-<major.minor>/esp-mosaico/sdkconfig` and
+`firmware/boards/esp-mosaico/idf-<major.minor>.lock`. No reference checkout is required to build.
 
 `tools/firmware.sh` runs the component manager through
 `tools/idf_component_registry.py`. If the public download index has no version

@@ -38,7 +38,7 @@ Put packages common to every board in `host/esp-idf/components/pxa_product/idf_c
 touch, codec, cellular, power and other physical-board packages only in
 `firmware/boards/<id>/idf_component.yml`. ESP-IDF processes manifests for the selected
 component, so an unselected board does not enter the dependency graph. Keep
-the generated `dependencies.lock.<board>` in version control; never edit it
+the generated `firmware/boards/<board>/idf-<major.minor>.lock` in version control; never edit it
 manually.
 
 Required callbacks are `initialize`, `display` and `display_profile`. The
@@ -77,3 +77,25 @@ and periodic status updates. Call `pxa_system_clock_save()` before removing
 power, disabling RTC buses or entering deep sleep. Software restarts save
 automatically. Register UTC callbacks with `pxa_system_clock_set_source()`
 during initialization to use a hardware RTC or companion processor.
+
+## ESP-IDF versions
+
+The two build lines use `v6.2-beta1` and the 6.3 development revision
+`ec0340e8777`. Use separate IDF checkouts. Review the I²C source and the
+provenance, licenses and hashes of prebuilt libraries when changing revisions.
+The build patches a local copy of the reviewed driver in the build directory.
+
+Load one checkout in a fresh shell. For example, with 6.2 run the following.
+
+```sh
+source "$HOME/esp/esp-idf/esp-idf-v6.2-beta1/export.sh"
+tools/firmware.sh pai-touch build
+```
+
+For 6.3, load its `export.sh` in another shell and run the same build command.
+The wrapper uses `ESP_IDF_VERSION` to separate build trees by series and board.
+CMake selects the board lock from the active IDF's major and minor versions.
+Each tree has its own `sdkconfig`. Reapply custom settings from the previous
+`firmware/sdkconfig.<board>` in board defaults or with
+`tools/firmware.sh <board> menuconfig`. The old file is left untouched.
+When overriding `PXA_FIRMWARE_BUILD_ROOT`, use a separate root for each series.

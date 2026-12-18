@@ -31,7 +31,7 @@ tools/firmware.sh my-board build
 所有板子都需要的软件包放在 `host/esp-idf/components/pxa_product/idf_component.yml`。显示、触控、编解码器、
 蜂窝网络、电源等物理板级软件包，只放在 `firmware/boards/<id>/idf_component.yml`。ESP-IDF
 只会处理已选中 component 的 manifest，因此未选中板子不会进入当前依赖图。根目录
-自动生成的 `dependencies.lock.<board>` 应提交到版本控制，但绝不可手工修改。
+自动生成的 `firmware/boards/<board>/idf-<major.minor>.lock` 应提交到版本控制，但绝不可手工修改。
 
 必需 callback 为 `initialize`、`display` 与 `display_profile`。仅有显示能力的板子
 也可以启动系统。网络、音量/亮度控制、`system_ready` 与诊断接口按硬件能力选择性
@@ -67,3 +67,23 @@ extern "C" const pxa_board_port_t* pxa_board_selected(void) {
 初始化和周期状态更新时调用 `pxa_system_clock_update_status()`。断电、关闭 RTC 总线或进入
 深睡前调用 `pxa_system_clock_save()`，软件重启时系统自动保存。外置 RTC 或协处理器可在
 初始化时通过 `pxa_system_clock_set_source()` 注册 UTC 读写回调。
+
+## ESP-IDF 版本
+
+工作区的两条构建线分别使用 `v6.2-beta1` 和 6.3 开发分支的 `ec0340e8777`。
+建议将 IDF 检出到独立目录。使用其他提交时，先核对 I²C 驱动、预编译库的来源、许可与哈希。
+构建只在输出目录生成修复后的驱动副本，源码变化会触发审查。
+
+在新终端加载所选版本。例如使用 6.2 时执行以下命令。
+
+```sh
+source "$HOME/esp/esp-idf/esp-idf-v6.2-beta1/export.sh"
+tools/firmware.sh pai-touch build
+```
+
+切换到 6.3 时，在另一个终端加载该检出的 `export.sh`，运行相同的构建命令。
+脚本读取 `ESP_IDF_VERSION`，按版本和板型选择构建目录。CMake 通过 IDF 自身的版本号
+选择板级依赖锁。两个版本各自保存 `sdkconfig`。旧工程如果修改过
+`firmware/sdkconfig.<board>`，请将所需设置移入板型的 `sdkconfig.defaults` 或使用
+`tools/firmware.sh <board> menuconfig` 重新设置。首次构建不会覆盖原文件。
+指定 `PXA_FIRMWARE_BUILD_ROOT` 时，每个 IDF 版本应使用独立的自定义目录。

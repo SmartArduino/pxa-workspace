@@ -6,6 +6,7 @@ profiles share ESP-IDF managed dependencies. No device or sdkconfig mutation.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -14,7 +15,10 @@ import tempfile
 
 workspace = Path(__file__).resolve().parents[4]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--build-dir', type=Path, default=workspace/'build/firmware/pai-touch')
+build_root = workspace / 'build/firmware'
+if series := os.environ.get('ESP_IDF_VERSION'):
+    build_root /= f'idf-{series}'
+parser.add_argument('--build-dir', type=Path, default=build_root/'pai-touch')
 parser.add_argument('--baseline-header', type=Path,
                     help='Optional earlier parallel_sw_rotation_flush.h for Context size comparison.')
 parser.add_argument('--output', type=Path)

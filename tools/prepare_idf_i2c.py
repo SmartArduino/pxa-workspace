@@ -5,7 +5,12 @@ import hashlib
 from pathlib import Path
 
 UPSTREAM_SHA256 = "a235f01f9bb2dd665624fb0fde57998a1c7446db1aaa32a75c487bba82723e49"
-UPSTREAM_WITH_TRANSACTION_RESET_SHA256 = "46d46749f0186e4bd3ae369dc9fdf709c15a8d9afb1a18e2623c30c8a9a422c8"
+# Both upstream revisions already reset contains_read and clear stale interrupts.
+# Their probe sequences are identical. Keep the review tied to file contents.
+UPSTREAM_WITH_TRANSACTION_RESET = {
+    "eca4d8ab16edbacc454d04a08cd69da6430831b88ba51fa9cbe4523f3e02662d",  # v6.2-beta1
+    "46d46749f0186e4bd3ae369dc9fdf709c15a8d9afb1a18e2623c30c8a9a422c8",  # v6.3-dev ec0340e
+}
 
 
 def replace_once(text, before, after):
@@ -50,9 +55,9 @@ def patch_source(text, upstream_resets_transaction=False):
 def prepare(source, output):
     data = source.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    if digest not in (UPSTREAM_SHA256, UPSTREAM_WITH_TRANSACTION_RESET_SHA256):
+    if digest != UPSTREAM_SHA256 and digest not in UPSTREAM_WITH_TRANSACTION_RESET:
         raise ValueError("Unreviewed ESP-IDF i2c_master.c; review the ESP-IDF I2C fix before upgrading IDF")
-    patched = patch_source(data.decode(), digest == UPSTREAM_WITH_TRANSACTION_RESET_SHA256).encode()
+    patched = patch_source(data.decode(), digest in UPSTREAM_WITH_TRANSACTION_RESET).encode()
     output.parent.mkdir(parents=True, exist_ok=True)
     if not output.exists() or output.read_bytes() != patched:
         output.write_bytes(patched)

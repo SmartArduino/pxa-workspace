@@ -95,7 +95,7 @@ The data cache uses 64-byte lines while the instruction cache stays at 16 KiB
 to preserve internal SRAM. Moving PXADB read staging, permission-list scratch
 and store download records to PSRAM reduces internal static BSS by 10,992 bytes
 in the ESP32-S3 linker map. Audio/Flash task stacks and ISR buffers remain internal.
-For an existing `firmware/sdkconfig.pai-touch`, select 64-byte data cache lines
+For an existing `build/firmware/idf-<major.minor>/pai-touch/sdkconfig`, select 64-byte data cache lines
 explicitly; defaults do not override saved options.
 
 Launcher icons cancel activation once movement from the press origin exceeds

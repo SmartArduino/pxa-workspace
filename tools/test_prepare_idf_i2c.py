@@ -16,8 +16,19 @@ class ProbeFixTests(unittest.TestCase):
             datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))))
         output.mkdir(parents=True, exist_ok=True)
         source = (ROOT / "tools/tests/fixtures/esp_idf_i2c_probe.c").read_text()
+        # IDF 6.2 and 6.3 already clear contains_read and pending interrupts.
+        # Neither resets the RX cursor or keeps probe commands in the bus.
+        upstream = source.replace("    i2c_master->rx_cnt = 0;",
+                                  "    i2c_master->contains_read = false;\n    i2c_master->rx_cnt = 0;")
+        upstream = upstream.replace("    i2c_ll_enable_intr_mask(",
+                                    "    bus_handle->contains_read = false;\n"
+                                    "    i2c_ll_clear_intr_mask(hal->dev, I2C_LL_MASTER_EVENT_INTR);\n"
+                                    "    i2c_ll_enable_intr_mask(")
+        patched = fix.patch_source(upstream, upstream_resets_transaction=True)
+        self.assertEqual(patched.count("i2c_ll_clear_intr_mask("), 1)
         for name, text, success in [("original", source, False),
-                                    ("fixed", fix.patch_source(source), True)]:
+                                    ("fixed", fix.patch_source(source), True),
+                                    ("upstream-reset", patched, True)]:
             fixture = output / (name + ".inc")
             fixture.write_text(text)
             binary = output / name

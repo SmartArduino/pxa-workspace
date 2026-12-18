@@ -143,8 +143,8 @@ tools/firmware.sh doit-gamekit-1 flash --port /dev/ttyACM1 --baud 2000000
 tools/firmware.sh doit-gamekit-1 monitor --port /dev/ttyACM1 --baud 2000000
 ```
 
-串口替换为本板 CH343P 的实际设备。构建目录为 `build/firmware/doit-gamekit-1/`，
-依赖锁由 Component Manager 生成到 `firmware/dependencies.lock.doit-gamekit-1`。
+串口替换为本板 CH343P 的实际设备。构建目录为 `build/firmware/idf-<major.minor>/doit-gamekit-1/`，
+依赖锁由 Component Manager 生成到 `firmware/boards/doit-gamekit-1/idf-<major.minor>.lock`。
 启动早期 ROM 控制台为 115200，运行期 PXADB 为 2000000。
 
 首次初始化中文字体：

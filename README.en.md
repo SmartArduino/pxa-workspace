@@ -53,7 +53,14 @@ Prepare the ESP-IDF environment required by your board guide, then build from th
 tools/firmware.sh doit-gamekit-2 build
 ```
 
-Each board uses its own `build/firmware/<board>/`. Follow its guide for first installation, system fonts, serial settings and subsequent firmware updates.
+The ESP-IDF build baselines are `v6.2-beta1` and `v6.3-dev` (`ec0340e8777`).
+Both are prereleases. Pin the 6.2 tag for a new port.
+Source the selected checkout’s `export.sh` in a fresh shell and use the same
+build command. Configuration and build outputs are separate for each series
+and board, for example `build/firmware/idf-6.2/doit-gamekit-2/`. The wrapper
+serializes access to shared managed components. See [IDF selection and configuration](docs/adding-a-board.md#esp-idf-versions).
+
+Follow its guide for first installation, system fonts, serial settings and subsequent firmware updates.
 
 ### Board guides
 

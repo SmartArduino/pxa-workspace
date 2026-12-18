@@ -5,7 +5,7 @@ usage() {
   cat <<'EOF'
 Usage: tools/firmware.sh <board> <idf.py action> [action arguments...]
 
-Each board uses build/firmware/<board>/ and is configured with PXA_BOARD.
+The active IDF environment selects build/firmware/idf-<major.minor>/<board>/.
 `--port`/`-p`, `--baud`/`-b` and `-D` CMake definitions may appear after the
 action and are forwarded as idf.py global options. Set IDF_PY to use another
 idf.py executable.
@@ -32,7 +32,11 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "$script_dir/.." && pwd)"
 firmware_dir="$project_root/firmware"
 board_dir="$firmware_dir/boards/$board"
-build_dir="${PXA_FIRMWARE_BUILD_ROOT:-$project_root/build/firmware}/$board"
+# ESP-IDF export.sh sets ESP_IDF_VERSION to major.minor. An explicit build
+# root is also used by release builds and remains under caller control.
+idf_series="${ESP_IDF_VERSION:-}"
+build_root="${PXA_FIRMWARE_BUILD_ROOT:-$project_root/build/firmware${idf_series:+/idf-$idf_series}}"
+build_dir="$(realpath -m -- "$build_root/$board")"
 idf_py="${IDF_PY:-idf.py}"
 
 if [[ ! -f "$board_dir/board.cmake" ]]; then
@@ -69,13 +73,6 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-
-# Release/CI builds can use a fresh tree and sdkconfig without replacing a
-# developer's board configuration or reusing local experimental flags.
-if [[ -n "${PXA_FIRMWARE_BUILD_ROOT:-}" ]]; then
-  build_dir="$(realpath -m -- "$build_dir")"
-  global_args+=("-DSDKCONFIG=$build_dir/sdkconfig")
-fi
 
 # Pin Linux USB runtime PM before waiting for the shared build lock or building.
 # A manually entered ROM may otherwise autosuspend while CMake/Ninja is busy.
@@ -116,15 +113,16 @@ fi
 # Ninja cache still names the old files. Refresh the graph on board switches,
 # under the same lock; repeated builds of one board keep the fast path.
 dependency_state="$project_root/.pxa/firmware-components-board"
+graph="$board${idf_series:+@$idf_series}${IDF_PATH:+:$IDF_PATH}"
 case "$action" in
   monitor|clean|fullclean|erase-flash) ;;
   *)
-    previous_board=""
-    [[ ! -f "$dependency_state" ]] || previous_board="$(cat "$dependency_state")"
-    if [[ "$previous_board" != "$board" || "$action" == reconfigure ]]; then
+    previous_graph=""
+    [[ ! -f "$dependency_state" ]] || previous_graph="$(cat "$dependency_state")"
+    if [[ "$previous_graph" != "$graph" || "$action" == reconfigure ]]; then
       "$idf_py" -C "$firmware_dir" -B "$build_dir" \
         -DPXA_BOARD="$board" "${global_args[@]}" reconfigure
-      printf '%s\n' "$board" > "$dependency_state.tmp"
+      printf '%s\n' "$graph" > "$dependency_state.tmp"
       mv "$dependency_state.tmp" "$dependency_state"
       [[ "$action" != reconfigure ]] || exit 0
     fi

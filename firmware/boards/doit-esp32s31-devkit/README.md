@@ -200,8 +200,8 @@ tools/firmware.sh doit-esp32s31-devkit monitor --port /dev/ttyUSB0 --baud 921600
 ```
 
 ROM 控制台为 115200；应用控制台和 PXADB 为 921600。
-构建使用 `build/firmware/doit-esp32s31-devkit/`，依赖锁由 Component Manager
-生成到 `firmware/dependencies.lock.doit-esp32s31-devkit`。
+构建使用 `build/firmware/idf-<major.minor>/doit-esp32s31-devkit/`，依赖锁由 Component Manager
+生成到 `firmware/boards/doit-esp32s31-devkit/idf-<major.minor>.lock`。
 开发入口 `tools/dev.sh device --board doit-esp32s31-devkit <app> --port /dev/ttyUSB0`
 自动选择 S31 AOT 目标和串口波特率。
 

@@ -164,8 +164,8 @@ python -m esptool --chip esp32s31 --port /dev/ttyACM0 --baud 2000000 --no-stub \
 ```
 
 日常更新用 `tools/firmware.sh doit-gamekit-2 app-flash --port ... --baud 2000000`，
-保留应用、字体与数据。构建目录为 `build/firmware/doit-gamekit-2/`，依赖锁为
-`firmware/dependencies.lock.doit-gamekit-2`。CH343P 使用 UART0，PXADB 和运行期
+保留应用、字体与数据。构建目录为 `build/firmware/idf-<major.minor>/doit-gamekit-2/`，依赖锁为
+`firmware/boards/doit-gamekit-2/idf-<major.minor>.lock`。CH343P 使用 UART0，PXADB 和运行期
 控制台为 2000000 波特率，ROM 早期控制台为 115200。应用开发可用
 `tools/dev.sh device --board doit-gamekit-2 store --port /dev/ttyACM0`。
 

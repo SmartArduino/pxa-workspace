@@ -56,7 +56,13 @@ cd pxa-workspace
 tools/firmware.sh doit-gamekit-2 build
 ```
 
-每块板子使用独立的 `build/firmware/<board>/`。首次安装、系统字体初始化、串口参数和日常固件更新，均按对应板级说明执行。
+固件支持两条 ESP-IDF 构建线，当前基线为 `v6.2-beta1` 和 `v6.3-dev`（`ec0340e8777`）。
+两者都是预发布版本。首次接入建议固定 6.2 的标签。分别在新终端加载对应
+`export.sh`，构建命令相同。生成的配置和编译结果按版本、板型隔离，例如
+`build/firmware/idf-6.2/doit-gamekit-2/`。切换时保留两个目录，共用的第三方组件由脚本串行切换。
+依赖锁、定制配置迁移和版本选择见[板级开发](docs/zh-CN/adding-a-board.md#esp-idf-版本)。
+
+首次安装、系统字体初始化、串口参数和日常固件更新，均按对应板级说明执行。
 
 ### 板型入口
 

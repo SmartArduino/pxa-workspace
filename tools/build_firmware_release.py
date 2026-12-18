@@ -367,7 +367,10 @@ def main():
     parser.add_argument('--store-host-profile-release', default=store_profile_release(
                         ROOT / 'host/esp-idf/components/pxa/src/services/pxa_store_host_profile.h'),
                         help='published capability snapshot; defaults to the firmware Host profile declaration')
-    parser.add_argument('--build-root', type=Path, default=ROOT / 'build/firmware')
+    build_root = ROOT / 'build/firmware'
+    if series := os.environ.get('ESP_IDF_VERSION'):
+        build_root /= f'idf-{series}'
+    parser.add_argument('--build-root', type=Path, default=build_root)
     parser.add_argument('--idf-python', type=Path, default=Path(sys.executable))
     parser.add_argument('--littlefs-python', type=Path, default=ROOT / '.pxa-tools/littlefs-venv/bin/littlefs-python')
     args = parser.parse_args()

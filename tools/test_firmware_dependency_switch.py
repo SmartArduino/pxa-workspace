@@ -26,6 +26,20 @@ class BoardDependencySwitch(unittest.TestCase):
         self.log = self.root / 'calls.jsonl'
         self.env = dict(os.environ, IDF_PY=str(fake), IDF_TEST_LOG=str(self.log))
 
+        for var in ('IDF_PATH', 'ESP_IDF_VERSION', 'PXA_FIRMWARE_BUILD_ROOT'):
+            self.env.pop(var, None)
+
+    def test_switch_idf_on_same_board(self):
+        for version in ('6.2', '6.3', '6.3', '6.2'):
+            self.env.update(ESP_IDF_VERSION=version, IDF_PATH='/idf/' + version)
+            self.assertEqual(self.run_board('a'), 0)
+        self.assertEqual(self.calls(), ['reconfigure', 'build', 'reconfigure', 'build',
+                                        'build', 'reconfigure', 'build'])
+        commands = [json.loads(line) for line in self.log.read_text().splitlines()]
+        for command, version in zip(commands, ('6.2', '6.2', '6.3', '6.3', '6.3', '6.2', '6.2')):
+            expected = self.root / 'build/firmware' / ('idf-' + version) / 'a'
+            self.assertEqual(command[command.index('-B') + 1], str(expected))
+
     def run_board(self, board, action='build', fail=False):
         env = dict(self.env)
         if fail:

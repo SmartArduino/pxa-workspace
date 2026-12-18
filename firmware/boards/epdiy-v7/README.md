@@ -30,8 +30,8 @@ IDF 6 的 `esp_blockdev`。重新启用前须获得符合规则的实现，完�
 参考工程使用 **ESP-IDF 5.5.4**，板级 manifest 限定 `>=5.5.4,<6.0`。
 仅放宽 manifest 中的版本范围不能解决上述兼容问题。
 
-默认构建目录为 `build/firmware/epdiy-v7/`。板级依赖已独立锁定在
-`firmware/dependencies.lock.epdiy-v7`，只选择此板时才会参与解析。
+默认构建目录为 `build/firmware/idf-<major.minor>/epdiy-v7/`。板级依赖已独立锁定在
+`firmware/boards/epdiy-v7/idf-<major.minor>.lock`，只选择此板时才会参与解析。
 烧录参数以构建生成的 `flash_args` 为准：ROM 启动头使用 DIO，bootloader 随后
 切换到 QIO；直接将启动头覆盖为 QIO 会导致 ROM 反复重启。
 

@@ -263,6 +263,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: f78e3fdaa2f728b69ba58a600d9e549fe3b6a3d2f3272c17afe279aec9ea2b79
+manifest_hash: bd9f4ceea353b7c495d155bd6c789fa480dcc0b5b998124106a84abb1086b459
 target: esp32s3
 version: 3.0.0

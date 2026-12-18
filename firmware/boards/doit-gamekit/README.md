@@ -174,7 +174,7 @@ tools/firmware.sh doit-gamekit monitor --port /dev/ttyACM1 --baud 2000000
 ```
 
 将串口替换为本板 CH343P 的实际设备。启动早期控制台为 115200，PXADB 初始化后
-UART0 切为 2000000。板卡依赖锁为 `firmware/dependencies.lock.doit-gamekit`，
+UART0 切为 2000000。板卡依赖锁为 `firmware/boards/doit-gamekit/idf-<major.minor>.lock`，
 由 Component Manager 自动生成。
 
 安装并启动商店等应用可直接使用开发入口：

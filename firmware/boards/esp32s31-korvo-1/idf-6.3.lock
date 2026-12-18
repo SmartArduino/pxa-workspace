@@ -1,4 +1,18 @@
 dependencies:
+  espressif/button:
+    component_hash: a1f34e8ed2e61ffef1a230fd9477005c2db335c7e1f6a239f43e5f119dcbe1b0
+    dependencies:
+    - name: espressif/cmake_utilities
+      registry_url: https://components.espressif.com
+      require: private
+      version: '*'
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 4.2.1
   espressif/cjson:
     component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
     dependencies:
@@ -65,6 +79,30 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.5.11
+  espressif/esp_lcd_touch:
+    component_hash: 3f85a7d95af876f1a6ecca8eb90a81614890d0f03a038390804e5a77e2caf862
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.2.1
+  espressif/esp_lcd_touch_gt1151:
+    component_hash: b00201a367fd60092db414efd2f477b36cb58d3bd66cef631165d628a7fe982c
+    dependencies:
+    - name: espressif/esp_lcd_touch
+      registry_url: https://components.espressif.com
+      require: public
+      version: ^1.2.0
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.1
   espressif/esp_lv_decoder:
     component_hash: 331d23c304cea5d1aed0ad3cea7774874dbaeebb2217e8db6bf3cc8485ac9f9f
     dependencies:
@@ -152,6 +190,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.14.3~1
+  espressif/led_strip:
+    component_hash: 28c6509a727ef74925b372ed404772aeedf11cce10b78c3f69b3c66799095e2d
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.5.5
   espressif/libpng:
     component_hash: 7c9bc5c7b53e3a415855192732a75661b2a8f99ffc37b2dc354484b904d0c53a
     dependencies:
@@ -222,18 +270,22 @@ dependencies:
       type: service
     version: 9.6.0~1
 direct_dependencies:
+- espressif/button
 - espressif/cjson
 - espressif/esp_audio_codec
 - espressif/esp_cam_sensor
 - espressif/esp_codec_dev
+- espressif/esp_lcd_touch
+- espressif/esp_lcd_touch_gt1151
 - espressif/esp_lv_decoder
 - espressif/esp_lvgl_port
 - espressif/esp_new_jpeg
 - espressif/esp_sccb_intf
 - espressif/freetype
+- espressif/led_strip
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: edef949d0906414e71249efb809e3ad55128121e9bc9f11cf858f24ddc4a721c
+manifest_hash: a5ab3054494797d40c084cca341d2a75d2889a391373cb40a2b3726e9017be40
 target: esp32s31
 version: 3.0.0

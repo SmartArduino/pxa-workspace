@@ -66,11 +66,9 @@ elseif(PXA_BOARD STREQUAL "esp-mosaico" AND PXA_BLUETOOTH_DISCOVERY STREQUAL "ON
     list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/boards/esp-mosaico/sdkconfig.bluetooth.defaults")
 endif()
 
-# Keep the generated Kconfig state per board. The shared firmware/sdkconfig
-# would otherwise leak flash size, partition table and feature choices from a
-# previously built board into the next one.
+# IDF generations can use different Kconfig defaults even for the same board.
 if(NOT SDKCONFIG)
-    set(SDKCONFIG "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.${PXA_BOARD}")
+    set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
 endif()
 
 # Board firmware and embedded PXA have independent release identities.
@@ -88,9 +86,10 @@ if(PXA_BOARD_BOOTLOADER_COMPONENT_DIRS)
     idf_build_set_property(BOOTLOADER_EXTRA_COMPONENT_DIRS
         "${PXA_BOARD_BOOTLOADER_COMPONENT_DIRS}" APPEND)
 endif()
-# Each board can resolve a different managed-component graph. Keep its exact
-# resolution in a separate lock file instead of rewriting another board's.
-idf_build_set_property(DEPENDENCIES_LOCK "dependencies.lock.${PXA_BOARD}")
+# Component Manager includes the active IDF in the dependency graph.
+# A board can switch IDF series without replacing the other series' lock.
+set(pxa_idf_series "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}")
+idf_build_set_property(DEPENDENCIES_LOCK "boards/${PXA_BOARD}/idf-${pxa_idf_series}.lock")
 # Component CMakeLists files are expanded in a separate CMake process. Publish
 # the selected board component through an ESP-IDF build property instead of
 # relying on the top-level PXA_BOARD cache variable in that process.
@@ -152,7 +151,7 @@ if(PXA_BLUETOOTH_DISCOVERY STREQUAL "ON" AND PXA_BOARD_COMPONENT STREQUAL "espp4
         message(FATAL_ERROR
             "Existing sdkconfig reserves ${CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL} bytes of internal DMA RAM, "
             "but the ESPP4-A Bluetooth profile allows ${pxa_bt_p4_reserve}. "
-            "Delete firmware/sdkconfig.espp4-a or use a fresh PXA_FIRMWARE_BUILD_ROOT for the Bluetooth build.")
+            "Review ${SDKCONFIG} or use a fresh PXA_FIRMWARE_BUILD_ROOT for the Bluetooth build.")
     endif()
 endif()
 if(PXA_BLUETOOTH_DISCOVERY STREQUAL "OFF" AND CONFIG_BT_ENABLED AND
