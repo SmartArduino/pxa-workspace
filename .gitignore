@@ -5,6 +5,8 @@
 /firmware/sdkconfig
 /firmware/sdkconfig.old
 /firmware/sdkconfig.*
+!/firmware/sdkconfig.defaults
+!/firmware/sdkconfig.reference-ui.defaults
 /firmware/managed_components/
 /host/esp-idf/components/lz4/demo
 /.pxa-tools/
@@ -13,11 +15,7 @@
 /.codex/
 /local/*
 !/local/README.md
-/tools/__pycache__/
-/tools/pxadb/__pycache__/
 /tools/pxadb/*.egg-info/
-/tools/pxadb-gui/__pycache__/
-/tools/pxadb-gui/pxadb_gui/__pycache__/
 /tools/pxadb-gui/*.egg-info/
 
 # Workspace locks and local tool state

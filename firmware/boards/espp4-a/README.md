@@ -349,7 +349,7 @@ RGB565 颜色、对齐和相邻保护区；此检查及其计时日志默认关�
 
 `tests/display-probe` 提供不写存档的原生 GameRender 测试应用：四个色块与移动
 标记持续重绘，点击切换四个方向。按应用签名流程构建为 `esp32p4` 包后，
-可用 `tools/measure-device-display.py` 测量；`--install --keep-installed` 安装并
+可用 `tools/device/measure-display.py` 测量；`--install --keep-installed` 安装并
 记录本轮测试包归属，之后使用相同的包和 `--ownership` 文件对比固件。
 每次使用新的 `--output` 目录，日志、截图和结果统一放在 `local/artifacts/`。
 最终一轮加 `--cleanup`，只移除本轮安装的测试应用并检查原有应用及版本仍在。

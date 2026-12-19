@@ -17,7 +17,7 @@ import statistics
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "pxadb"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pxadb"))
 import pxadb
 
 
@@ -64,7 +64,7 @@ def main():
     if args.render_pgo_build:
         if not args.expected_serial:
             parser.error("--render-pgo-build requires --expected-serial")
-        sys.path.insert(0, str(Path(__file__).resolve().parent / "game-perf"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "game-perf"))
         import render_pgo
         args.render_pgo_build = args.render_pgo_build.resolve()
     args.output.mkdir(parents=True, exist_ok=True)

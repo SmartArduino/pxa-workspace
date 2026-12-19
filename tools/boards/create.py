@@ -35,26 +35,27 @@ def create(root, name, target, template='minimal', reference=None, layout=None):
         link = f'参阅[参考板 {reference}](../{reference}/)，按本板资料核实接线和时序。'
     replacements = {'BOARD': name, 'TARGET': target, 'CHIP': target.upper(),
                     'TEMPLATE': template, 'REFERENCE': link, 'BUS': BUSES.get(template, '')}
-    files = {}
-    variants = ['common']
+    replacements['START_DISPLAY'] = 'StartBspDisplay' if template == 'existing-lvgl' else 'InitializeBoard'
+    # Only copy the declared files. Editor backups and local experiments never
+    # become source files in a generated board.
+    common = templates / 'common'
+    sources = {name: common / name for name in (
+        'AGENTS.md', 'README.md', 'CMakeLists.txt', 'board.cmake', 'idf_component.yml',
+        'partitions.csv', 'sdkconfig.defaults', 'src/board.cc', 'src/hardware.h')}
     if template in BUSES:
-        variants.append('managed-lcd')
-    if template not in BUSES or template == 'spi-lcd':
-        variants.append(template)
-    for variant in variants:
-        folder = templates / variant
-        if not folder.is_dir():
-            raise ValueError(f'Missing board templates: {folder}')
-        for path in folder.rglob('*'):
-            if not path.is_file():
-                continue
-            relative = path.relative_to(folder).as_posix()
-            if relative == 'hardware.cc':
-                relative = 'src/hardware.cc'
-            text = path.read_text()
-            for key, value in replacements.items():
-                text = text.replace(f'@{key}@', value)
-            files[relative] = text
+        lcd = templates / 'managed-lcd'
+        sources['src/hardware.cc'] = lcd / 'hardware.cc'
+        for relative in ('Kconfig.projbuild', 'tuning/low-memory.defaults', 'tuning/performance.defaults'):
+            sources[relative] = lcd / relative
+    else:
+        sources['src/hardware.cc'] = templates / ('custom.cc' if template == 'custom' else 'bsp.cc')
+
+    files = {}
+    for relative, path in sources.items():
+        text = path.read_text(encoding='utf-8')
+        for key, value in replacements.items():
+            text = text.replace(f'@{key}@', value)
+        files[relative] = text
     if layout:
         files['partitions.csv'] = (templates / 'blank-16m.csv').read_text()
         files['sdkconfig.defaults'] += 'CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y\n'

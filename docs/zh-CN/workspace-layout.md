@@ -33,7 +33,7 @@ ESP Host、存储、系统桥接与可选整机服务都在 `host/esp-idf/compon
 
 [板级教程](boards/README.md)从现有 BSP、SPI、RGB 和 DSI 等硬件条件选择模板。
 `tools/board.sh` 统一创建、检查、测试和测量。`firmware/templates/` 提供新板起点，
-`firmware/config/` 提供参考桌面基础配置，`firmware/cmake/` 处理选择、依赖和配置校验。
+[参考桌面默认配置](../../firmware/sdkconfig.reference-ui.defaults)与固件基础配置并列，`firmware/cmake/` 处理选择、依赖和配置校验。
 可复用的显示与输入辅助代码在 `firmware/components/pxa_board_common/`。
 资源档位由各板的 `tuning/` 选择性提供，见[板级调优](boards/tuning.md)。
 
@@ -49,6 +49,12 @@ tools/firmware.sh pai-touch monitor --port /dev/ttyACM0 --baud 115200
 
 不要将板级驱动放进通用 PXA component。已有产品可保持原有代码结构，仅在板级代码旁
 添加 adapter。
+
+## 设备工具
+
+日常板级检查与采样使用 `tools/board.sh`。细分场景的测量和验证脚本集中在
+[tools/device](../../tools/device/)，例如 `python3 tools/device/measure-display.py --help`。
+连接设备前先查看各脚本的参数，安装、卸载及恢复测试可能会改变设备上的应用和数据。
 
 ## App 开发
 

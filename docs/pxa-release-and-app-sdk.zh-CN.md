@@ -261,7 +261,7 @@ PXA 的 engine ABI 必须覆盖实际装载/调用契约，包括定制 WAMR、r
 
 - `deps/pxa-system/VERSION`、system/libpxa CMake、`libpxa/include/pxa/version.h`、`idf_component.yml`。
 - `scripts/package-sdk.sh`、`tools/package/build_guest_cpp_sdk.sh`、`resolve_wasi_sdk.sh`、`package_app.sh`、`build_package_manifest.py`、`build_pxa_provenance.py`。
-- `sdk/cmake/PxaGuest.cmake`、`sdk/guest-cpp/README.zh-CN.md`、`VALIDATION.zh-CN.md`。
+- `sdk/cmake/PxaGuest.cmake`、`sdk/guest-cpp/README.zh-CN.md`。
 - `spec/draft/abi-1.0-envelope.json`、`pxa-core.json`、各服务 JSON、`package.md`、Package/Container JSON。
 - `libpxa/src/package/inventory.c`、`artifact_select.c`、`manifest_decode.c`、`config/wamr.json`。
 - `simulator/desktop/CMakeLists.txt`、产品工作区 `tools/simulator.sh`、`host/esp-idf/components/pxadb/src_pxa_service.cc`、PXADB Python 工具。
@@ -270,6 +270,6 @@ PXA 的 engine ABI 必须覆盖实际装载/调用契约，包括定制 WAMR、r
 
 ## 文档与 GitHub Release 语言
 
-仓库默认首页使用中文 `README.md`，通过页首的 `English` 链接切换 `README.en.md`，英文页链接回中文。GitHub Markdown 不执行 JavaScript，不能可靠地自动按浏览器语言切换；不为此引入外部重定向服务。旧 `README.zh-CN.md` 可保留指向中文首页的入口，避免维护两份重复的中文内容。
+仓库默认首页使用中文 `README.md`，通过页首的 `English` 链接切换 `README.en.md`，英文页链接回中文。GitHub Markdown 不执行 JavaScript，不能可靠地自动按浏览器语言切换；不为此引入外部重定向服务。
 
 所有 GitHub Release 正文使用同一份双语说明：`## 中文` 在前，`## English` 在后。两部分说明相同的安装方法、兼容性、验证与限制。模板见 [release-notes-template.md](release-notes-template.md)。编辑已发布说明只更新文字，不移动 tag、不覆盖发行资产，也不把之后的源码修复描述成原发行二进制已经包含的功能。

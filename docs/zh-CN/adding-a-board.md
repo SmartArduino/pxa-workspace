@@ -81,8 +81,7 @@ firmware/boards/my-board/
 └── src/
     ├── board.cc         唯一的板级入口与回调
     ├── hardware.h       启动与加锁接口
-    ├── hardware.cc      硬件实现和编译阻断
-    └── st7789.h         SPI 模板提供的可选辅助函数
+    └── hardware.cc      硬件实现和编译阻断
 ```
 
 按 `missing`、`unknown_hardware`、`bringup_gates` 和 `errors` 补全信息。构建会从清单生成只供本板使用的 `pxa_board_config.h`。核实方向、字节序、供电和复位时序。模拟器可用 `simulator/profiles/my-board.toml` 描述逻辑视口与输入，GPIO 和 DMA 要在真机验证。
@@ -91,7 +90,7 @@ firmware/boards/my-board/
 
 ### 组件依赖
 
-生成的 `board.cmake` 在 IDF 发现组件前加载，选择 `PXA_BOARD_TARGET`、`PXA_BOARD_COMPONENT` 和[参考桌面基础配置](../../firmware/config/reference-ui.defaults)。同一硬件的不同产品可以参考 [doit-rt-pxa](../../firmware/boards/doit-rt-pxa/) 如何复用组件。整个构建只提供一个 `pxa_board_selected()`。
+生成的 `board.cmake` 在 IDF 发现组件前加载，选择 `PXA_BOARD_TARGET`、`PXA_BOARD_COMPONENT` 和[参考桌面基础配置](../../firmware/sdkconfig.reference-ui.defaults)。同一硬件的不同产品可以参考 [doit-rt-pxa](../../firmware/boards/doit-rt-pxa/) 如何复用组件。整个构建只提供一个 `pxa_board_selected()`。
 
 保留模板生成的 `CMakeLists.txt` 中的私有头文件生成及字体链接逻辑。将实际驱动加入本板的 `SRCS` 和 `PRIV_REQUIRES`，按需在本板 `idf_component.yml` 加入屏幕、触控或音频组件，审查许可证与传递依赖。生成的清单已声明 FreeType。
 

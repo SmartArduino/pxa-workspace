@@ -156,6 +156,6 @@ PXA_TEST_SANITIZERS=1 bash host/esp-idf/components/pxa/tests/test_host.sh
 python3 -m unittest discover -s tools/pxadb -p test_pxadb.py
 ```
 
-设备 UI / 截图检查使用 [validate_device.py](../tests/validate_device.py)，游戏采样使用 [measure-device-gameplay.py](../../../../tools/measure-device-gameplay.py)。
+设备 UI / 截图检查使用 [validate_device.py](../tests/validate_device.py)，游戏采样使用 [measure-gameplay.py](../../../../tools/device/measure-gameplay.py)。
 完整参数与原始数据位置见 pxa-apps 第二阶段报告。真机已覆盖两组八轮游戏、两次失败跳跃、两轮冷启动 UI 共 71 次 SHA 校验截图；
 模拟器用于圆屏 / DPI / UI 与游戏回归，不能模拟 S3 SIMD、QSPI 或物理触摸延迟。

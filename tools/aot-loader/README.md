@@ -41,10 +41,10 @@ python3 tools/aot-loader/compare.py \
 ## 操作与画面
 
 ```sh
-python3 tools/verify-device-aot-loader.py --port /dev/ttyACM1 --baud 2000000 \
+python3 tools/device/verify-aot-loader.py --port /dev/ttyACM1 --baud 2000000 \
   --rounds 3 --output local/aot-device
 
-PXADB_BAUD=2000000 python3 tools/measure-device-gameplay.py \
+PXADB_BAUD=2000000 python3 tools/device/measure-gameplay.py \
   --port /dev/ttyACM1 --expected-serial 28:84:85:63:b7:78 \
   --app pxa-jump-jump-3d --package <实际安装的签名包.pxa> \
   --size 296 240 --scenes idle charge --repeat 2 --seconds 3 --warmup 1 \
@@ -52,7 +52,7 @@ PXADB_BAUD=2000000 python3 tools/measure-device-gameplay.py \
 ```
 
 这些设备参数仅是本轮 pai-touch 示例。修改为实际设备的身份、尺寸与包。
-`verify-device-aot-loader.py --grant-media` 只适用于已知的 296×240 测试对话框。
+`verify-aot-loader.py --grant-media` 只适用于已知的 296×240 测试对话框。
 拒绝测试使用另行构造并签名的 QA 包，通过 `--reject-apps` 指定，不能指定正常应用。
 
 游戏截图需检查 `source`、帧编号及实际像素。启动后仍可能先捕获到 LVGL 旧画面；

@@ -135,7 +135,20 @@ def inspect(root: Path, name: str, build=None):
         errors.extend(issues)
     firmware = root / 'firmware'
     paths = [firmware / 'sdkconfig.defaults']
-    if selected != directory:
+    # Match the literal include used by generated boards and shared BSPs.
+    # Never execute CMake or follow a defaults path outside this firmware.
+    metadata_file = directory / 'board.cmake'
+    declaration = re.search(
+        r'^\s*set\(\s*PXA_BOARD_SDKCONFIG_BASE\s+"\$\{CMAKE_CURRENT_LIST_DIR\}/([^"$;]+)"\s*\)',
+        metadata_file.read_text() if metadata_file.is_file() else '', re.M)
+    if declaration:
+        base = (directory / declaration[1]).resolve()
+        if not base.is_relative_to(firmware) or not base.is_file():
+            errors.append('Check PXA_BOARD_SDKCONFIG_BASE in board.cmake. '
+                          'The reference UI defaults are in firmware/sdkconfig.reference-ui.defaults')
+        else:
+            paths.append(base)
+    elif selected != directory:
         paths.append(selected / 'sdkconfig.defaults')
     paths.append(directory / 'sdkconfig.defaults')
     config = read_config(paths)

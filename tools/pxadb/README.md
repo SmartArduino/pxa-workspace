@@ -236,7 +236,7 @@ interval between completions, even after the sample buffer fills. `first_us`
 and `tail_us` cover the time from start to the first completion and from the
 last completion to stop. With no completions, only `tail_us` covers the window.
 Timing fields saturate at UINT32_MAX microseconds.
-`tools/measure-device-voxel.py` runs the
+`tools/device/measure-voxel.py` runs the
 warmup, capture, sample download, screenshot and cleanup for an already
 installed signed Voxel package. The optional `--package` argument records a
 local package file hash in the report; install that same file first when using
@@ -488,7 +488,7 @@ sequences. Use an index smaller than 32 KiB for the first version and a larger
 index for the second. Repeat `--volume` for each volume on the board.
 
 ```sh
-python3 tools/verify-device-install.py --port /dev/ttyACM0 \
+python3 tools/device/verify-install.py --port /dev/ttyACM0 \
   --volume internal --volume sd --short short.pxa --large large.pxa \
   --output "local/artifacts/device-install/$(date +%Y%m%d-%H%M%S)"
 ```

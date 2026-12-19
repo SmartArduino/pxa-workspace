@@ -10,7 +10,7 @@ tools/board.sh new my-spi --template spi-lcd --target esp32s3
 
 对照原理图填写 `board-port.json`，确认 SPI 单次最大传输字节数。模板的 `DrawBuffers` 会根据逻辑宽度和分块行数计算 `buffers.transfer_bytes()`。双缓冲增加总内存，单次传输上限按一块计算。
 
-若已有面板驱动，直接把它创建的两个句柄放入 `panel.io` 和 `panel.handle`。若使用独占 SPI 总线的标准 ST7789，模板还生成 [src/st7789.h](../../../firmware/templates/spi-lcd/src/st7789.h)。在 `hardware.cc` 顶部添加 `#include "st7789.h"`，填写 `mosi`、`clock`、`cs`、`dc`、`reset` 五个真实引脚，再替换 `StartPanel`。以下示例假定屏幕已经上电、低有效复位、20 MHz、SPI 模式 0、RGB 顺序以及发送前交换字节。先核对你的屏幕资料。
+若已有面板驱动，直接把它创建的两个句柄放入 `panel.io` 和 `panel.handle`。若使用独占 SPI 总线的标准 ST7789，可直接使用[共用 ST7789 驱动辅助函数](../../../firmware/components/pxa_board_common/include/pxa_board_common/st7789.h)。在 `hardware.cc` 顶部添加 `#include <pxa_board_common/st7789.h>`，填写 `mosi`、`clock`、`cs`、`dc`、`reset` 五个真实引脚，再替换 `StartPanel`。以下示例假定屏幕已经上电、低有效复位、20 MHz、SPI 模式 0、RGB 顺序以及发送前交换字节。先核对你的屏幕资料。
 
 ```cpp
 bool StartPanel(Panel& panel) {

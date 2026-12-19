@@ -30,6 +30,12 @@ See the [consumer example](../host/esp-idf/examples/consumer/).
 
 ## Board Work
 
+Use `tools/board.sh` to create, inspect, test or benchmark a port. The
+[board templates](../firmware/templates/) share the
+[reference UI defaults](../firmware/sdkconfig.reference-ui.defaults). Specialized
+device measurements and verification commands live in [tools/device](../tools/device/).
+Run each script with `--help` before using it on a device.
+
 Place a board in `firmware/boards/<id>/`. Its component owns drivers,
 `idf_component.yml`, `sdkconfig.defaults`, `partitions.csv` and the
 `pxa_board_port_t` implementation. Use the wrapper so every board gets a

@@ -64,6 +64,14 @@ tools/board.sh check my-board --build-dir build/firmware/idf-6.2/my-board
 
 构建阶段从清单生成私有 `pxa_board_config.h`，验证芯片能否使用所列 GPIO。管脚方向、启动绑带、Flash/PSRAM 占用和电压仍需按原理图核对。既有手写板型可以继续直接维护 C++ 配置，无需补一份 JSON。
 
+## 更新已生成的板型
+
+如果板型使用早期模板，在 `board.cmake` 中将 `PXA_BOARD_SDKCONFIG_BASE` 指向
+`${CMAKE_CURRENT_LIST_DIR}/../../sdkconfig.reference-ui.defaults`。自定义的基础配置保持原样。
+使用原版 ST7789 辅助函数的板型可以换成 `#include <pxa_board_common/st7789.h>`，
+用 `pxa_board_common::St7789` 和 `pxa_board_common::StartSt7789`，编译通过后再移除本板的重复副本。
+已有面板时序或命令序列的定制实现仍由本板维护。
+
 ## 后续维护
 
 - [输入、音频、电源和存储](peripherals.md)讲解职责、启动顺序和实际参考板。

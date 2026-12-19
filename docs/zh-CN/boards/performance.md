@@ -36,6 +36,6 @@ tools/board.sh benchmark espp4-a --input "$candidate_capture" \
   --baseline "$baseline_capture"
 ```
 
-`--input` 可读取本工具的 `capture.json`，也能导入 `tools/measure-device-display.py` 或 `tools/measure-device-gameplay.py` 已完成的 JSON 报告。导入时可用 `--workload` 标记旧数据。若旧报告缺少板型，导入使用命令行板型，报告的 `board_recorded` 会标示该板型来自命令行。比较参数可以来自同一块板的不同固件，也可以来自不同板型。
+`--input` 可读取本工具的 `capture.json`，也能导入 `tools/device/measure-display.py` 或 `tools/device/measure-gameplay.py` 已完成的 JSON 报告。导入时可用 `--workload` 标记旧数据。若旧报告缺少板型，导入使用命令行板型，报告的 `board_recorded` 会标示该板型来自命令行。比较参数可以来自同一块板的不同固件，也可以来自不同板型。
 
 基准和候选需要相同的工作负载标签与探针模式。同一场景和方向内，先计算各轮指标的中位数，再给出候选中位数减基准中位数的差值。某个指标只在两组的所有重复中都有数据时才进入比较。原始采集保留每一轮样本及固件可提供的计数，报告标示溢出等影响指标的情况。

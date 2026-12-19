@@ -149,7 +149,7 @@ Start the collector **before** playing: opening a serial bridge may reset
 the board. Exercise representative gameplay, including effects, then stop
 all applications and press Enter. Alternatively add both
 `--render-pgo-build "$PXA_FIRMWARE_BUILD_ROOT/$board"` and
-`--expected-serial "$SERIAL"` to `tools/measure-device-gameplay.py`
+`--expected-serial "$SERIAL"` to `tools/device/measure-gameplay.py`
 to collect in the same serial session.
 Set `PXADB_BAUD` for that tool. The instrumented image is for training only;
 its timings are not comparable to normal builds. Keep runs short to avoid

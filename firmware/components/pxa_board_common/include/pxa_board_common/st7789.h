@@ -6,6 +6,8 @@
 #include <esp_lcd_panel_st7789.h>
 #include <pxa_board_common/lvgl_display.h>
 
+namespace pxa_board_common {
+
 // Optional starter for a dedicated write-only bus, standard 8-bit commands,
 // active-low reset and no panel-specific vendor command sequence.
 // Power supplies and backlight remain under board control.
@@ -20,7 +22,7 @@ struct St7789 {
 };
 
 inline esp_err_t StartSt7789(const St7789& lcd, uint32_t transfer_bytes,
-                            pxa_board_common::Panel& panel) {
+                            Panel& panel) {
     if (panel.io || panel.handle || !transfer_bytes || transfer_bytes > INT_MAX ||
         !lcd.clock_hz || lcd.mode < 0 || lcd.mode > 3) return ESP_ERR_INVALID_ARG;
     spi_bus_config_t bus = {};
@@ -59,3 +61,5 @@ inline esp_err_t StartSt7789(const St7789& lcd, uint32_t transfer_bytes,
     panel.swap_bytes = lcd.swap_bytes;
     return ESP_OK;
 }
+
+}  // namespace pxa_board_common

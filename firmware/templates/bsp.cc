@@ -6,8 +6,8 @@
 
 lv_display_t* StartHardware() {
     // The BSP owns the panel, LVGL, input, task and tick. Return its real display.
-    // Replace StartBspDisplay with the function provided by your BSP.
-    return StartBspDisplay();
+    // Replace @START_DISPLAY@ with the function provided by your BSP.
+    return @START_DISPLAY@();
 }
 
 // For a custom BSP task, replace BOTH functions with its recursive lock pair.

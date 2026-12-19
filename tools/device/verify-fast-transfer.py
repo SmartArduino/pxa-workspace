@@ -14,7 +14,7 @@ import time
 import uuid
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "pxadb"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pxadb"))
 import pxadb
 
 

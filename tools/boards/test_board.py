@@ -20,8 +20,8 @@ class BoardTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix='pxa board ')
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
-        for name in ('firmware/templates', 'firmware/config'):
-            shutil.copytree(ROOT / name, self.root / name)
+        shutil.copytree(ROOT / 'firmware/templates', self.root / 'firmware/templates')
+        shutil.copy2(ROOT / 'firmware/sdkconfig.reference-ui.defaults', self.root / 'firmware')
         self.name = 'my-board'
         self.folder = self.root / 'firmware/boards' / self.name
         self.spec = self.folder / 'board-port.json'
@@ -53,6 +53,31 @@ class BoardTests(unittest.TestCase):
                 self.assertTrue(status['bringup_gates'])
                 self.assertEqual(status['missing'], [])
                 self.assertIn('pxa_board_selected(void)', (Path(result['directory']) / 'src/board.cc').read_text())
+
+    def test_shared_templates_only_emit_selected_board_files(self):
+        (self.root / 'firmware/templates/common/notes.tmp').write_text('unrelated')
+        for template in TEMPLATES:
+            with self.subTest(template=template):
+                create(self.root, template, 'esp32p4', template)
+                port = self.folder.parent / template
+                self.assertFalse((port / 'notes.tmp').exists())
+                self.assertFalse((port / 'src/st7789.h').exists())
+                base = (port / 'board.cmake').read_text().split('PXA_BOARD_SDKCONFIG_BASE "')[1].split('"')[0]
+                self.assertTrue(Path(base.replace('${CMAKE_CURRENT_LIST_DIR}', str(port))).is_file())
+                source = (port / 'src/hardware.cc').read_text()
+                self.assertNotRegex(source, r'@[A-Z_]+@')
+                self.assertEqual('StartBspDisplay()' in source, template == 'existing-lvgl')
+                self.assertEqual('InitializeBoard()' in source, template == 'minimal')
+                managed = template in ('spi-lcd', 'rgb-lcd', 'mipi-dsi')
+                self.assertEqual((port / 'Kconfig.projbuild').exists(), managed)
+                self.assertEqual((port / 'tuning').is_dir(), managed)
+
+    def test_missing_reference_defaults_are_reported_before_build(self):
+        self.ready()
+        (self.root / 'firmware/sdkconfig.reference-ui.defaults').unlink()
+        result = self.check()
+        self.assertFalse(result['static_ready'])
+        self.assertIn('PXA_BOARD_SDKCONFIG_BASE', ' '.join(result['errors']))
 
     def test_mipi_target_and_destination_boundaries(self):
         with self.assertRaises(ValueError):

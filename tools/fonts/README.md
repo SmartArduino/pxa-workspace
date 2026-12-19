@@ -78,6 +78,6 @@ TTF 缩小主要节省 Flash，不能按文件大小推算 RAM。使用同一字
 
 生成器先写临时文件，完整校验后原子替换输出；失败保留原文件，并保留既有输出权限（新输出继承 base 权限）。支持 base 原位更新并正确记录原始摘要，拒绝用输出覆盖源字体或 corpus，TTF 读取句柄会在替换前关闭。切换地区时会从对应源 face 更新 CJK 字形，不能将 TC/JP base 的字形仅改名为 SC；仅同地区才保留原轮廓。字形去重不会把有效字符合并为 `.notdef`（glyph ID 0）。
 
-进一步完善的验证见 `deps/pxa-system/docs/zh-CN/input-methods-refinement-20261015.md`；首次扩字表的记录见 `deps/pxa-system/docs/zh-CN/input-methods-character-coverage-20261015.md`。之前阅读器报告的繁体语料验收适用于此前的较大字体；默认精简配置明确不再包含未选语言，阅读繁体作品应选择双字集或相应 corpus。
+默认精简配置只包含已选语言。阅读繁体作品时应选择双字集或相应 corpus。输入法与字体的配合见 [PXA 输入法](../../deps/pxa-system/docs/zh-CN/input-methods.md)。
 
 缺字占位在 PXA 固件、桌面及浏览器模拟器中默认开启。正常字体与图标回退仍优先查询，全部未命中时才显示方框；补字不能依靠关闭占位隐藏问题。`common/study/tests/guests/study-font-probe` 显示补充汉字、拼音/音标、图标，以及故意未收录的 U+0378，供真机与模拟器检查。

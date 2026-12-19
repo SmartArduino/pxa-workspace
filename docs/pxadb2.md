@@ -292,7 +292,7 @@ All stages start at the sampled input timestamp: `present` ends at submission
 to the render pipeline; `visible` ends at completed LCD transfer. Captures must
 also prove that the game surface is visible and that input changes pixels below
 the FPS overlay. Counts can differ because delivery and presentation coalesce.
-`tools/measure-device-game-input.py` performs that check; it does not measure
+`tools/device/measure-game-input.py` performs that check; it does not measure
 physical touch scanning delay before the timestamped synthetic sample.
 `MEMORY START` resets ESP-IDF allocation minima for the current measurement;
 `MEMORY STOP` returns the snapshot before restoring the boot-wide minima.
