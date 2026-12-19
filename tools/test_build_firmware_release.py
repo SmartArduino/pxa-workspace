@@ -20,8 +20,12 @@ spec.loader.exec_module(release)
 class FirmwareLayout(unittest.TestCase):
     def test_maintained_gamekit_replaces_retired_revisions(self):
         self.assertIn('doit-gamekit-2', release.BOARDS)
-        self.assertNotIn('doit-gamekit', release.BOARDS)
-        self.assertNotIn('doit-gamekit-1', release.BOARDS)
+        for board in ('doit-gamekit', 'doit-gamekit-1'):
+            with self.subTest(board=board):
+                self.assertNotIn(board, release.BOARDS)
+                self.assertFalse((release.ROOT / 'firmware/boards' / board).exists())
+                for directory in ('factory/profiles', 'simulator/profiles'):
+                    self.assertFalse((release.ROOT / directory / f'{board}.toml').exists())
 
     def test_patch_firmware_uses_its_declared_older_store_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:

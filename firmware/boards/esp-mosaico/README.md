@@ -40,7 +40,7 @@ GPIOs are driven. No eFuse is written by this firmware.
   4-column / 2-row-aligned dirty areas. Its capacity equals the previous two
   240-row scratch buffers; it eliminates their copy into a separate producer.
   A dedicated flush task sends aligned, contiguous snapshot rows directly
-  from PSRAM using the same SPI DMA mode as DOIT GameKit 1. The SPI bus
+  from PSRAM using SPI DMA. The SPI bus
   reserves enough DMA descriptors for a contiguous full-screen transaction.
   Narrow strided windows use two internal buffers. Set
   `CONFIG_PXA_MOSAICO_LCD_STAGING_ROWS` from 1 to 16. Each full-width row

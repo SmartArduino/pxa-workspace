@@ -78,7 +78,7 @@ Follow its guide for first installation, system fonts, serial settings and subse
 | `m5stack-tab5` | ESP32-P4, 720×1280 DSI display, ESP32-C6 Wi-Fi; not yet verified on hardware | [M5Stack Tab5](firmware/boards/m5stack-tab5/README.md) |
 | `lilygo-t-deck` | ESP32-S3, 320×240, touch, keyboard and trackball; not yet verified on hardware | [LilyGo T-Deck](firmware/boards/lilygo-t-deck/README.md) |
 
-See [firmware/boards](firmware/boards/) for additional integrations. `doit-gamekit` and `doit-gamekit-1` are no longer maintained or included in new firmware releases; historical sources remain available.
+See [firmware/boards](firmware/boards/) for additional integrations.
 
 Buy the ESPP4-A dev board: [Doiting store](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/) (international) · [Taobao](https://item.taobao.com/item.htm?id=1095988190697) (mainland China).
 

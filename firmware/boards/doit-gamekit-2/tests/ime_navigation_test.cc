@@ -1,10 +1,10 @@
-#include "doit_gamekit_navigation.h"
+#include "doit_gamekit_2_navigation.h"
 #include "pxa/lvgl/pxa_lvgl_ime.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 
-using namespace doit_gamekit;
+using namespace doit_gamekit_2;
 alignas(64) static uint32_t pixels[320 * 240];
 static uint32_t tick;
 static void Update(KeyNavigation& nav, lv_obj_t* scope, uint32_t buttons = 0) {
@@ -122,5 +122,5 @@ int main() {
     assert(!std::strcmp(lv_textarea_get_text(input), "你"));
     nav.Update(nullptr, false, 0, tick); pxa_lvgl_ime_destroy(ime);
     nav.Deinitialize(); lv_indev_delete(pointer); lv_deinit();
-    std::puts("DOIT GameKit local and PXA Provider keypad IME tests passed");
+    std::puts("DOIT GameKit 2 local and PXA Provider keypad IME tests passed");
 }

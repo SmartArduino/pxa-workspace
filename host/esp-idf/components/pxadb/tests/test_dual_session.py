@@ -60,7 +60,8 @@ constexpr int pdTRUE=1;
 constexpr int ESP_OK=0;
 uint64_t now_us=100;
 int64_t esp_timer_get_time() {return static_cast<int64_t>(now_us);}
-unsigned esp_log_timestamp() {return unsigned(now_us/1000);}
+unsigned log_ms=3600;
+unsigned esp_log_timestamp() {return log_ms;}
 void vTaskDelay(unsigned) {std::this_thread::yield();}
 std::mutex tx_lock,log_lock;
 void* s_tx_mutex=&tx_lock;
@@ -184,6 +185,14 @@ void request(unsigned endpoint,unsigned sequence,const char* command) {
 bool has(unsigned endpoint,unsigned sequence,const char* kind) {
     return outgoing[endpoint].find("PXADB1 "+std::to_string(sequence)+" "+kind+" ")!=std::string::npos;
 }
+bool has_ok_payload(unsigned endpoint,unsigned sequence,const char* expected) {
+    unsigned char encoded[192];size_t size=0;
+    assert(mbedtls_base64_encode(encoded,sizeof(encoded),&size,
+                                 reinterpret_cast<const unsigned char*>(expected),strlen(expected))==0);
+    const auto line="PXADB1 "+std::to_string(sequence)+" OK "+
+                    std::string(reinterpret_cast<const char*>(encoded),size)+"\n";
+    return outgoing[endpoint].find(line)!=std::string::npos;
+}
 std::vector<uint8_t> encode(const std::vector<uint8_t>& raw) {
     std::vector<uint8_t> out(1);size_t at=0;
     for(auto byte:raw){if(!byte||out.size()-at==255){out[at]=out.size()-at;at=out.size();out.push_back(0);if(!byte)continue;}out.push_back(byte);}
@@ -236,6 +245,17 @@ int main() {
     const char* error=nullptr;assert(QueueInput(input,&error));
     request(1,61,"BYE");assert(s_input_owner==0&&!s_input_cancel_pending&&s_accepted_pointer.pressed());
     request(1,62,"HELLO");s_current_session=&s_sessions[1];SendInputAck(input,"processed");assert(has(0,60,"OK")&&!has(1,60,"OK"));
+    // The log clock has its own epoch. The ACK must preserve both clocks
+    // even at full field width and omit responses to fire-and-forget events.
+    assert(has_ok_payload(0,60,"event=1;device_us=100;log_ms=3600;status=processed"));
+    const auto previous=outgoing[0];
+    auto timing=input;timing.request_sequence=0;
+    SendInputAck(timing,"processed");assert(outgoing[0]==previous);
+    timing.request_sequence=60;timing.event_sequence=UINT32_MAX;
+    now_us=9000000000000000000LL;log_ms=UINT32_MAX;
+    SendInputAck(timing,"processed");
+    assert(has_ok_payload(0,60,"event=4294967295;device_us=9000000000000000000;log_ms=4294967295;status=processed"));
+    now_us=100;log_ms=3600;
     auto second=input;second.session_id=1;second.session_generation=s_sessions[1].generation;
     assert(!QueueInput(second,&error)&&!strcmp(error,"input_session_busy"));
     request(0,63,"HELLO");assert(s_input_cancel_pending);outgoing[0].clear();SendInputAck(input,"processed");assert(!has(0,60,"OK"));

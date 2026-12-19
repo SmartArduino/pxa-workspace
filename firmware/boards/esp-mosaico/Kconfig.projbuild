@@ -4,8 +4,8 @@ config PXA_MOSAICO_LCD_PSRAM_DMA_DIRECT
     bool "Send contiguous output rows directly from PSRAM"
     default y
     help
-        Reuse aligned, immutable scanout rows as SPI DMA input, as on
-        DOIT GameKit 1. Narrow strided windows retain internal staging.
+        Reuse aligned, immutable scanout rows as SPI DMA input.
+        Narrow strided windows retain internal staging.
         Disable to use the original two internal staging buffers throughout.
 
 config PXA_MOSAICO_LCD_COMPACT_UI

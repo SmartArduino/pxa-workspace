@@ -329,14 +329,14 @@ transfer and package management.
 
 多点触摸调试先查询 `input capabilities`，以连接目标返回的 `max_pointers` 为准。
 当前实现中 pai-touch、esp-mosaico 提供两个独立调试接触点；
-esp32s31-korvo-1、doit-gamekit、sensecap-watcher 和产品模拟器提供五个。
+esp32s31-korvo-1、doit-gamekit-2、sensecap-watcher 和产品模拟器提供五个。
 调试接触点数量不代表实体触摸屏的能力，旧固件仍可能只报告一个。协议为
 `INPUT POINTER <DOWN|MOVE|UP|CANCEL> x y id`，`INPUT CANCEL` 取消全部接触点，
 KEY 在切换界面前也取消所有注入手势。CANCEL 不应触发点击或射击。
 连续手势应复用一个 `PxaDbClient` 连接；每指必须先 DOWN，独立 MOVE，最后 UP
 或 CANCEL。设备编号不合法、重复 DOWN 或没有 DOWN 的 MOVE 会被拒绝。
 
-GameKit 的 `input capabilities` 另外报告 `controller_mask=4095`。
+GameKit 2 的 `input capabilities` 另外报告 `controller_mask=4095`。
 `INPUT CONTROLLER 0 connected buttons` 注入完整12位手柄状态，connected 为0或1，
 断开时 buttons 必须为0。按钮位与 PXA SDK 的 `PXA_CONTROLLER_*` 相同。
 板卡在正常50ms上报路径中交付这些状态；实体按键优先，实体接管、CANCEL、KEY、
@@ -355,7 +355,7 @@ pai-touch 的注入复用两个物理触点设备，调试期间暂停控制器�
 读到后恢复；正在进行的实体手势不会被调试注入抢占。这里验证驱动后的游戏链路，
 不包含实体触摸传感器采样延迟。
 
-Korvo 复用已有五个物理 LVGL 触点通道；GameKit、Watcher 按需创建额外调试通道。
+Korvo 复用已有五个物理 LVGL 触点通道；GameKit 2、Watcher 按需创建额外调试通道。
 这三种适配器用固定容量的逐指队列保留 DOWN/UP 边沿，只合并连续 MOVE。
 LVGL 任务消费队列，调试任务不直接调用应用触摸回调。单指 CANCEL 不影响其他
 仍按住的手指；`INPUT CANCEL`、会话清理和五秒无输入超时负责释放全部注入状态。

@@ -82,7 +82,7 @@ def main():
     directory=Path(__file__).resolve().parent
     root=directory.parents[4]
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--board-source',type=Path,default=root/'firmware/boards/doit-gamekit/src/doit_gamekit_board.cc')
+    p.add_argument('--board-source',type=Path,default=root/'firmware/boards/doit-gamekit-2/src/doit_gamekit_2_board.cc')
     a=p.parse_args()
     integration=(directory.parent/'src/pxa_product.cc').read_text()
     board=a.board_source.read_text()

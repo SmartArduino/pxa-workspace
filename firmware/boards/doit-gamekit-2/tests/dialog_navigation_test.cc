@@ -1,12 +1,6 @@
-#ifdef PXA_TEST_GAMEKIT_1
-#include "doit_gamekit_1_navigation.h"
-#include "doit_gamekit_1_input.h"
-using namespace doit_gamekit_1;
-#else
-#include "doit_gamekit_navigation.h"
-#include "doit_gamekit_input.h"
-using namespace doit_gamekit;
-#endif
+#include "doit_gamekit_2_navigation.h"
+#include "doit_gamekit_2_input.h"
+using namespace doit_gamekit_2;
 #include <cassert>
 #include <cstdio>
 extern "C" {

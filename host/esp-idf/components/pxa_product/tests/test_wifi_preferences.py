@@ -138,7 +138,7 @@ def main():
     root = directory.parents[4]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--board-source', type=Path, default=
-                        root/'firmware/boards/doit-gamekit-1/src/doit_gamekit_1_board.cc')
+                        root/'firmware/boards/doit-gamekit-2/src/doit_gamekit_2_board.cc')
     args = parser.parse_args()
     api = (directory.parents[1]/'pxa_product/src/board_port.c').read_text()
     board = args.board_source.read_text()

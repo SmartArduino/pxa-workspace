@@ -1,9 +1,9 @@
-#include "doit_gamekit_refresh.h"
+#include "doit_gamekit_2_refresh.h"
 #include <lvgl.h>
 #include <cassert>
 #include <cstdio>
 
-using namespace doit_gamekit;
+using namespace doit_gamekit_2;
 struct State {
     RefreshTracker tracker;
     unsigned content = 0, diagnostics = 0, rounding_events = 0;
@@ -71,5 +71,5 @@ int main() {
     lv_refr_now(display);
     assert(state.content == 4 && state.diagnostics == 2);
     lv_deinit();
-    std::puts("DOIT GameKit real LVGL diagnostic/content refresh tests passed");
+    std::puts("DOIT GameKit 2 real LVGL diagnostic/content refresh tests passed");
 }

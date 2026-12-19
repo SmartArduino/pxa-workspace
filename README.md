@@ -80,7 +80,7 @@ tools/firmware.sh doit-gamekit-2 build
 | `m5stack-tab5` | ESP32-P4，720×1280 DSI 屏，ESP32-C6 Wi-Fi；尚未真机验证 | [M5Stack Tab5](firmware/boards/m5stack-tab5/README.zh-CN.md) |
 | `lilygo-t-deck` | ESP32-S3，320×240，触摸、键盘与轨迹球；尚未真机验证 | [LilyGo T-Deck](firmware/boards/lilygo-t-deck/README.zh-CN.md) |
 
-更多板级实现见 [firmware/boards](firmware/boards/)。`doit-gamekit`、`doit-gamekit-1` 已停止维护和新固件发布，保留历史源码。
+更多板级实现见 [firmware/boards](firmware/boards/)。
 
 购买 ESPP4-A 开发板：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）。
 

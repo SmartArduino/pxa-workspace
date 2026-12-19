@@ -5,8 +5,7 @@
 硬件依据 [V2.0 原理图](docs/SCH_V2.0_2026-11-10.pdf) 和
 [电池采样参考参数](docs/lQLPJyFyvbjorynNAXzNAXqwZ-qFYo92tusKxAFeuE7wAA_378_380.png_720x720.jpg)。
 
-`doit-gamekit`、`doit-gamekit-1` 已停止维护和后续固件发布，源码与历史配置保留。
-各版引脚和电源电路不同，固件不能跨硬件版本混刷。
+安装前请核对机身标注的 V2.0。不同版本的引脚和电源电路有差异，固件不能混刷。
 
 ## 接线与外设
 
@@ -187,5 +186,13 @@ TLS 握手使用 PSRAM。视频配置使用 8 个 Wi-Fi 静态接收缓冲、8 �
 `transport_busy`。耗时控制命令仍由同一任务串行执行。
 只需单端时可关闭 `CONFIG_PXADB_UART_SECONDARY`，或将主传输选为 UART。
 
-板级回归测试：`bash firmware/boards/doit-gamekit-2/tests/test_host.sh`，包括
-输入、触摸、送屏布局、电压校正、USB 有效电平、去抖及 ADC 故障隔离。
+## 板级回归测试
+
+在工作区根目录运行以下命令。常规测试覆盖按键、触摸、画面合成、送屏、背光、电压采样与电源检测，以及音量和 Wi-Fi 设置持久化。
+导航测试会单独编译带 ASan 和 UBSan 的 LVGL，覆盖焦点、输入法、权限弹窗、无响应对话框和刷新计数。
+请先用 ESP-IDF 配置一次工程以获取 LVGL，或用 `PXA_LVGL_SOURCE` 指向同版本源码。导航测试还需要 Clang、CMake、pkg-config、SDL2 和 FreeType 开发包。
+
+```sh
+tools/board.sh test doit-gamekit-2
+tools/board.sh test doit-gamekit-2 --suite test_navigation.sh
+```

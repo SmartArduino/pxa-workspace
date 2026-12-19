@@ -1,10 +1,10 @@
-#include "doit_gamekit_surface.h"
+#include "doit_gamekit_2_surface.h"
 #include <array>
 #include <cassert>
 #include <vector>
 #include <cstring>
 
-using namespace doit_gamekit;
+using namespace doit_gamekit_2;
 static void CheckDirectEligibility() {
     std::array<uint16_t, kWidth * kHeight> pixels{};
     for (const int scale : {1, 2, 4}) {

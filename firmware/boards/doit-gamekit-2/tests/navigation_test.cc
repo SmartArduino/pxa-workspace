@@ -1,22 +1,10 @@
-#ifdef PXA_TEST_GAMEKIT_1
-#include "doit_gamekit_1_navigation.h"
-#elif defined(PXA_TEST_GAMEKIT_2)
 #include "doit_gamekit_2_navigation.h"
-#else
-#include "doit_gamekit_navigation.h"
-#endif
 #include "pxa_board_common/key_cursor.h"
 #include "pxa/lvgl/pxa_lvgl_button.h"
 #include <cassert>
 #include <cstdio>
 
-#ifdef PXA_TEST_GAMEKIT_1
-using namespace doit_gamekit_1;
-#elif defined(PXA_TEST_GAMEKIT_2)
 using namespace doit_gamekit_2;
-#else
-using namespace doit_gamekit;
-#endif
 static uint32_t tick;
 static unsigned clicks, releases, typed;
 alignas(64) static uint32_t frame[320 * 240];
@@ -107,7 +95,6 @@ int main() {
     lv_obj_add_state(disabled, LV_STATE_DISABLED);
     Update(navigation);
     assert(navigation.focused() == first);
-#if defined(PXA_TEST_GAMEKIT_1) || defined(PXA_TEST_GAMEKIT_2)
     // Home restores bookmarks through the discovered keypad group before
     // Update runs. Touch mode must not repeatedly create a default blue focus
     // and immediately discard it. Re-enabling the pad restores its selection.
@@ -143,7 +130,6 @@ int main() {
     const unsigned restored_events = focus_events;
     for (unsigned i = 0; i < 20; ++i) Update(navigation, 0, nullptr, true, 60);
     assert(focus_events == restored_events);
-#endif
     Tap(navigation, Right);
     assert(navigation.focused() == right);
     Tap(navigation, Left);
@@ -443,5 +429,5 @@ int main() {
     navigation.Deinitialize();
     lv_indev_delete(pointer);
     lv_deinit();
-    std::puts("DOIT GameKit real LVGL focus navigation tests passed");
+    std::puts("DOIT GameKit 2 real LVGL focus navigation tests passed");
 }

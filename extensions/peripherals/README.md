@@ -88,7 +88,7 @@ the SDK writes descriptors into the caller's span. Hardware pin mappings and
 reserved resources are documented by the board, not hard-coded in applications.
 Module-specific LED matrix and audio accessory drivers remain separate work.
 Watcher exposes `indicator.rgb`, `grove.i2c`, `camera.jpeg` and `vision.inference`;
-Korvo exposes `indicator.rgb` and `camera.jpeg`. GameKit1 exposes the single-color
+Korvo exposes `indicator.rgb` and `camera.jpeg`. GameKit 2 exposes the single-color
 `indicator.status` GPIO-kind port.
 See the board READMEs for reserved addresses and electrical constraints. The
 `examples/indicator` app demonstrates discovery, exact permission scope, RGB

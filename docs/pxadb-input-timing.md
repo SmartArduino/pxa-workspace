@@ -29,15 +29,11 @@ queues. Test controller press/release events in the Guest and actual game
 movement/menu response separately. For press duration, distinguish the
 requested interval, ACK interval and observed Guest interval.
 
-GameKit retains up to eight distinct pending remote controller states. Repeated
-identical states are keepalives and use no additional slot. The board posts
-one state per input poll, acknowledging its local head only after the Host
-accepts it. A full board queue rejects a new distinct state; PXADB's existing
-failure handling then cancels synthetic input. Explicit cancellation, timeout
-and physical takeover also clear pending remote states. A Host post already
-in flight may still complete, but cannot consume the replacement queue.
-These semantics do not preserve the original timing of an injection delayed
-by a stalled UI task.
+GameKit 2 stores the latest remote controller state. Two updates arriving
+before the next input poll can collapse into one. Hold a press until the
+Guest observes it, then release it. Physical input takes priority. Cancelling
+remote control restores local input. A native dialog or focus mode can consume
+a button before it reaches the Guest.
 
 The main-loop probe refuses to start when any package is active. It checks
 device identity and log-clock support before sending interactive input, and
@@ -45,8 +41,9 @@ does not stop an existing app during failed preflight cleanup:
 
 ```sh
 python3 -m unittest discover -s tools/game-perf -p test_main_loop_probe.py -v
-python3 firmware/boards/doit-gamekit/tests/run_controller.py
+python3 host/esp-idf/components/pxadb/tests/test_dual_session.py
 ```
 
-The latter runs the queue model, the actual board reporting method and the
-actual firmware ACK encoder under ASan/UBSan. It does not connect to hardware.
+The second test runs the firmware ACK encoder against two simulated links.
+It covers delayed replies, session changes, independent clocks and field limits.
+Neither test connects to hardware.

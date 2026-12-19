@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BOARDS = ('pai-touch', 'esp-mosaico', 'esp32s31-korvo-1', 'sensecap-watcher', 'doit-gamekit-2', 'esps31-32', 'espp4-a',
+BOARDS = ('pai-touch', 'esp-mosaico', 'esp32s31-korvo-1', 'sensecap-watcher', 'doit-gamekit-2', 'doit-esp32s31-devkit', 'espp4-a',
           'm5stack-tab5', 'lilygo-t-deck')
 
 

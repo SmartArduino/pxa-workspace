@@ -62,7 +62,7 @@ Build the optional base-alignment profile reproducibly without editing the SDK's
 task_out="$PWD/local/artifacts/game-perf/$(date +%Y%m%d-%H%M%S)"
 compiler=$(python3 tools/game-perf/build_compiler.py --output "$task_out" --jobs 3)
 PXA_APP_SOURCE_ROOT="$PWD/local/pxa-apps" WAMRC="$compiler" \
-  bash tools/pxa/package_app.sh snes-emulator "$task_out/package" doit-gamekit-1
+  bash tools/pxa/package_app.sh snes-emulator "$task_out/package" doit-gamekit-2
 ```
 
 The builder creates an isolated worktree and uses the SDK's pinned LLVM
@@ -173,7 +173,7 @@ latency separately. Restore the normal image if there is no clear benefit.
 Run from the workspace root with the App checkout at `local/pxa-apps`:
 
 ```sh
-bash tools/app.sh build quake-probe --board doit-gamekit \
+bash tools/app.sh build quake-probe --board doit-gamekit-2 \
   --source-root tools/game-perf/profiles --target esp32s31 --output local/replay-frame-io
 ```
 
@@ -248,7 +248,7 @@ For example, from a checkout containing these profiles:
 
 ```sh
 PXA_GAME_APPS_ROOT=/absolute/path/to/matching/pxa-apps \
-bash tools/app.sh build quake2-main-loop --board doit-gamekit \
+bash tools/app.sh build quake2-main-loop --board doit-gamekit-2 \
   --source-root tools/game-perf/profiles --target esp32s31 --aot-only \
   --output local/main-loop-q2
 ```
@@ -349,7 +349,7 @@ codec. Use the same built AOT when changing probe mode or Host firmware.
 
 ```sh
 PXA_GAME_APPS_ROOT="$PWD/local/pxa-apps" bash tools/app.sh build quake-light-cache-fast \
-  --board doit-gamekit --source-root tools/game-perf/profiles --target esp32s31 \
+  --board doit-gamekit-2 --source-root tools/game-perf/profiles --target esp32s31 \
   --aot-only --output build/quake-probe
 python3 tools/game-perf/run_quake_host_probe.py quake build/quake-run \
   --elf FULL_ELF_SHA256 --version INSTALLED_VERSION --mode 5 --controls
