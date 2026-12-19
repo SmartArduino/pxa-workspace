@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "espp4_pins.h"
 #include <atomic>
 #include <driver/i2c_master.h>
 #include <driver/i2s_std.h>
@@ -26,7 +27,7 @@ private:
     std::atomic<uint8_t> volume_{60};
     bool output_failed_ = false;
     bool signal_logged_ = false;
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
     void LogPlaybackSignals();
     bool pa_enabled_ = false;
     unsigned playback_probe_frames_ = 4;

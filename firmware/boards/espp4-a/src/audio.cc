@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "espp4_a_audio.h"
-#include "espp4_a_pins.h"
 #include <algorithm>
 #include <driver/gpio.h>
 #include <esp_codec_dev_defaults.h>
 #include <es8311_codec.h>
 #include <esp_log.h>
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
 #include <esp_timer.h>
 #endif
 
@@ -17,7 +16,7 @@ bool Espp4Audio::Check(int result, const char* operation) {
 }
 
 bool Espp4Audio::Initialize() {
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
     constexpr auto pa = gpio_num_t(PXA_ESPP4_AUDIO_PA_GPIO);
     const gpio_config_t amp = {.pin_bit_mask = 1ULL << pa, .mode = GPIO_MODE_INPUT_OUTPUT};
     if (!Check(gpio_set_level(pa, 0), "PA off") ||
@@ -35,7 +34,7 @@ bool Espp4Audio::Initialize() {
     if (!Check(i2c_new_master_bus(&bus_config, &bus), "audio I2C")) return false;
     i2s_chan_config_t channels = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     channels.dma_desc_num = 3; channels.dma_frame_num = 320; channels.auto_clear = true;
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
     playback_probe_frames_ = channels.dma_desc_num + 1;
 #endif
     if (!Check(i2s_new_channel(&channels, &tx_, &rx_), "I2S channels")) return false;
@@ -57,10 +56,9 @@ bool Espp4Audio::Initialize() {
     config.gpio_if = audio_codec_new_gpio();
     config.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH;
     config.pa_pin = GPIO_NUM_NC;
-#if PXA_ESPP4_RT_PXA
-    config.use_mclk = true;
-#else
-    config.use_mclk = false; // Match supplier's BCLK-derived ES8311 clock.
+    config.use_mclk = PXA_ESPP4_AUDIO_USE_MCLK;
+#if !PXA_ESPP4_AUDIO_USE_MCLK
+    // Match the supplier's BCLK-derived ES8311 clock and gain.
     config.hw_gain = {.pa_voltage = 3.3f, .codec_dac_voltage = 3.3f};
 #endif
     if (!Check(data && config.ctrl_if && config.gpio_if ? ESP_OK : ESP_ERR_NO_MEM,
@@ -88,7 +86,7 @@ bool Espp4Audio::Initialize() {
         }, [](void* c, int16_t* pcm, size_t n) {
             return static_cast<Espp4Audio*>(c)->Read(pcm, n);
         }, this)) return false;
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
     ESP_LOGI("espp4_audio", "ES8311 mono to both speakers / permission-controlled analog microphone: 16 kHz");
 #else
     ESP_LOGI("espp4_audio", "ES8311 speaker and permission-controlled microphone: 16 kHz");
@@ -110,7 +108,7 @@ bool Espp4Audio::Write(const int16_t* pcm, size_t n) {
     unsigned peak = 0;
     if (!signal_logged_) for (size_t i = 0; i < n; ++i)
         peak = std::max(peak, unsigned(pcm[i] < 0 ? -int32_t(pcm[i]) : pcm[i]));
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
     // The battery-fed boost amplifier stays off during startup and silence
     // before the first playback. Enabling it during codec setup loads the
     // supply while the panel backlight is starting.
@@ -133,7 +131,7 @@ bool Espp4Audio::Write(const int16_t* pcm, size_t n) {
         ESP_LOGI("espp4_audio", "PCM output active: samples=%u peak=%u volume=%u%%",
             unsigned(n), peak, unsigned(volume()));
     }
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
     // Wait until DMA has advanced past the initial descriptors before
     // observing the wire. The first write can still be behind startup silence.
     if (ok && signal_logged_ && playback_probe_frames_ && --playback_probe_frames_ == 0) {
@@ -142,7 +140,7 @@ bool Espp4Audio::Write(const int16_t* pcm, size_t n) {
 #endif
     return ok;
 }
-#if PXA_ESPP4_RT_PXA
+#ifdef PXA_ESPP4_AUDIO_PA_GPIO
 void Espp4Audio::LogPlaybackSignals() {
     constexpr gpio_num_t pins[] = {gpio_num_t(PXA_ESPP4_AUDIO_MCLK_GPIO),
         gpio_num_t(PXA_ESPP4_AUDIO_BCLK_GPIO), gpio_num_t(PXA_ESPP4_AUDIO_WS_GPIO),

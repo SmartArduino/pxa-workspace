@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#if PXA_ESPP4_RT_PXA
-#include "doit_rt_pxa_pins.h"
-#else
 #define PXA_ESPP4_BACKLIGHT_GPIO 24
 #define PXA_ESPP4_LCD_RESET_GPIO 46
 #define PXA_ESPP4_TOUCH_RESET_GPIO 47
@@ -22,4 +19,5 @@
 #define PXA_ESPP4_SYSTEM_KEY_GPIO 35
 #define PXA_ESPP4_MODEL "espp4-a"
 #define PXA_ESPP4_WIFI_PREFIX "PXA-ESPP4-A"
-#endif
+#define PXA_ESPP4_AUDIO_USE_MCLK 0
+#define PXA_ESPP4_AUDIO_TEST_FRAMES 80

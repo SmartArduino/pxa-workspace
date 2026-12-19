@@ -74,22 +74,55 @@ int main() {
     unsigned scenarios=0;
     for(raw_offset=0;raw_offset<128;raw_offset+=alignof(std::max_align_t))for(bool portrait:{false,true})for(unsigned alignment:{32,64,128,256}) {
         init();camera.ppa=reinterpret_cast<void*>(1);camera.ppa_failed=false;camera.portrait=portrait;camera.width=portrait?1080:1920;camera.height=portrait?1920:1080;camera.cache_alignment=alignment;camera.preview_allocation_offset=0;camera.preview_dma=static_cast<uint8_t*>(staging);fake_ppa_failure=fake_cache_failure=false;ppa_calls=cache_calls=0;
-        std::vector<pxa_raster_asset_t*> retained;
-        std::map<pxa_raster_asset_t*,unsigned> expected_nonces;
-        for(unsigned frame=0;frame<6;++frame) {
-            current_nonce=frame+1;
-            pxa_raster_asset_t* image=nullptr;auto status=MakePreview(source.data(),&image);if(status || !image){std::fprintf(stderr,"raw_offset=%u portrait=%u alignment=%u frame=%u status=%u calls=%u fail=%u charged=%zu\n",raw_offset,portrait,alignment,frame,unsigned(status),raw_calls,fail_call,charged());std::abort();}pxa_asset_object_view_t view{};pxa_asset_object_view(image,&view);
-            if(alignment<=128) {
-                assert(!camera.ppa_failed && camera.preview_intermediate_copies==0 && !(reinterpret_cast<uintptr_t>(view.data)&(alignment-1)));
-                auto* pixels=reinterpret_cast<const uint16_t*>(view.data);for(unsigned i=0;i<view.width*view.height;++i)assert(pixels[i]==pattern(i,current_nonce));expected_nonces[image]=current_nonce;
+        struct Preview {
+            pxa_raster_asset_t* image;
+            unsigned nonce;
+        };
+        std::vector<Preview> retained;
+        auto verify = [](const pxa_asset_object_view_t& view, unsigned nonce) {
+            const auto* pixels = reinterpret_cast<const uint16_t*>(view.data);
+            for (unsigned i = 0; i < view.width * view.height; ++i)
+                assert(pixels[i] == pattern(i, nonce));
+        };
+        for (unsigned frame = 0; frame < 6; ++frame) {
+            current_nonce = frame + 1;
+            pxa_raster_asset_t* image = nullptr;
+            auto status = MakePreview(source.data(), &image);
+            if (status || !image) {
+                std::fprintf(stderr, "raw_offset=%u portrait=%u alignment=%u frame=%u status=%u calls=%u fail=%u charged=%zu\n",
+                             raw_offset, portrait, alignment, frame, unsigned(status), raw_calls, fail_call, charged());
+                std::abort();
             }
-            size_t all_payloads=view.bytes;for(auto* old:retained){pxa_asset_object_view_t old_view{};pxa_asset_object_view(old,&old_view);all_payloads+=old_view.bytes;if(expected_nonces.contains(old)){auto* old_pixels=reinterpret_cast<const uint16_t*>(old_view.data);for(unsigned i=0;i<old_view.width*old_view.height;++i)assert(old_pixels[i]==pattern(i,expected_nonces.at(old)));}}assert(charged()>all_payloads && charged()<all_payloads+1024*(retained.size()+1));
-            pxa_asset_object_retain(image);pxa_asset_object_release(image);retained.push_back(image);
-            if(retained.size()>4){pxa_asset_object_release(retained.front());retained.erase(retained.begin());}
+            pxa_asset_object_view_t view{};
+            pxa_asset_object_view(image, &view);
+            if (alignment <= 128) {
+                assert(!camera.ppa_failed && camera.preview_intermediate_copies == 0);
+                assert(!(reinterpret_cast<uintptr_t>(view.data) & (alignment - 1)));
+                verify(view, current_nonce);
+            }
+            size_t all_payloads = view.bytes;
+            for (const auto& old : retained) {
+                pxa_asset_object_view_t old_view{};
+                pxa_asset_object_view(old.image, &old_view);
+                all_payloads += old_view.bytes;
+                if (alignment <= 128) verify(old_view, old.nonce);
+            }
+            assert(charged() > all_payloads && charged() < all_payloads + 1024 * (retained.size() + 1));
+            pxa_asset_object_retain(image);
+            pxa_asset_object_release(image);
+            retained.push_back({image, current_nonce});
+            if (retained.size() > 4) {
+                pxa_asset_object_release(retained.front().image);
+                retained.erase(retained.begin());
+            }
         }
         // Retained task previews may outlive this mutable camera session.
-        camera.ppa=nullptr;camera.cache_alignment=0;camera.preview_allocation_offset=0;
-        for(auto* image:retained)pxa_asset_object_release(image);assert(!charged() && blocks.empty());++scenarios;
+        camera.ppa = nullptr;
+        camera.cache_alignment = 0;
+        camera.preview_allocation_offset = 0;
+        for (const auto& preview : retained) pxa_asset_object_release(preview.image);
+        assert(!charged() && blocks.empty());
+        ++scenarios;
     }
     // The smaller CPU preview keeps the session alive when a large image
     // or optional DMA staging cannot fit. A failure of both remains explicit.

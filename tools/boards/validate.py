@@ -23,11 +23,18 @@ def metadata(directory):
 
 def summary(directory):
     info = metadata(directory)
+    # A carrier can supply its own suite or use its module's without a wrapper.
+    owner = directory
+    tests = sorted(p.name for p in (owner / 'tests').glob('test_*.sh'))
+    component = info.get('COMPONENT')
+    if not tests and component and component != directory.name:
+        owner = board_path(directory.parents[2], component)
+        tests = sorted(p.name for p in (owner / 'tests').glob('test_*.sh'))
     return {'board': directory.name, 'target': info.get('TARGET'),
-            'component': info.get('COMPONENT'),
+            'component': component,
             'locks': sorted(p.stem[4:] for p in directory.glob('idf-*.lock')),
             'profiles': ['balanced'] + [p.stem for p in sorted((directory / 'tuning').glob('*.defaults'))],
-            'tests': sorted(p.name for p in (directory / 'tests').glob('test_*.sh'))}
+            'tests': tests, 'test_board': owner.name}
 
 
 def check_sources(roots, selected, result):

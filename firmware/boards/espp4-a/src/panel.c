@@ -4,7 +4,7 @@
 // 1e981d9f159a1afb30bd5e41b0137344ce3916a6. Adapted for the PXA board port.
 #include "espp4_a_panel.h"
 #include <driver/gpio.h>
-#include "espp4_a_pins.h"
+#include "espp4_pins.h"
 #include <esp_clk_tree.h>
 #include <esp_idf_version.h>
 #include <esp_lcd_mipi_dsi.h>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "doit_rt_pxa_peripherals.h"
-#include "doit_rt_pxa_pins.h"
+#include "espp4_pins.h"
 
 #include <atomic>
 #include <cstddef>

@@ -28,7 +28,7 @@ def parser():
     for command in ('inspect', 'check', 'test'):
         action = commands.add_parser(command, help={'inspect': 'show board facts and outstanding checks',
             'check': 'validate hardware inventory, board callbacks, partition layout and optional image',
-            'test': 'run board-local host test scripts after preflight'}[command])
+            'test': 'run board or shared component host tests after preflight'}[command])
         action.add_argument('board')
         if command == 'test':
             action.add_argument('--suite', help='select a test_*.sh listed by inspect')
@@ -49,7 +49,8 @@ def show(result):
               f"profiles={','.join(item['profiles'])}  locks={','.join(item['locks']) or '-'}")
         if 'static_ready' not in item:
             continue
-        print('Host suites:', ', '.join(item['tests']) or 'none')
+        owner = '' if item['test_board'] == item['board'] else f" (from {item['test_board']})"
+        print(f'Host suites{owner}:', ', '.join(item['tests']) or 'none')
         if 'display' in item:
             print('Display:', json.dumps(item['display'], ensure_ascii=False))
         if 'build_profile' in item:
@@ -83,14 +84,14 @@ def main():
         suites = result['tests']
         if args.suite:
             if args.suite not in suites:
-                raise ValueError('Select a board-local test suite listed by inspect')
+                raise ValueError('Select a test suite listed by inspect')
             suites = [args.suite]
         elif 'test_host.sh' in suites:
             suites = ['test_host.sh']
         if not suites:
             raise ValueError('No host test suite for this board')
         for suite in suites:
-            path = board_path(ROOT, args.board) / 'tests' / suite
+            path = board_path(ROOT, result['test_board']) / 'tests' / suite
             if path.resolve() != path:
                 raise ValueError('Host test path cannot use symlinks')
             subprocess.run(['bash', str(path)], cwd=ROOT, check=True)

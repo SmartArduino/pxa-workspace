@@ -15,7 +15,7 @@ void Espp4Audio::DeviceSelfTest() {
     bool passed = true;
     // On RT-PXA the carrier microphone is an external plug-in part, so give a
     // human enough time to speak while the tone plays and the ADC is sampled.
-    constexpr unsigned kCaptureFrames = PXA_ESPP4_RT_PXA ? 300 : 80;
+    constexpr unsigned kCaptureFrames = PXA_ESPP4_AUDIO_TEST_FRAMES;
     for (unsigned i = 0; i < 320; ++i) pcm[i] = wave[i % 16];
     for (int reg : {0x00,0x01,0x02,0x09,0x0a,0x12,0x14,0x31,0x32}) {
         int value = -1;

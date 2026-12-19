@@ -19,7 +19,7 @@ def main():
     requested=os.environ.get('PXA_TEST_ARTIFACTS')
     artifacts=Path(requested) if requested else ROOT/'local/artifacts/camera-preview-image'/datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     artifacts.mkdir(parents=True,exist_ok=bool(requested));board=ROOT/'firmware/boards/espp4-a'
-    source=(board/'src/espp4_a_camera.cc').read_text()
+    source=(board/'src/carrier/camera.cc').read_text()
     methods=body(source,'void* AllocateImageResource(size_t bytes)')+'\n'+body(source,'void ReleaseImageResource(void* pointer)')+'\n'
     start=source.index('const espp4_a::CameraImageAllocator kImageAllocators[]');end=source.index('};',start)+2
     methods+=source[start:end]+'\n'
@@ -27,7 +27,7 @@ def main():
                       'pxa_status_t MakePreview(const uint16_t* source, pxa_raster_asset_t** output)'):
         methods+=body(source,signature)+'\n'
     core=ROOT/'deps/pxa-system/libpxa';flags=['-g','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer']
-    includes=['-I'+str(core/'include'),'-I'+str(board/'include')];commands=[]
+    includes=['-I'+str(core/'include'),'-I'+str(board/'src/carrier')];commands=[]
     with tempfile.TemporaryDirectory(prefix='actual-preview-',dir=artifacts) as directory:
         work=Path(directory);fixture=work/'test.cc'
         fixture.write_text(Path(__file__).with_name('camera_preview_image_test.cc.in').read_text().replace('// PRODUCTION_BODIES',methods))

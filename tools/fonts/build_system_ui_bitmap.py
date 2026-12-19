@@ -40,6 +40,7 @@ def p4_ui_characters():
                COMPONENT / "src/pxa_product.cc"]
     for directory in (host / "ui", host / "runtime", host / "package",
                       ROOT / "firmware/boards/espp4-a/src",
+                      ROOT / "firmware/boards/espp4-a/src/carrier",
                       sdk / "ui/reference/src", CATALOG.parent):
         sources.extend(p for p in directory.iterdir() if p.suffix in (".c", ".h", ".cc"))
     points = set(range(32, 127))

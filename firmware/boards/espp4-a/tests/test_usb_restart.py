@@ -61,7 +61,7 @@ int main() {
 
 class UsbRestartTests(unittest.TestCase):
     def test_reset_scope_and_scheduler_variants(self):
-        source = (ROOT / "src/espp4_a_usb_restart.cc").read_text()
+        source = (ROOT / "src/carrier/usb_restart.cc").read_text()
         source = re.sub(r"^#include[^\n]*", "", source, flags=re.M)
         with tempfile.TemporaryDirectory(prefix="espp4-reset-") as temporary:
             path = Path(temporary)

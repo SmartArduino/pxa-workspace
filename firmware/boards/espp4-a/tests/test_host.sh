@@ -1,76 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-project_dir="$(cd "$test_dir/../../../.." && pwd)"
-test_build="${PXA_TEST_OUTPUT:-$project_dir/local/artifacts/espp4-a/$(date +%Y%m%d-%H%M%S)}"
-mkdir -p "$test_build"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/host/esp-idf/components/pxa/include" \
-    -I"$project_dir/firmware/components/pxa_board_common/include" \
-    -I"$project_dir/host/esp-idf/components/pxa_render_accel/include" \
-    -I"$project_dir/deps/pxa-system/libpxa/include" \
-    "$test_dir/surface_test.cc" "$test_dir/../src/espp4_a_surface.cc" \
-    "$test_dir/../src/espp4_a_pixels.cc" "$project_dir/host/esp-idf/components/pxa_render_accel/pixels.c" \
-    -o "$test_build/surface_test"
-"$test_build/surface_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/host/esp-idf/components/pxa_render_accel/include" \
-    "$test_dir/pixels_test.cc" "$test_dir/../src/espp4_a_pixels.cc" \
-    "$project_dir/host/esp-idf/components/pxa_render_accel/pixels.c" -o "$test_build/pixels_test"
-"$test_build/pixels_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" "$test_dir/ppa_rows_test.cc" -o "$test_build/ppa_rows_test"
-"$test_build/ppa_rows_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa_board_common/include" \
-    "$test_dir/scanout_test.cc" -o "$test_build/scanout_test"
-"$test_build/scanout_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/rotation_stubs" -I"$test_dir/../include" -I"$project_dir/firmware/components/pxa_board_common/include" \
-    -I"$project_dir/deps/pxa-system/libpxa/include" \
-    "$test_dir/rotation_test.cc" "$test_dir/../src/espp4_a_rotation.cc" \
-    -o "$test_build/rotation_test"
-"$test_build/rotation_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" -I"$project_dir/host/esp-idf/components/pxadb/include" \
-    "$test_dir/touch_test.cc" -o "$test_build/touch_test"
-"$test_build/touch_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -pthread -I"$test_dir/../include" -I"$test_dir/sdio_stubs" "$test_dir/sdio_test.cc" \
-    "$test_dir/../src/espp4_a_sdio.cc" -o "$test_build/sdio_test"
-"$test_build/sdio_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/sdio_stubs" -I"$test_dir/../include" \
-    "$test_dir/sd_test.cc" "$test_dir/../src/espp4_a_sd.cc" -o "$test_build/sd_test"
-"$test_build/sd_test"
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$project_dir/firmware/cmake" -I"$project_dir/host/esp-idf/components/pxa/tests/esp_stubs" \
-    "$test_dir/fatfs_linkmap_test.c" -o "$test_build/fatfs_linkmap_test"
-"$test_build/fatfs_linkmap_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" "$test_dir/camera_buffers_test.cc" \
-    -o "$test_build/camera_buffers_test"
-"$test_build/camera_buffers_test"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" "$test_dir/camera_geometry_test.cc" \
-    -o "$test_build/camera_geometry_test"
-"$test_build/camera_geometry_test"
+tests="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$tests/../../../.." && pwd)"
+out="${PXA_TEST_OUTPUT:-$root/local/artifacts/espp4-a/$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$out"
+src="$tests/../src"
+host="$root/host/esp-idf/components"
+accel="$host/pxa_render_accel"
+flags=(-Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer)
+common=(-I"$root/firmware/components/pxa_board_common/include")
+core=(-I"$root/deps/pxa-system/libpxa/include")
 
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -I"$test_dir/../include" "$test_dir/usb_download_trigger_test.cc" \
-    -o "$test_build/usb_download_trigger_test"
-"$test_build/usb_download_trigger_test"
-python3 "$test_dir/test_usb_restart.py"
-python3 "$test_dir/test_usb_esptool.py"
+run_cpp_test() {
+    local name=$1
+    shift
+    "${CXX:-c++}" -std=c++20 "${flags[@]}" -I"$tests/../include" \
+        "$tests/${name}_test.cc" "$@" -o "$out/${name}_test"
+    "$out/${name}_test"
+}
+
+# Run the same C pixel primitives used by the firmware.
+"${CC:-cc}" -std=c11 "${flags[@]}" -I"$accel/include" -c "$accel/pixels.c" -o "$out/pixels.o"
+pixels=(-I"$accel/include" "$src/pixels.cc" "$out/pixels.o")
+run_cpp_test surface "${common[@]}" "${core[@]}" -I"$host/pxa/include" "$src/surface.cc" "${pixels[@]}"
+run_cpp_test pixels "${pixels[@]}"
+run_cpp_test ppa_rows
+run_cpp_test scanout "${common[@]}"
+run_cpp_test rotation "${common[@]}" "${core[@]}" -I"$tests/rotation_stubs" "$src/rotation.cc"
+run_cpp_test touch -I"$host/pxadb/include"
+run_cpp_test sdio -pthread -I"$tests/sdio_stubs" "$src/sdio.cc"
+run_cpp_test sd -I"$tests/sdio_stubs" "$src/sd.cc"
+"${CC:-cc}" -std=c11 "${flags[@]}" -I"$root/firmware/cmake" -I"$host/pxa/tests/esp_stubs" \
+    "$tests/fatfs_linkmap_test.c" -o "$out/fatfs_linkmap_test"
+"$out/fatfs_linkmap_test"
+
+run_cpp_test camera_buffers -I"$src/carrier"
+run_cpp_test camera_geometry -I"$src/carrier"
+PXA_TEST_ARTIFACTS="$out/camera" python3 "$tests/test_camera_preview_image.py"
+run_cpp_test usb_download_trigger -I"$src/carrier"
+python3 "$tests/test_usb_restart.py"
+python3 "$tests/test_usb_esptool.py"
+python3 "$host/pxa_product/tests/test_storage_startup.py"
+PXA_TEST_ARTIFACTS="$out/interaction" python3 "$host/pxa/tests/test_board_interaction.py"

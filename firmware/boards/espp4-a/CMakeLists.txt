@@ -1,19 +1,22 @@
 idf_build_get_property(espp4_board_id PXA_BOARD_ID)
-if(espp4_board_id STREQUAL "doit-rt-pxa")
-    set(espp4_carrier_requires doit-rt-pxa)
-else()
-    set(espp4_carrier_sources src/espp4_a_camera.cc vendor/gc4023/gc4023.c
-        src/espp4_a_usb.cc src/espp4_a_usb_restart.cc)
-    set(espp4_carrier_includes vendor/gc4023/include vendor/gc4023)
+# A carrier selecting this component supplies espp4_pins.h and espp4_carrier.h
+# through its own component. Only the development kit owns CSI and USB OTG.
+if(espp4_board_id STREQUAL "espp4-a")
+    set(espp4_carrier_sources src/carrier/camera.cc vendor/gc4023/gc4023.c
+        src/carrier/usb.cc src/carrier/usb_restart.cc)
+    set(espp4_carrier_includes src/carrier vendor/gc4023/include vendor/gc4023)
     set(espp4_carrier_requires esp_driver_cam esp_driver_isp espressif__esp_cam_sensor
         espressif__esp_sccb_intf esp_hal_usb espressif__esp_tinyusb)
-    set(espp4_carrier_linker LDFRAGMENTS camera.lf)
+    set(espp4_carrier_linker LDFRAGMENTS src/carrier/camera.lf)
+else()
+    set(espp4_carrier_requires "${espp4_board_id}")
 endif()
 
 idf_component_register(
     ${espp4_carrier_linker}
-    SRCS src/espp4_a_board.cc src/espp4_a_audio.cc src/espp4_a_panel.c src/espp4_a_surface.cc src/espp4_a_rotation.cc
-        src/espp4_a_sdio.cc src/espp4_a_sd.cc src/espp4_a_images.cc ${espp4_carrier_sources}
+    SRCS src/board.cc src/display.cc src/input.cc src/storage.cc src/diagnostics.cc
+        src/audio.cc src/panel.c src/surface.cc src/rotation.cc
+        src/sdio.cc src/sd.cc src/images.cc ${espp4_carrier_sources}
     INCLUDE_DIRS include
     PRIV_INCLUDE_DIRS ${espp4_carrier_includes}
         "${PXSYS_ROOT}/libpxa/adapters/include"
@@ -26,39 +29,51 @@ idf_component_register(
         pxa pxadb pxa_product pxa_board_common pxa_lvgl_memory
         pxa_system_standard pxa_system_reference_ui)
 
-target_sources(${COMPONENT_LIB} PRIVATE src/espp4_a_pixels.cc src/espp4_a_pixels.S)
-target_link_options(${COMPONENT_LIB} INTERFACE
-    "-Wl,--wrap=esp_h264_aligned_malloc" "-Wl,--wrap=esp_h264_aligned_calloc")
-if(espp4_board_id STREQUAL "doit-rt-pxa")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_RT_PXA=1)
-else()
-    target_link_options(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset")
-endif()
+# Keep the P4 assembly paired with its portable C++ fallback.
+target_sources(${COMPONENT_LIB} PRIVATE src/pixels.cc src/pixels.S)
 option(PXA_ESPP4_PIXEL_ACCEL "Use P4 v3 PIE RGB565 pixel primitives" ON)
-option(PXA_ESPP4_NATIVE_UI_DIRECT "Redraw only damaged native LVGL regions between guest frames" ON)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    PXA_ESPP4_NATIVE_UI_DIRECT=$<BOOL:${PXA_ESPP4_NATIVE_UI_DIRECT}>)
-option(PXA_ESPP4_SD_SINGLE_BLOCK "Diagnostic single-block TF transfers" OFF)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_SD_SINGLE_BLOCK=$<BOOL:${PXA_ESPP4_SD_SINGLE_BLOCK}>)
-option(PXA_ESPP4_SD_SELFTEST "Run an owned temporary-file TF throughput/integrity test at boot" OFF)
-if(PXA_ESPP4_SD_SELFTEST)
-    target_sources(${COMPONENT_LIB} PRIVATE tests/sd_device_test.cc)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_SD_SELFTEST=1)
-endif()
+option(PXA_ESPP4_NATIVE_UI_DIRECT "Redraw damaged native LVGL regions between guest frames" ON)
 option(PXA_ESPP4_LVGL_PPA_FILL "Use PPA for large opaque native LVGL fills" ON)
 option(PXA_ESPP4_LVGL_PPA_SELFTEST "Verify PPA pixels and cache guards at first native fill" OFF)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    PXA_ESPP4_LVGL_PPA_FILL=$<BOOL:${PXA_ESPP4_LVGL_PPA_FILL}>
-    PXA_ESPP4_LVGL_PPA_SELFTEST=$<BOOL:${PXA_ESPP4_LVGL_PPA_SELFTEST}>)
-option(PXA_ESPP4_PIXEL_SELFTEST "Include P4 pixel differential tests" OFF)
 option(PXA_ESPP4_PPA_FILL "Use PPA for cache-line-aligned bulk clears (benchmark first)" OFF)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_PIXEL_ACCEL=$<BOOL:${PXA_ESPP4_PIXEL_ACCEL}>)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_PPA_FILL=$<BOOL:${PXA_ESPP4_PPA_FILL}>)
+option(PXA_ESPP4_SD_SINGLE_BLOCK "Diagnostic single-block TF transfers" OFF)
+foreach(flag PIXEL_ACCEL NATIVE_UI_DIRECT LVGL_PPA_FILL LVGL_PPA_SELFTEST PPA_FILL SD_SINGLE_BLOCK)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        PXA_ESPP4_${flag}=$<BOOL:${PXA_ESPP4_${flag}}>)
+endforeach()
+
+# Device probes must not contribute code or boot-time work to production.
+function(espp4_device_test name source description)
+    set(flag "PXA_ESPP4_${name}_SELFTEST")
+    option(${flag} "${description}" OFF)
+    if(${flag})
+        target_sources(${COMPONENT_LIB} PRIVATE "tests/${source}_device_test.cc")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE "${flag}=1")
+    endif()
+endfunction()
+espp4_device_test(SD sd "Check TF throughput and integrity with a temporary file at boot")
+espp4_device_test(PIXEL pixels "Run P4 pixel differential tests")
+espp4_device_test(ROTATION rotation "Run the RGB565 rotation differential test")
+espp4_device_test(AUDIO audio "Play a bounded tone and verify the ES8311 DAC reference at boot")
+
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore"
+    "-Wl,--wrap=esp_h264_aligned_malloc" "-Wl,--wrap=esp_h264_aligned_calloc")
+foreach(op io_read_bytes io_write_bytes io_read_blocks io_write_blocks io_read_byte io_write_byte
+           card_init read_sectors write_sectors)
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=sdmmc_${op}" "-Wl,--undefined=__wrap_sdmmc_${op}")
+endforeach()
+
+idf_component_get_property(espp4_lvgl lvgl__lvgl COMPONENT_LIB)
+target_link_libraries(${espp4_lvgl} PUBLIC idf::pxa_lvgl_memory PRIVATE idf::espressif__freetype)
+if(TARGET lvgl_docoder_lib)
+    target_compile_definitions(lvgl_docoder_lib PRIVATE ESP_LV_ENABLE_HW_JPEG=0)
+    target_link_libraries(lvgl_docoder_lib PRIVATE idf::espressif__freetype)
+endif()
+
 if(PXA_ESPP4_PIXEL_ACCEL)
-    idf_component_get_property(espp4_pixel_lvgl lvgl__lvgl COMPONENT_LIB)
-    target_include_directories(${espp4_pixel_lvgl} PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
-    target_compile_definitions(${espp4_pixel_lvgl} PUBLIC
+    target_include_directories(${espp4_lvgl} PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
+    target_compile_definitions(${espp4_lvgl} PUBLIC
         LV_USE_DRAW_SW_ASM=255 LV_DRAW_SW_ASM_CUSTOM_INCLUDE="espp4_a_pixels_lvgl.h")
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,-u,espp4_a_lvgl_fill")
     idf_component_get_property(espp4_pixel_core pxa COMPONENT_LIB)
@@ -67,51 +82,19 @@ if(PXA_ESPP4_PIXEL_ACCEL)
         TARGET_DIRECTORY ${espp4_pixel_core} APPEND PROPERTY COMPILE_DEFINITIONS
         PXA_RASTER_FILL_RGB565=espp4_a_fill_rgb565)
 endif()
-if(PXA_ESPP4_PIXEL_SELFTEST)
-    target_sources(${COMPONENT_LIB} PRIVATE tests/pixels_device_test.cc)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_PIXEL_SELFTEST=1)
-endif()
-
-option(PXA_ESPP4_ROTATION_SELFTEST "Include the on-device RGB565 rotation differential test" OFF)
-if(PXA_ESPP4_ROTATION_SELFTEST)
-    target_sources(${COMPONENT_LIB} PRIVATE tests/rotation_device_test.cc)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_ROTATION_SELFTEST=1)
-endif()
-
-option(PXA_ESPP4_AUDIO_SELFTEST "Play a bounded tone and verify the ES8311 DAC reference at boot" OFF)
-if(PXA_ESPP4_AUDIO_SELFTEST)
-    target_sources(${COMPONENT_LIB} PRIVATE tests/audio_device_test.cc)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_AUDIO_SELFTEST=1)
-endif()
-
-target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore")
-foreach(sdio_operation read_bytes write_bytes read_blocks write_blocks read_byte write_byte)
-    target_link_options(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=sdmmc_io_${sdio_operation}"
-        "-Wl,--undefined=__wrap_sdmmc_io_${sdio_operation}")
-endforeach()
-target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=sdmmc_card_init" "-Wl,--undefined=__wrap_sdmmc_card_init")
-foreach(sd_operation read_sectors write_sectors)
-    target_link_options(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=sdmmc_${sd_operation}"
-        "-Wl,--undefined=__wrap_sdmmc_${sd_operation}")
-endforeach()
-idf_component_get_property(espp4_lvgl lvgl__lvgl COMPONENT_LIB)
-target_link_libraries(${espp4_lvgl} PUBLIC idf::pxa_lvgl_memory PRIVATE idf::espressif__freetype)
-if(TARGET lvgl_docoder_lib)
-    target_compile_definitions(lvgl_docoder_lib PRIVATE ESP_LV_ENABLE_HW_JPEG=0)
-    target_link_libraries(lvgl_docoder_lib PRIVATE idf::espressif__freetype)
-endif()
 
 # DPI and CSI share IDF's private dw_gdma0 interrupt group. The board creates
 # DPI on its pinned main task; camera driver setup must stay on that core.
-if(NOT espp4_board_id STREQUAL "doit-rt-pxa")
+if(espp4_board_id STREQUAL "espp4-a")
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset")
     idf_component_get_property(espp4_board_common pxa_board_common COMPONENT_LIB)
     target_compile_definitions(${espp4_board_common} PRIVATE PXA_BOARD_VISION_PIN_TO_INITIALIZING_CORE=1)
 
     # Diagnostic RAM/DMA proof only. Uses no CSI frame, filesystem or app image.
     option(PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST "Compare synthetic PPA staging and Core image DMA before CSI start" OFF)
     if(PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST)
+        target_include_directories(${COMPONENT_LIB} PRIVATE tests)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST=1)
     endif()
 endif()

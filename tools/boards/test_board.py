@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from create import create
 from hardware import TEMPLATES, emit
-from validate import inspect
+from validate import inspect, summary
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -204,7 +204,26 @@ class BoardTests(unittest.TestCase):
             with self.subTest(board=path.parent.name):
                 result = inspect(ROOT, path.parent.name)
                 self.assertTrue(result['static_ready'], result)
-        self.assertEqual(inspect(ROOT, 'doit-rt-pxa')['component'], 'espp4-a')
+        carrier = inspect(ROOT, 'doit-rt-pxa')
+        self.assertEqual(carrier['component'], 'espp4-a')
+        self.assertEqual(carrier['test_board'], 'espp4-a')
+        self.assertIn('test_host.sh', carrier['tests'])
+
+    def test_carrier_tests_override_shared_component_without_executing_scripts(self):
+        module = self.folder.parent / 'shared/tests'
+        module.mkdir(parents=True)
+        (module / 'test_host.sh').write_text('exit 1\n')
+        self.folder.mkdir()
+        (self.folder / 'board.cmake').write_text('set(PXA_BOARD_COMPONENT "shared")\n')
+        inherited = summary(self.folder)
+        self.assertEqual(inherited['test_board'], 'shared')
+        self.assertEqual(inherited['tests'], ['test_host.sh'])
+        local = self.folder / 'tests'
+        local.mkdir()
+        (local / 'test_controls.sh').write_text('exit 1\n')
+        own = summary(self.folder)
+        self.assertEqual(own['test_board'], self.name)
+        self.assertEqual(own['tests'], ['test_controls.sh'])
 
     def test_profiles_reject_layout_overrides_and_stale_values(self):
         self.ready()

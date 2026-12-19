@@ -1,4 +1,4 @@
-idf_component_register(SRCS main.cc ../../sd_device_test.cc ../../../src/espp4_a_sdio.cc
+idf_component_register(SRCS main.cc ../../sd_device_test.cc ../../../src/sdio.cc
     INCLUDE_DIRS ../../../include
     PRIV_REQUIRES esp_driver_gpio esp_driver_uart esp_driver_sdmmc fatfs sdmmc esp_timer esp_hw_support)
 option(PXA_SD_PROBE_INTERNAL "Use internal DMA buffers instead of PSRAM" OFF)

@@ -455,7 +455,7 @@ bool PpaImage(const uint16_t* source, void* output, size_t capacity, unsigned wi
     return false;
 }
 #if PXA_ESPP4_CAMERA_DMA_IMAGE_SELFTEST
-#include "espp4_a_camera_dma_image_selftest.inc"
+#include "camera_dma_image_selftest.inc"
 #endif
 pxa_status_t AllocatePreview(unsigned width, unsigned height, bool use_ppa, pxa_raster_asset_t** output,
                              uint8_t*& bytes, bool& direct_preview) {

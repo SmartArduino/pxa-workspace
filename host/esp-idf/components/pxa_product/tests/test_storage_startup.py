@@ -159,7 +159,7 @@ def main():
                           +'\n'+function(storage,'pxa_status_t pxa_embed_register_littlefs('))
     with tempfile.TemporaryDirectory(prefix='pxa-storage-startup-') as temporary:
         root=Path(temporary);unit=root/'startup.cpp';output=root/'startup'
-        board=(project/'firmware/boards/espp4-a/src/espp4_a_board.cc').read_text()
+        board=(project/'firmware/boards/espp4-a/src/storage.cc').read_text()
         handoff='\n'.join(function(board,'void Board::'+name+'(') for name in
                           ('CompleteRadioStartup','MountRequestedSd','PrepareCatalogStorage'))
         unit.write_text(RADIO_FIXTURE.replace('// PRODUCTION_HANDOFF',handoff))

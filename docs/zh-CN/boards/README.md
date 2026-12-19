@@ -13,6 +13,9 @@
 | 已有单独的硬件启动函数 | `minimal` | 在 `InitializeBoard()` 中返回可用的 RGB565 显示，默认使用 `esp_lvgl_port` 的锁 |
 | 需要自己的任务、锁或直出 | [custom](tuning.md#专用显示路径) | LVGL 调度、锁、输入和刷新完成。自有合成器要替换默认合成器 |
 
+若产品使用 SmartArduino ESPP4-A 模组，可直接参考[同模组载板适配](../../../firmware/boards/espp4-a/README.md#增加一块使用同款模组的载板)。
+[RT-PXA](../../../firmware/boards/doit-rt-pxa/README.md) 展示了如何复用 DSI、PPA、音频和 SDIO 驱动，同时独立配置按键、供电、背光与 USB。
+
 先在工作区根目录看一块现成的板。前三条命令无需 ESP-IDF，最后一条需要主机 C++ 编译器。
 
 ```sh
@@ -22,7 +25,9 @@ tools/board.sh check doit-rt-pxa
 tools/board.sh test lilygo-t-deck
 ```
 
-`list` 中的 `locks` 列显示仓库中的 IDF 依赖锁，`profiles` 列显示可选调优档位。依赖锁只记录组件版本。请以板级说明确认硬件修订和真机验证情况。`inspect` 输出检查结果供排查，`check` 在有未完成项时返回非零。两者都支持 `--json`。`test` 优先运行 `tests/test_host.sh`，也可用 `--suite test_rotation.sh` 选择该板列出的脚本。
+`list` 中的 `locks` 列显示仓库中的 IDF 依赖锁，`profiles` 列显示可选调优档位。依赖锁只记录组件版本。请以板级说明确认硬件修订和真机验证情况。`inspect` 输出检查结果供排查，`check` 在有未完成项时返回非零。两者都支持 `--json`。
+
+`test` 优先运行 `tests/test_host.sh`，也可用 `--suite test_rotation.sh` 选择该板列出的脚本。载板没有自己的测试脚本时，工具会使用共享组件的测试。例如 `tools/board.sh test doit-rt-pxa` 会先检查 RT-PXA 的配置，再运行 ESPP4-A 的共享测试。`inspect --json` 中的 `test_board` 标明脚本来源。
 
 ## 从新目录到第一帧
 

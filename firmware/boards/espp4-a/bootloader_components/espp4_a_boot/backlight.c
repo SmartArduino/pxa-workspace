@@ -3,7 +3,7 @@
 #include "hal/gpio_ll.h"
 #include "soc/gpio_sig_map.h"
 
-#include "espp4_a_pins.h"
+#include "espp4_pins.h"
 
 // ESP-IDF's bootloader linker explicitly retains this hook object.
 void bootloader_hooks_include(void) {}

@@ -2,10 +2,10 @@
 set -euo pipefail
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$test_dir/../../../.." && pwd)"
-test_build="$(mktemp -d /tmp/pxa-p4-ui-render.XXXXXX)"
-trap 'rm -rf "$test_build"' EXIT
+test_build="${PXA_TEST_OUTPUT:-$root/local/artifacts/espp4-a/$(date +%Y%m%d-%H%M%S)}/ui-render"
+mkdir -p "$test_build"
 lvgl_source="$root/firmware/managed_components/lvgl__lvgl"
-lvgl_build="$root/build/tests/lvgl-overlay-cache"
+lvgl_build="$test_build/lvgl"
 cmake -S "$lvgl_source" -B "$lvgl_build" -DCMAKE_BUILD_TYPE=Release \
     -DLV_BUILD_CONF_PATH="$root/host/esp-idf/components/pxa/tests/lv_conf_overlay_cache.h" \
     -DCONFIG_LV_BUILD_DEMOS=OFF -DCONFIG_LV_BUILD_EXAMPLES=OFF \
@@ -18,5 +18,5 @@ read -ra libraries <<< "$(pkg-config --libs sdl2 freetype2)"
     "-DLV_CONF_PATH=\"$root/host/esp-idf/components/pxa/tests/lv_conf_overlay_cache.h\"" \
     -I"$lvgl_source" -I"$lvgl_source/include" -I"$test_dir/../include" \
     "$test_dir/ui_render_test.cc" "$lvgl_build/liblvgl.a" \
-    "${libraries[@]}" -lm -pthread -o "$test_build/ui-render"
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$test_build/ui-render"
+    "${libraries[@]}" -lm -pthread -o "$test_build/pixel-comparison"
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$test_build/pixel-comparison"
