@@ -235,7 +235,7 @@ dependencies:
       type: service
     version: 1.22.3
   lvgl/lvgl:
-    component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
+    component_hash: 86513f796e0ea4ffdff9f59463996e174aa76ffcd45ff2456f425db0ef6c722b
     dependencies:
     - name: espressif/freetype
       registry_url: https://components.espressif.com
@@ -264,7 +264,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 9.6.0~1
+    version: 9.6.1
 direct_dependencies:
 - espressif/cjson
 - espressif/esp_audio_codec
@@ -278,6 +278,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: 70071059cf477d5934d0abcf57fb88a0dbf5e492d2987763c57ca2307c7e45d8
+manifest_hash: f7ccc1e20ef526c2970d2237fd53d75bdfa0d469d9b71fbf40dfadaf1ae2024f
 target: esp32p4
 version: 3.0.0

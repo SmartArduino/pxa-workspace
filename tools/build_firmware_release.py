@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BOARDS = ('pai-touch', 'esp-mosaico', 'esp32s31-korvo-1', 'sensecap-watcher', 'doit-gamekit-2', 'doit-esp32s31-devkit', 'espp4-a',
+BOARDS = ('pai-touch', 'esp-mosaico', 'esp32s31-korvo-1', 'sensecap-watcher', 'doit-gamekit-2', 'esps31-32', 'espp4-a',
           'm5stack-tab5', 'lilygo-t-deck')
 
 
@@ -162,9 +162,12 @@ def build_board(args, name: str, version: str) -> dict:
     if not args.skip_build:
         # Release GameKit 2 images use the large layout. Keep ordinary developer
         # builds on their selected partition table and reject stale sdkconfig.
-        board_flags = (['-DPXA_GAMEKIT2_LARGE_APP=ON', '-DPXA_BLUETOOTH_DISCOVERY=ON',
-                        '-DPXA_ESP_OPENH264_DECODE_MODE=MAX_SPEED']
-                       if name == 'doit-gamekit-2' else [])
+        board_flags = {
+            'doit-gamekit-2': ['-DPXA_GAMEKIT2_LARGE_APP=ON', '-DPXA_BLUETOOTH_DISCOVERY=ON',
+                              '-DPXA_ESP_OPENH264_DECODE_MODE=MAX_SPEED'],
+            # The Tab5 release uses the in-tree decoder and needs no local checkout.
+            'm5stack-tab5': ['-DPXA_H264_DECODER=generic'],
+        }.get(name, [])
         subprocess.run(['bash', str(ROOT / 'tools/firmware.sh'), name, 'build', *board_flags], check=True,
                        env={**os.environ, 'PXA_FIRMWARE_BUILD_ROOT': str(args.build_root)})
     board = ROOT / 'firmware/boards' / name
@@ -301,9 +304,19 @@ def build_board(args, name: str, version: str) -> dict:
     before = 'no-reset' if chip == 'esp32s31' else 'default-reset'
     stub_option = '--no-stub ' if not flash['extra_esptool_args'].get('stub', True) else ''
     for language in ('zh-CN', 'en'):
-        migration = ''
-        if name == 'esp-mosaico' and storage['offset'] == 0x610000:
-            migration = (
+        board_note = ''
+        if name == 'm5stack-tab5':
+            board_note = (
+                '**尚未真机验证。仅支持 ESP32-P4 v3.1 或更新版本的 Tab5X。**\n\n'
+                if language == 'zh-CN' else
+                '**Hardware testing is pending. Requires Tab5X with ESP32-P4 v3.1 or later.**\n\n')
+        elif name == 'lilygo-t-deck':
+            board_note = (
+                '**尚未真机验证。请核对设备为 LilyGo T-Deck 系列。**\n\n'
+                if language == 'zh-CN' else
+                '**Hardware testing is pending. Confirm that the device is from the LilyGo T-Deck series.**\n\n')
+        elif name == 'esp-mosaico' and storage['offset'] == 0x610000:
+            board_note = (
                 '**旧版 Mosaico 升级：本版应用分区为 6 MiB，数据分区位于 0x610000。'
                 '旧版 4 MiB 或 5 MiB 布局直接刷写超过原应用分区的固件会覆盖旧数据。'
                 '先备份应用私有数据、存档及设置，再使用完整镜像迁移并恢复数据。**\n\n'
@@ -312,7 +325,7 @@ def build_board(args, name: str, version: str) -> dict:
                 'An app-only write that exceeds the old 4 MiB or 5 MiB application partition would overwrite existing data. '
                 'Back up private app data, saves and settings before provisioning and restoring the new layout.**\n\n')
         elif name == 'esp32s31-korvo-1' and storage['offset'] == 0x700000:
-            migration = (
+            board_note = (
                 '**旧版 Korvo 升级：应用分区为 0x6f0000 字节，数据分区从 0x700000 开始。'
                 '不能向旧版 4 MiB 应用布局直接刷写本版 app，否则会覆盖旧数据。'
                 '先导出应用私有数据、存档和设置，再完整迁移并按原签名身份恢复。**\n\n'
@@ -321,7 +334,7 @@ def build_board(args, name: str, version: str) -> dict:
                 'Do not write this app image onto the old 4 MiB app layout: it would overwrite existing data. '
                 'Export private data, saves and settings before full provisioning, then restore under the original signing identity.**\n\n')
         elif name == 'doit-gamekit-2' and storage['offset'] == 0x700000:
-            migration = (
+            board_note = (
                 '**GameKit 2 大应用布局将 LittleFS 从 0x510000 移至 0x700000。'
                 '向原布局写入应用镜像会覆盖用户数据，迁移前请导出应用、存档和设置。**\n\n'
                 if language == 'zh-CN' else
@@ -332,7 +345,7 @@ def build_board(args, name: str, version: str) -> dict:
                 + ('合并固件用于首次安装，会重写存储分区并清除已有应用、存档和设置。包含系统字体与商城，勿用于保留数据的升级。\n\n'
                    if language == 'zh-CN' else
                    'Merged firmware is for initial provisioning. It replaces application/data partitions and removes existing apps, saves and settings. Includes the system font and Store.\n\n')
-                + migration
+                + board_note
                 + ('保留数据升级后，已安装的旧商城会保留。联网打开商城并检查更新；PXA Host 会提供实际兼容配置，满足要求时可更新商城。固件版本不参与商城兼容判断。\n\n'
                    if language == 'zh-CN' else
                    'Data-preserving upgrades retain the installed Store. Open it online and check for updates; the PXA Host supplies its actual compatibility profile. Board firmware version numbers do not determine app compatibility.\n\n')
