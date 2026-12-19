@@ -106,7 +106,9 @@ pxa_sdk_configure()
         component = (upstream / 'host/esp-idf/components/pxa/CMakeLists.txt').read_text()
         flag = re.search(r'idf_build_get_property\(PXA_WIFI_LOCATION_ENABLED\s+(\w+)\)', component)[1]
         project = (upstream / 'firmware/CMakeLists.txt').read_text()
-        self.assertIn(f'idf_build_set_property({flag} "${{PXA_ENABLE_WIFI_LOCATION}}")', project)
+        self.assertIn('include("${pxa_firmware}/cmake/board_properties.cmake")', project)
+        properties = (upstream / 'firmware/cmake/board_properties.cmake').read_text()
+        self.assertIn(f'idf_build_set_property({flag} "${{PXA_ENABLE_WIFI_LOCATION}}")', properties)
         source = self.base / 'wifi-flag'
         source.mkdir()
         (source / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.16)

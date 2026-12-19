@@ -1,0 +1,2 @@
+# Verify flash capacity and existing data before choosing a partition layout.
+# Name, Type, SubType, Offset, Size, Flags

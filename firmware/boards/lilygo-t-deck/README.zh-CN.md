@@ -11,6 +11,10 @@ T-Deck 和 T-Deck Plus。
 > 无论是否正常，都欢迎到 <https://github.com/SmartArduino/pxa-workspace/issues>
 > 提交串口日志。
 
+## 调优和测试
+
+默认沿用本板的图像缓存配置。可用 `tools/firmware.sh lilygo-t-deck build --profile low-memory` 或 `--profile performance` 单独构建其他档位。运行 `tools/board.sh test lilygo-t-deck` 验证主机侧合成与直出条件。各档位预算及真机比较方法见[板级调优](../../../docs/zh-CN/boards/tuning.md)。
+
 ## 适配范围
 
 | 部件 | 支持情况 |

@@ -48,6 +48,8 @@ def check(build, mode):
     nm = re.search(r"^CMAKE_NM:FILEPATH=(.+)$", cache, re.MULTILINE)[1]
     listing = subprocess.check_output([nm, "--defined-only", build / description["app_elf"]], text=True)
     symbols = {line.split()[-1] for line in listing.splitlines() if line.strip()}
+    require(("__wrap_lv_indev_read" in symbols) == (mode != "CUSTOM"),
+            "LVGL input wrapper must be linked exactly when serialization is enabled")
     if mode == "PRODUCT":
         required = {"pxa_product_start", "pxsys_reference_lvgl_create", "pxa_port_register"}
     else:

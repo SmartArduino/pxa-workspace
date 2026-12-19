@@ -3,9 +3,10 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: tools/firmware.sh <board> <idf.py action> [action arguments...]
+Usage: tools/firmware.sh <board> <idf.py action> [--profile balanced|low-memory|performance] [action arguments...]
 
 The active IDF environment selects build/firmware/idf-<major.minor>/<board>/.
+Non-default profiles must be supplied by the board and build under profiles/<profile>/<board>/.
 `--port`/`-p`, `--baud`/`-b` and `-D` CMake definitions may appear after the
 action and are forwarded as idf.py global options. Set IDF_PY to use another
 idf.py executable.
@@ -36,10 +37,10 @@ board_dir="$firmware_dir/boards/$board"
 # root is also used by release builds and remains under caller control.
 idf_series="${ESP_IDF_VERSION:-}"
 build_root="${PXA_FIRMWARE_BUILD_ROOT:-$project_root/build/firmware${idf_series:+/idf-$idf_series}}"
-build_dir="$(realpath -m -- "$build_root/$board")"
+profile=balanced
 idf_py="${IDF_PY:-idf.py}"
 
-if [[ ! -f "$board_dir/board.cmake" ]]; then
+if [[ ! "$board" =~ ^[a-z][a-z0-9-]*$ || ! -f "$board_dir/board.cmake" ]]; then
   echo "Unknown board profile: $board" >&2
   exit 2
 fi
@@ -49,6 +50,15 @@ action_args=()
 flash_port="${ESPPORT:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --profile)
+      [[ $# -ge 2 ]] || { echo "Missing value for --profile" >&2; exit 2; }
+      profile="$2"
+      shift 2
+      ;;
+    --profile=*)
+      profile="${1#*=}"
+      shift
+      ;;
     -D)
       [[ $# -ge 2 ]] || { echo "Missing value for -D" >&2; exit 2; }
       global_args+=("$1" "$2")
@@ -74,18 +84,39 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Pin Linux USB runtime PM before waiting for the shared build lock or building.
-# A manually entered ROM may otherwise autosuspend while CMake/Ninja is busy.
-# The guard never opens CDC and follows resets at the same physical USB port.
-if [[ "$board" == esp-mosaico && -n "$flash_port" &&
-      "${PXA_USB_GUARD_ACTIVE:-}" != 1 ]]; then
-  case "$action" in
-    flash|app-flash|bootloader-flash|partition-table-flash)
+case "$profile" in
+  balanced) ;;
+  low-memory|performance)
+    if [[ ! -f "$board_dir/tuning/$profile.defaults" ]]; then
+      echo "Board $board has no $profile tuning profile" >&2
+      exit 2
+    fi
+    build_root="$build_root/profiles/$profile"
+    ;;
+  *) echo "Unknown tuning profile: $profile" >&2; exit 2 ;;
+esac
+for arg in "${global_args[@]}"; do
+  if [[ "${arg#-D}" == PXA_BOARD_PROFILE[=:]* ]]; then
+    echo "Select a resource profile with --profile so sdkconfig stays isolated" >&2
+    exit 2
+  fi
+done
+build_dir="$(realpath -m -- "$build_root/$board")"
+
+# Pin USB runtime PM before waiting for the shared build lock. The guard never
+# opens CDC and follows resets at the same physical USB port.
+case "$action" in
+  flash|app-flash|bootloader-flash|partition-table-flash)
+    policy="$(cmake --log-level=ERROR "-DPXA_BOARD_METADATA=$board_dir/board.cmake" \
+      -P "$script_dir/boards/flash.cmake")"
+    read -r keep_awake flash_baud <<< "$policy"
+    if [[ -n "$flash_baud" ]]; then export ESPBAUD="${ESPBAUD:-$flash_baud}"; fi
+    if [[ "$keep_awake" == 1 && -n "$flash_port" && "${PXA_USB_GUARD_ACTIVE:-}" != 1 ]]; then
       exec python3 "$script_dir/usb_keep_awake.py" --port "$flash_port" -- \
-        "$script_dir/firmware.sh" "$board" "$action" "${global_args[@]}" "${action_args[@]}"
-      ;;
-  esac
-fi
+        "$script_dir/firmware.sh" "$board" "$action" --profile "$profile" "${global_args[@]}" "${action_args[@]}"
+    fi
+    ;;
+esac
 
 # Recent releases can appear in the official API before the storage index.
 # Honor an explicitly configured wrapper, including for custom registries.
@@ -100,20 +131,12 @@ if [[ "$action" != monitor ]]; then
   flock 9
 fi
 
-# Mosaico's external UART supports 2 Mbaud. Explicit --baud still wins, and
-# ESPBAUD remains available for users whose adapter needs a slower rate.
-if [[ "$board" == esp-mosaico ]]; then
-  case "$action" in
-    flash|app-flash|bootloader-flash|partition-table-flash)
-      export ESPBAUD="${ESPBAUD:-2000000}" ;;
-  esac
-fi
-
 # A different board can replace shared managed components while this board's
 # Ninja cache still names the old files. Refresh the graph on board switches,
 # under the same lock; repeated builds of one board keep the fast path.
 dependency_state="$project_root/.pxa/firmware-components-board"
 graph="$board${idf_series:+@$idf_series}${IDF_PATH:+:$IDF_PATH}"
+if [[ "$profile" != balanced ]]; then graph+=":$profile"; fi
 case "$action" in
   monitor|clean|fullclean|erase-flash) ;;
   *)
@@ -121,7 +144,7 @@ case "$action" in
     [[ ! -f "$dependency_state" ]] || previous_graph="$(cat "$dependency_state")"
     if [[ "$previous_graph" != "$graph" || "$action" == reconfigure ]]; then
       "$idf_py" -C "$firmware_dir" -B "$build_dir" \
-        -DPXA_BOARD="$board" "${global_args[@]}" reconfigure
+        -DPXA_BOARD="$board" -DPXA_BOARD_PROFILE="$profile" "${global_args[@]}" reconfigure
       printf '%s\n' "$graph" > "$dependency_state.tmp"
       mv "$dependency_state.tmp" "$dependency_state"
       [[ "$action" != reconfigure ]] || exit 0
@@ -130,4 +153,4 @@ case "$action" in
 esac
 
 exec "$idf_py" -C "$firmware_dir" -B "$build_dir" \
-  -DPXA_BOARD="$board" "${global_args[@]}" "$action" "${action_args[@]}"
+  -DPXA_BOARD="$board" -DPXA_BOARD_PROFILE="$profile" "${global_args[@]}" "$action" "${action_args[@]}"

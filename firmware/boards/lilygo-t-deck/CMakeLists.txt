@@ -1,5 +1,7 @@
 idf_component_register(
-    SRCS "src/lilygo_t_deck_board.cc" "src/lilygo_t_deck_audio.cc"
+    SRCS "src/lilygo_t_deck_board.cc" "src/hardware.cc" "src/presenter.cc"
+         "src/input.cc" "src/diagnostics.cc" "src/storage.cc"
+         "src/lilygo_t_deck_audio.cc"
          "src/lilygo_t_deck_panel.cc" "src/lilygo_t_deck_touch.cc"
          "src/lilygo_t_deck_keyboard.cc" "src/lilygo_t_deck_trackball.cc"
          "src/lilygo_t_deck_backlight.cc" "src/lilygo_t_deck_battery.cc"

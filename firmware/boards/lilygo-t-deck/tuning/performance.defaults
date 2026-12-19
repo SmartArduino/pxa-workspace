@@ -1,0 +1,3 @@
+# Keep more decoded images resident for repeated launcher navigation.
+CONFIG_LV_CACHE_DEF_SIZE=1572864
+CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=48

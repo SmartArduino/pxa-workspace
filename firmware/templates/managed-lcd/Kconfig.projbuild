@@ -1,0 +1,10 @@
+menu "Board display"
+    config PXA_LCD_BUFFER_LINES
+        int "RGB565 lines per draw buffer"
+        range 1 4096
+        default 20
+    config PXA_LCD_BUFFER_COUNT
+        int "Number of draw buffers"
+        range 1 2
+        default 1
+endmenu

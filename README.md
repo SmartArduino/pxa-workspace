@@ -41,7 +41,7 @@
 | 运行或修改现有应用 | [pxa-apps](https://github.com/SmartArduino/pxa-apps) |
 | 保留已有 LVGL 界面，增加应用安装、运行和管理 | [已有固件接入教程](docs/pxa-esp-host-sdk.zh-CN.md) · [自绘应用列表](docs/pxa-esp-host-sdk.zh-CN.md#自绘应用列表) |
 | 在自己的 ESP-IDF 工程中使用 PXA 桌面 | [独立整机工程](docs/pxa-esp-host-sdk.zh-CN.md#独立整机工程) · [示例源码](host/esp-idf/examples/consumer/) |
-| 给新板适配整套 PXA 固件 | [从生成板级目录到真机安装应用](docs/zh-CN/adding-a-board.md) |
+| 给新板适配整套 PXA 固件 | [选模板与调优](docs/zh-CN/boards/README.md) · [从生成板级目录到真机安装应用](docs/zh-CN/adding-a-board.md) |
 | 构建已有板型的固件 | [开始构建](#开始构建) · [板型入口](#板型入口) |
 | 修改运行库、系统界面或 SDK | [pxa-system](https://github.com/SmartArduino/pxa-system) |
 

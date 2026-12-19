@@ -1,6 +1,6 @@
 #include <cstdlib>
 #include <ctime>
-#if defined(PXA_KORVO_CHECK_FLASH_READ)
+#if defined(PXA_CHECK_FLASH_READ)
 #include <cstring>
 #include <esp_app_desc.h>
 #include <esp_ota_ops.h>
@@ -28,7 +28,7 @@ extern "C" void app_main(void) {
     setenv("TZ", "CST-8", 1);
     tzset();
 
-#if defined(PXA_KORVO_CHECK_FLASH_READ)
+#if defined(PXA_CHECK_FLASH_READ)
     // Boot can succeed via mapped instructions even when SPI data reads fail.
     // Check the same read path used by storage before NVS can initialize a page.
     esp_app_desc_t from_flash{};

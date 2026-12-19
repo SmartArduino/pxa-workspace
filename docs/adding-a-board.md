@@ -2,26 +2,23 @@
 
 [简体中文](zh-CN/adding-a-board.md)
 
-Run this command at the workspace root to create `firmware/boards/my-board/`.
-Replace the board ID and chip target with your own. The optional `--reference`
-records which board to consult.
+Choose `existing-lvgl` for an existing BSP, `spi-lcd`, `rgb-lcd` or `mipi-dsi` for a managed panel, `minimal` for a board startup function, or `custom` for a dedicated display path. See the [board tutorials in Chinese](zh-CN/boards/README.md). Run these commands from the workspace root.
 
 ```sh
-python3 deps/pxa-system/ai/agent.py board init my-board --target esp32s3 --reference pai-touch
+tools/board.sh list
+tools/board.sh new my-board --target esp32s3 --template spi-lcd --reference pai-touch
+tools/board.sh check my-board
 ```
 
-The generator creates the component, port skeleton, hardware checklist and
-partition configuration. It also starts tracking changes for this board.
-Complete `board-port.json`, the drivers, `sdkconfig.defaults` and `partitions.csv`.
-Verify pins, power and flash capacity before removing the
-`PXA_BOARD_BRINGUP_REQUIRED` compile guard. Check the implementation, end the
-board change audit and build the firmware.
+The first check should fail. The reference is a link only. Complete `board-port.json`, `src/hardware.cc`, `sdkconfig.defaults` and `partitions.csv`. Verify pins, power, flash layout and the drivers before removing `PXA_BOARD_BRINGUP_REQUIRED`. Use `--layout blank-16m` only when creating a port for an empty 16 MiB device without OTA. Use `inspect` to see available resource profiles and host tests.
 
 ```sh
-python3 deps/pxa-system/ai/agent.py board check my-board
-python3 deps/pxa-system/ai/agent.py scope end
+tools/board.sh check my-board
 tools/firmware.sh my-board build
+tools/board.sh check my-board --build-dir build/firmware/idf-6.2/my-board
 ```
+
+Replace the IDF series in the path as needed. The agent's `board init` and `board check` commands use the same workspace tools and also track the board's change scope.
 
 For manual setup, create the board directory with `CMakeLists.txt`,
 `idf_component.yml`, `src/` and the board configuration. Add `include/` only

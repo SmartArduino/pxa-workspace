@@ -1,6 +1,6 @@
 # 给新硬件适配 PXA 固件
 
-[English](../adding-a-board.md) · [已有 LVGL 固件接入](../pxa-esp-host-sdk.zh-CN.md) · [应用交付](pxa-app-delivery.md)
+[English](../adding-a-board.md) · [按硬件选模板](boards/README.md) · [已有 LVGL 固件接入](../pxa-esp-host-sdk.zh-CN.md) · [应用交付](pxa-app-delivery.md)
 
 这条路线以 **PXA 参考桌面作为设备主界面**。从一块能点亮屏幕的开发板开始，
 最终验证桌面显示、触摸或按键、应用安装和重启后的数据保留。已有产品要保留原来的
@@ -22,7 +22,7 @@
 
 ## 第一步 先构建一块参考板
 
-以下命令以 Linux Bash 为例。需要 Git、Python 3、`flock`、GNU `realpath`、已安装工具链的 ESP-IDF，
+以下命令以 Linux Bash 为例。需要 Git、Python 3.10 或更新版本、`flock`、GNU `realpath`、已安装工具链的 ESP-IDF，
 以及 IDF 组件源或完整缓存。已有工作区可以跳过克隆。
 
 ```sh
@@ -58,81 +58,45 @@ S31 和 P4 的默认 H.264 配置需要已审查的 `esp_openh264`。放入 `loc
 
 ## 第二步 生成板级目录
 
-本文以 `my-board`、ESP32-S3 和 320×240 SPI 屏为例。先确认板号、芯片和硬件版本。
-板名以小写字母开头，使用 2 至 48 个小写字母、数字或连字符。生成器支持
-`esp32s3`、`esp32s31` 和 `esp32p4`。后续命令均在工作区根目录执行。
+以下操作在工作区根目录执行。示例使用 ESP32-S3 和 SPI 屏。板名以小写字母开头，使用 2 至 48 个小写字母、数字或连字符。支持 `esp32s3`、`esp32s31` 和 `esp32p4`。已有 BSP 提供 LVGL 时改用 [existing-lvgl](boards/existing-lvgl.md)。其他硬件先看[六种模板的选择及硬件清单](boards/README.md)。
 
 ```sh
-python3 deps/pxa-system/ai/agent.py board init my-board \
-  --target esp32s3 --reference pai-touch
+tools/board.sh list
+tools/board.sh new my-board --target esp32s3 --template spi-lcd --reference pai-touch
+tools/board.sh check my-board
 ```
 
-`--reference` 只记录参考板的名字，不复制驱动、引脚或分区。生成器拒绝覆盖现有目录。
-返回 `buildable: false` 是预期行为，`src/board.cc` 中的 `PXA_BOARD_BRINGUP_REQUIRED`
-会阻止未完成的端口进入固件。
+初次检查应当失败。生成器拒绝覆盖已有目录。`--reference` 只添加参考链接。默认分区文件只有表头。确认是全新、空白、16 MiB、无 OTA 的开发板时，可在创建命令末尾加 `--layout blank-16m`。已有产品保留真实布局。
 
 ```text
 firmware/boards/my-board/
-├── board.cmake          选择目标芯片和板级组件
-├── board-port.json      原理图、引脚、屏幕、容量和输入清单
-├── CMakeLists.txt       声明本板源文件和所需 IDF 组件
-├── idf_component.yml    只为这块板引入受管依赖
-├── sdkconfig.defaults   本板的 IDF、LVGL 和 PXA 默认配置
-├── partitions.csv       实际 Flash 分区表
-├── src/board.cc         硬件回调和唯一的板级入口
-└── AGENTS.md            本板的修改范围
+├── board.cmake          选择芯片、板级组件和基础配置
+├── board-port.json      填写原理图、引脚、屏幕、容量和输入
+├── CMakeLists.txt       声明源文件和 IDF 组件
+├── idf_component.yml    本板依赖
+├── sdkconfig.defaults   硬件和产品配置
+├── partitions.csv       实际 Flash 分区
+├── Kconfig.projbuild    托管屏的行数与缓冲块数
+├── tuning/              托管屏的可选调优档位
+└── src/
+    ├── board.cc         唯一的板级入口与回调
+    ├── hardware.h       启动与加锁接口
+    ├── hardware.cc      硬件实现和编译阻断
+    └── st7789.h         SPI 模板提供的可选辅助函数
 ```
 
-生成器同时开始记录修改范围。适配期间在本板目录工作，可选增加 `simulator/profiles/my-board.toml`
-来描述显示和输入。模拟器不驱动实际 GPIO 或 DMA。若要继续维护已存在的板型，
-在没有其他活动范围时运行 `python3 deps/pxa-system/ai/agent.py scope begin --mode board --board my-board`。
-
-先运行一次 `python3 deps/pxa-system/ai/agent.py board check my-board`。刚生成时该命令会
-以非零状态退出。按 `missing`、`unknown_hardware` 和 `bringup_gates` 三项逐一补全。
-`board-port.json` 是核对清单，驱动仍要在代码中配置实际参数。
-
-- 填写原理图版本、Flash 和 PSRAM 的容量与类型、供电时序、复位与背光极性。
-- 核对屏幕控制器、总线、原生分辨率、旋转方向、RGB565 字节序与颜色顺序。
-- 写清 SPI/I²C、片选、数据命令、触摸中断、按键等引脚，检查启动脚和总线冲突。
-- 确定触摸或按键输入、存储位置和首次置备方案。无输入的板子先验证显示，不能据此判定交互正常。
+按 `missing`、`unknown_hardware`、`bringup_gates` 和 `errors` 补全信息。构建会从清单生成只供本板使用的 `pxa_board_config.h`。核实方向、字节序、供电和复位时序。模拟器可用 `simulator/profiles/my-board.toml` 描述逻辑视口与输入，GPIO 和 DMA 要在真机验证。
 
 ## 第三步 配置组件、内存和分区
 
 ### 组件依赖
 
-生成的 `board.cmake` 在 IDF 发现组件前加载。独立实现通常保持默认值。
+生成的 `board.cmake` 在 IDF 发现组件前加载，选择 `PXA_BOARD_TARGET`、`PXA_BOARD_COMPONENT` 和[参考桌面基础配置](../../firmware/config/reference-ui.defaults)。同一硬件的不同产品可以参考 [doit-rt-pxa](../../firmware/boards/doit-rt-pxa/) 如何复用组件。整个构建只提供一个 `pxa_board_selected()`。
 
-```cmake
-set(PXA_BOARD_TARGET "esp32s3")
-set(PXA_BOARD_COMPONENT "my-board")
-```
+保留模板生成的 `CMakeLists.txt` 中的私有头文件生成及字体链接逻辑。将实际驱动加入本板的 `SRCS` 和 `PRIV_REQUIRES`，按需在本板 `idf_component.yml` 加入屏幕、触控或音频组件，审查许可证与传递依赖。生成的清单已声明 FreeType。
 
-如果只是同一硬件的不同配置，可参考 [doit-rt-pxa](../../firmware/boards/doit-rt-pxa/)
-如何复用板级组件。确认复用的组件参与构建且提供唯一的 `pxa_board_selected()`。
-不要在两个组件里同时定义入口。
-
-以下 `CMakeLists.txt` 对应第四步的 SPI 例子。把实际驱动放入 `src/hardware.cc`，
-按需要追加 GPIO、SPI、触摸等依赖。自有头文件放在本板目录，需要对外公开时再导出。
-
-```cmake
-idf_component_register(
-    SRCS "src/board.cc" "src/hardware.cc"
-    PRIV_REQUIRES lvgl pxa_product pxa_board_common
-                  espressif__esp_lvgl_port esp_lcd esp_driver_spi esp_driver_gpio)
-```
-
-在本板 `idf_component.yml` 中替换生成的空依赖表。例如需要 FreeType 的产品可从以下配置开始，
-再加入实际屏幕、触控或音频组件。核对许可证和传递依赖。
-
-```yaml
-dependencies:
-  espressif/freetype: "^2.14.3~1"
-```
-
-LVGL、`esp_lvgl_port` 和 LittleFS 的共用依赖在
-[整机组件清单](../../host/esp-idf/components/pxa_product/idf_component.yml)。
-共用 Host 的功能开关由 `board.cmake` 中的 `PXA_BOARD_HOST_FEATURES` 选择，
-[可选能力](../pxa-esp-host-sdk.zh-CN.md#组件边界与性能)按内存和硬件需求启用。
+LVGL、`esp_lvgl_port` 和 LittleFS 的共用依赖在[整机组件清单](../../host/esp-idf/components/pxa_product/idf_component.yml)。
+共用 Host 的功能开关由 `board.cmake` 中的 `PXA_BOARD_HOST_FEATURES` 选择，[可选能力](../pxa-esp-host-sdk.zh-CN.md#组件边界与性能)按内存和硬件需求启用。
 
 ### Flash 与存储
 
@@ -182,75 +146,21 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 
 ## 第四步 让桌面使用真实的屏幕和输入
 
-先在板级驱动中验证供电、背光、复位和 LCD 色条。输入至少能区分按下、移动和释放。
-再把这些能力交给 [pxa_board_port_t](../../host/esp-idf/components/pxa_product/include/pxa/pxa_board_port.h)。
+在 `src/hardware.cc` 实现硬件初始化，再对照 `src/board.cc` 核实显示尺寸、锁与合成路径。按实际硬件选择下面的步骤。
 
-下面的 `src/board.cc` 演示 320×240、RGB565、固定方向、单屏 SPI 面板。
-它使用 `esp_lvgl_port` 创建 LVGL 任务。**有两个硬件函数要在 `src/hardware.cc` 实现**，
-函数名是本例的约定，SDK 不会提供它们。
+- [SPI、RGB 或 MIPI-DSI](boards/displays.md)提供初始化顺序和 ST7789 接线示例。
+- [已有 LVGL 的 BSP](boards/existing-lvgl.md)说明如何复用显示、任务、时钟和锁。
+- [触摸、按键、音频、电源和存储](boards/peripherals.md)说明可选接口的接入顺序。
+- [调优和专用送屏](boards/tuning.md)说明如何配置缓冲、保留板级直出并做性能对比。
 
-| 函数 | 需要交付的结果 |
-| --- | --- |
-| `my_lcd_start` | 按原理图完成供电、SPI、面板初始化和背光控制，写回有效的 IO、panel 句柄。本例的 SPI 单次传输上限至少设为 12,800 字节（320 × 20 × 2） |
-| `my_input_start` | 将真实触摸、按键或旋钮注册到这块 LVGL 显示上，完成坐标变换和释放事件处理。只有显示时可先省略这个调用 |
+板级入口的接口定义见 [pxa_board_port_t](../../host/esp-idf/components/pxa_product/include/pxa/pxa_board_port.h)。
 
-```cpp
-#include <esp_lvgl_port.h>
-#include <pxa_board_common/selected.h>
-
-bool my_lcd_start(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_t *panel);
-bool my_input_start(lv_display_t *display);
-
-namespace {
-constexpr uint32_t kWidth = 320, kHeight = 240;
-lv_display_t *screen = nullptr;
-
-bool initialize(void *) {
-    esp_lcd_panel_io_handle_t io = nullptr;
-    esp_lcd_panel_handle_t panel = nullptr;
-    if (!my_lcd_start(&io, &panel) || !io || !panel) return false;
-
-    const lvgl_port_cfg_t port = ESP_LVGL_PORT_INIT_CONFIG();
-    if (lvgl_port_init(&port) != ESP_OK) return false;
-
-    lvgl_port_display_cfg_t cfg = {};
-    cfg.io_handle = io;
-    cfg.panel_handle = panel;
-    cfg.hres = kWidth;
-    cfg.vres = kHeight;
-    cfg.buffer_size = kWidth * 20;  // 单位是像素
-    cfg.color_format = LV_COLOR_FORMAT_RGB565;
-    cfg.flags.buff_dma = true;
-    cfg.flags.swap_bytes = false;  // 按屏幕和驱动实际字节序调整
-    screen = lvgl_port_add_disp(&cfg);
-    return screen && my_input_start(screen);
-}
-
-lv_display_t *display(void *) { return screen; }
-
-void display_profile(void *, pxsys_display_profile_t *out) {
-    pxsys_display_profile_init(out, kWidth, kHeight);
-}
-}  // namespace
-
-extern "C" const pxa_board_port_t *pxa_board_selected(void) {
-    static const pxa_board_port_t board = {
-        .struct_size = sizeof(pxa_board_port_t),
-        .initialize = initialize,
-        .display = display,
-        .display_profile = display_profile,
-    };
-    return &board;
-}
-```
-
-三个必需回调分别完成初始化、交出实际显示对象、描述逻辑视口。`board`、显示对象和回调上下文
+三个必需回调分别完成初始化、交出实际显示对象、描述逻辑视口。板级描述符、显示对象和回调上下文
 必须在整个开机期间有效。驱动失败要返回错误，不要让空指针冒充可用显示。
 
-- **LVGL 归属**。若 BSP 已经启动 LVGL，直接复用它的 display、tick、输入和任务，移除示例中
-  重复的初始化。使用自有任务和锁时成对实现 `lock_display` 与 `unlock_display`。两者都留空时
+- **LVGL 归属**。若 BSP 已经启动 LVGL，直接复用它的 display、tick、输入和任务，避免重复初始化。使用自有任务和锁时成对实现 `lock_display` 与 `unlock_display`。两者都留空时
   参考桌面使用 `lvgl_port_lock`。在 LVGL 线程外创建输入对象时遵循所用端口的加锁规则。
-- **送屏**。`esp_lvgl_port` 接管上例的刷新。使用自写刷屏回调时，要等 DMA 真正完成再调用
+- **送屏**。`esp_lvgl_port` 接管托管屏模板的刷新。使用自写刷屏回调时，要等 DMA 真正完成再调用
   `lv_display_flush_ready()`，每次刷新只完成一次。单缓冲占用为宽 × 行数 × 每像素字节数，
   双缓冲再乘 2。把像素搬运、DMA 队列和音频数据留在板级驱动里。
 - **旋转**。用屏幕四角和中心点校准。逻辑宽高要与 LVGL 一致，检查交换 XY、镜像、偏移和
@@ -266,22 +176,26 @@ extern "C" const pxa_board_port_t *pxa_board_selected(void) {
 
 ## 第五步 通过检查并构建
 
-确认驱动、硬件清单和实际分区都已落实，再移除 `src/board.cc` 的
-`#error PXA_BOARD_BRINGUP_REQUIRED`。先做静态检查。
+确认驱动、清单和分区都已落实，再移除 `src/hardware.cc` 的 `#error PXA_BOARD_BRINGUP_REQUIRED`。
+
+```sh
+tools/board.sh check my-board
+tools/firmware.sh my-board build
+tools/board.sh check my-board --build-dir build/firmware/idf-6.2/my-board
+```
+
+`check` 会校验静态配置，带构建目录时还核对实际配置与镜像余量。`hardware_tested: false` 表示这些检查无法证明真机行为。要定位未完成项，可以用 `tools/board.sh inspect my-board --json`。
+
+使用 AI 工作流时，在第二步改用 `python3 deps/pxa-system/ai/agent.py board init my-board --target esp32s3 --template spi-lcd --reference pai-touch`，避免重复创建。该入口复用同一套模板并记录修改范围。维护已有板时用 `scope begin --mode board --board my-board` 开始记录。适配完成后按顺序执行以下命令。
 
 ```sh
 python3 deps/pxa-system/ai/agent.py board check my-board
+python3 deps/pxa-system/ai/agent.py board build my-board
 python3 deps/pxa-system/ai/agent.py scope check
-```
-
-检查输出中 `static_ready`、`scope_matches_board` 和范围的 `passed` 应为 `true`。
-`hardware_tested: false` 表示尚未做真机验证。若检查未过，按输出修改本板文件，
-先不要结束当前范围。通过后再运行以下命令。
-
-```sh
 python3 deps/pxa-system/ai/agent.py scope end
-tools/firmware.sh my-board build
 ```
+
+检查输出中的 `static_ready`、`scope_matches_board` 和范围的 `passed` 应为 `true`。检查失败时保留范围，按提示修正后再继续。
 
 构建后核对以下内容。
 

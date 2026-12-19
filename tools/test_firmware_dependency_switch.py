@@ -14,6 +14,9 @@ class BoardDependencySwitch(unittest.TestCase):
         self.root = Path(self.scratch.name)
         (self.root / 'tools').mkdir()
         shutil.copyfile(Path(__file__).with_name('firmware.sh'), self.root / 'tools/firmware.sh')
+        source = Path(__file__).resolve().parents[1]
+        shutil.copy2(source / 'tools/board-target.cmake', self.root / 'tools')
+        shutil.copytree(source / 'firmware/cmake', self.root / 'firmware/cmake')
         for board in ('a', 'b'):
             p = self.root / 'firmware/boards' / board
             p.mkdir(parents=True)
@@ -54,6 +57,26 @@ class BoardDependencySwitch(unittest.TestCase):
         for board in ('a', 'a', 'b', 'a'):
             self.assertEqual(self.run_board(board), 0)
         self.assertEqual(self.calls(), ['reconfigure', 'build', 'build', 'reconfigure', 'build', 'reconfigure', 'build'])
+
+    def test_resource_profiles_are_board_local_and_isolated(self):
+        folder = self.root / 'firmware/boards/a/tuning'
+        folder.mkdir()
+        (folder / 'low-memory.defaults').write_text('CONFIG_LV_CACHE_DEF_SIZE=262144\\n')
+        def build(*options):
+            return subprocess.run(['bash', str(self.root / 'tools/firmware.sh'), 'a', 'build', *options],
+                                  env=self.env, capture_output=True, text=True)
+        for bad in (['--profile', 'performance'], ['--profile=../b'], ['--profile'],
+                    ['-DPXA_BOARD_PROFILE=low-memory'], ['-D', 'PXA_BOARD_PROFILE:STRING=performance']):
+            self.assertEqual(build(*bad).returncode, 2)
+        self.assertFalse(self.log.exists())
+        for params in (['--profile', 'low-memory'], ['--profile=low-memory'], ['--profile', 'balanced']):
+            self.assertEqual(build(*params).returncode, 0)
+        self.assertEqual(self.calls(), ['reconfigure', 'build', 'build', 'reconfigure', 'build'])
+        commands = [json.loads(line) for line in self.log.read_text().splitlines()]
+        for index, command in enumerate(commands):
+            suffix = 'profiles/low-memory/a' if index < 3 else 'a'
+            self.assertEqual(command[command.index('-B') + 1], str(self.root / 'build/firmware' / suffix))
+            self.assertIn('-DPXA_BOARD_PROFILE=' + ('low-memory' if index < 3 else 'balanced'), command)
 
     def test_failed_configuration_does_not_mark_graph_ready(self):
         self.assertEqual(self.run_board('a'), 0)

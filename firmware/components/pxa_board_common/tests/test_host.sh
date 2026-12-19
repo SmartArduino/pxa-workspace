@@ -14,3 +14,10 @@ core="$project_dir/deps/pxa-system/system/core"
     "$tests_dir/display_profile_test.cc" "$tests_dir/../src/display_profile.cc" \
     "$test_build/display.o" -o "$test_build/display_profile_test"
 "$test_build/display_profile_test"
+
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I"$tests_dir/display_stubs" -I"$tests_dir/../include" \
+    -I"$project_dir/deps/pxa-system/libpxa/include" \
+    -I"$project_dir/host/esp-idf/components/pxa/include" \
+    "$tests_dir/lvgl_surface_test.cc" -o "$test_build/lvgl_surface_test"
+"$test_build/lvgl_surface_test"

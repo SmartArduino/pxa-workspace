@@ -31,6 +31,12 @@ ESP Host、存储、系统桥接与可选整机服务都在 `host/esp-idf/compon
 
 ## 板级开发
 
+[板级教程](boards/README.md)从现有 BSP、SPI、RGB 和 DSI 等硬件条件选择模板。
+`tools/board.sh` 统一创建、检查、测试和测量。`firmware/templates/` 提供新板起点，
+`firmware/config/` 提供参考桌面基础配置，`firmware/cmake/` 处理选择、依赖和配置校验。
+可复用的显示与输入辅助代码在 `firmware/components/pxa_board_common/`。
+资源档位由各板的 `tuning/` 选择性提供，见[板级调优](boards/tuning.md)。
+
 将板子放在 `firmware/boards/<id>/`。该 component 拥有驱动、`idf_component.yml`、
 `sdkconfig.defaults`、`partitions.csv` 以及 `pxa_board_port_t` 实现。使用统一入口，
 每块板子都会有独立构建目录：

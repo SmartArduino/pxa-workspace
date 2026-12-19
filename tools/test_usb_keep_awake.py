@@ -99,12 +99,14 @@ class FirmwareRoutingTest(unittest.TestCase):
             source = workspace
             workspace = root / 'workspace'
             (workspace / 'tools').mkdir(parents=True)
-            for name in ('firmware.sh', 'usb_keep_awake.py'):
+            (workspace / 'tools/boards').mkdir()
+            shutil.copytree(source / 'firmware/cmake', workspace / 'firmware/cmake')
+            for name in ('firmware.sh', 'usb_keep_awake.py', 'boards/flash.cmake', 'board-target.cmake'):
                 shutil.copy2(source / 'tools' / name, workspace / 'tools' / name)
             for name in ('esp-mosaico', 'pai-touch'):
                 board_path = workspace / 'firmware/boards' / name
                 board_path.mkdir(parents=True)
-                (board_path / 'board.cmake').touch()
+                shutil.copy2(source / 'firmware/boards' / name / 'board.cmake', board_path)
             record = root/'calls.jsonl'
             for name in ('flock', 'fake-idf'):
                 script = root/name
