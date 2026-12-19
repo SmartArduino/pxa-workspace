@@ -130,6 +130,9 @@ bool Board::Lock(uint32_t ms) {
 }
 
 void Board::Loop() {
+#if PXA_ESPP4_MAPPED_STORAGE
+    MapInternalStorage();
+#endif
     uint32_t status_tick = 0, scan_tick = 0;
     for (;;) {
         Lock(0); lv_lock();

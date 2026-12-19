@@ -105,8 +105,44 @@ bool CoversDisplayOpaque(const pxa_esp_surface_frame_t& frame, int width, int he
     return scale && frame.width * scale == width && frame.height * scale == height;
 }
 bool CanRotateSurfaceDirect(const pxa_esp_surface_frame_t& frame,int width,int height) {
-    return CoversDisplayOpaque(frame,width,height) && frame.width==width && frame.height==height &&
+    return CanComposeOnBackdrop(frame) && !frame.x && !frame.y &&
+        frame.width==width && frame.height==height &&
         frame.stride_bytes==uint32_t(width)*2 && !(reinterpret_cast<uintptr_t>(frame.pixels)&1);
+}
+void BlendGuestPlaneToNative(const pxa_esp_surface_frame_t& frame, uint16_t* output,
+                             unsigned nw, unsigned nh, uint8_t rotation) {
+    const auto& plane = frame.ui_alpha_plane;
+    if (!output || !nw || !nh || frame.suppress_guest_alpha || !plane.visible ||
+        !plane.opacity || !plane.alpha || !plane.pixels) return;
+    const int width = pxa_display_logical_width(nw, nh, rotation);
+    const int height = pxa_display_logical_height(nw, nh, rotation);
+    const int left = std::max<int>(plane.x, 0), top = std::max<int>(plane.y, 0);
+    const int right = std::min<int64_t>(int64_t(plane.x) + plane.width, width);
+    const int bottom = std::min<int64_t>(int64_t(plane.y) + plane.height, height);
+    if (left >= right || top >= bottom) return;
+    // Skip transparent runs before touching the rotated PSRAM framebuffer.
+    for (int y = top; y < bottom; ++y) {
+        const size_t row = y - plane.y;
+        const auto* alpha = plane.alpha + row * plane.alpha_stride_bytes + (left - plane.x);
+        const auto* colors = reinterpret_cast<const uint8_t*>(plane.pixels) +
+            row * plane.pixel_stride_bytes + (left - plane.x) * 2;
+        for (int x = left; x < right;) {
+            if (right - x >= 4) {
+                uint32_t mask;
+                std::memcpy(&mask, alpha, sizeof(mask));
+                if (!mask) { x += 4; alpha += 4; colors += 8; continue; }
+            }
+            if (*alpha) {
+                uint32_t nx, ny;
+                pxa_display_logical_to_native(nw, nh, rotation, x, y, &nx, &ny);
+                uint16_t color;
+                std::memcpy(&color, colors, sizeof(color));
+                auto& dst = output[size_t(ny) * nw + nx];
+                dst = pxa_esp_surface_blend_alpha_pixel(dst, color, *alpha, plane.opacity);
+            }
+            ++x; ++alpha; colors += 2;
+        }
+    }
 }
 void OverlayRgb565RectToNative(const uint16_t* patch,uint16_t* output,int x,int y,
     unsigned width,unsigned height,unsigned nw,unsigned nh,uint8_t rotation) {

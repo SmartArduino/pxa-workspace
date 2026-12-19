@@ -475,9 +475,15 @@ pxa_status_t initialize_h264(Decoder *d) {
     config.enable_pie = d->decode_worker_ready;
 #endif
 #if CONFIG_IDF_TARGET_ESP32P4
-    // The prebuilt PIE reconstruction can corrupt H.264 pictures on P4.
-    // Keep dual-task decoding and the independent PPA presentation path.
+    // Only the ESPP4-A configuration pairs the pinned decoder with
+    // HP/PSRAM stacks for the second stage and the Host. Keep the scalar
+    // fallback for other P4 carriers, larger frames and worker failure.
+#if PXA_ESPP4_H264_PIE
+    config.enable_pie = d->decode_worker_ready &&
+        std::max(d->width,d->height) <= 854 && std::min(d->width,d->height) <= 480;
+#else
     config.enable_pie = false;
+#endif
     // The PPA conversion has lower cost on larger frames on this target.
     d->packed_h264 = ((d->width | d->height) & 7) == 0 &&
         uint32_t(d->width) * d->height <= 360u * 480u;
@@ -489,10 +495,15 @@ pxa_status_t initialize_h264(Decoder *d) {
 #if CONFIG_IDF_TARGET_ESP32P4
     else {
         // The PPA can retain a picture while the worker returns the next one.
-        // Bound the second slot to 360p-class streams to limit PSRAM use.
+        // At 480p on ESPP4-A the PPA and the next decode can still overlap.
+#if PXA_ESPP4_VIDEO
+        constexpr uint32_t overlap_limit = 854u * 480u;
+#else
+        constexpr uint32_t overlap_limit = 256u * 1024u;
+#endif
         const uint32_t pixels = uint32_t(d->width) * d->height;
         config.extra_dpb_slots = d->decode_worker_ready && pixels >= 640u * 360u &&
-                                 pixels <= 256u * 1024u ? 2 : 1;
+                                 pixels <= overlap_limit ? 2 : 1;
     }
 #elif CONFIG_IDF_TARGET_ESP32S31
     const uint32_t pixels = uint32_t(d->width)*d->height;
@@ -965,7 +976,7 @@ bool ensure_decode_worker(Decoder *d) {
         return xTaskCreatePinnedToCoreWithCaps(decode_worker, d->index ? "pxa_mjpeg" : "pxa_h264",
             stack_bytes, d, decode_priority, &job.worker, 0, caps) == pdPASS;
     };
-#if PXA_S31_H264_INTERNAL_STACK
+#if PXA_S31_H264_INTERNAL_STACK || PXA_ESPP4_VIDEO
     // Keep the parser's stack off the same PSRAM bus as the DPB and LCD.
     // With RTC heap disabled, reserve 8 KiB for the reconstruction task
     // in addition to 32 KiB for I2S and networking. Older configurations

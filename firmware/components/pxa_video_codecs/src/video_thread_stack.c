@@ -11,7 +11,7 @@ esp_err_t __wrap_esp_pthread_set_cfg(const esp_pthread_cfg_t *cfg)
         return __real_esp_pthread_set_cfg(cfg);
     }
 
-    // On S31 the ordinary internal heap may include LP SRAM. PIE vector
+    // The ordinary internal heap can include LP SRAM on S31 and P4. PIE vector
     // stores require a stack in high-performance SRAM or external RAM.
     const uint32_t main_sram = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
     esp_pthread_cfg_t task = *cfg;

@@ -25,6 +25,9 @@ bool CoversDisplayOpaque(const pxa_esp_surface_frame_t&, int width, int height);
 // Contiguous 1:1 pictures can be rotated directly, without an intermediate
 // logical canvas. Trusted planes and masks always retain normal composition.
 bool CanRotateSurfaceDirect(const pxa_esp_surface_frame_t&, int width, int height);
+// Apply a validated guest plane after hardware rotation or native video output.
+void BlendGuestPlaneToNative(const pxa_esp_surface_frame_t&, uint16_t* output,
+                             unsigned nw, unsigned nh, uint8_t rotation);
 void OverlayRgb565RectToNative(const uint16_t* patch,uint16_t* output,
     int x,int y,unsigned width,unsigned height,unsigned native_width,
     unsigned native_height,uint8_t rotation);

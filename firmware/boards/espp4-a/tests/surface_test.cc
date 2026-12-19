@@ -31,6 +31,36 @@ int main() {
         assert(std::equal(expected.begin(),expected.end(),actual.begin()+1));
         assert(actual.front()==0x5abc && actual.back()==0x5abc);
     }
+    // Direct video plus alpha must match ordinary logical composition for
+    // every rotation, including clipped planes, padded rows and partial alpha.
+    for (uint8_t r = 0; r < 4; ++r) for (int x : {-3, 0, 4, 12}) for (int y : {-1, 1, 6}) {
+        constexpr unsigned nw = 7, nh = 11;
+        const auto w = pxa_display_logical_width(nw, nh, r);
+        const auto h = pxa_display_logical_height(nw, nh, r);
+        std::vector<uint16_t> pixels(nw * nh), actual(nw * nh + 2, 0xbeef), expected(nw * nh);
+        for (unsigned i = 0; i < pixels.size(); ++i) pixels[i] = uint16_t(i * 37);
+        std::array<uint16_t, 8 * 4> colors{};
+        std::array<uint8_t, 9 * 4> alpha{};
+        for (unsigned i = 0; i < colors.size(); ++i) colors[i] = uint16_t(0xbcee + i);
+        for (unsigned i = 5; i < alpha.size(); ++i) alpha[i] = uint8_t(i * 47);
+        pxa_esp_surface_frame_t f{};
+        f.visible = 1; f.pixels = reinterpret_cast<const uint8_t*>(pixels.data());
+        f.format = PXA_SURFACE_FORMAT_RGB565; f.width = w; f.height = h; f.stride_bytes = w * 2;
+        f.ui_alpha_plane = {colors.data(), alpha.data(), 16, 9, x, y, 7, 4, 196, 1, 0};
+        assert(espp4_a::CanRotateSurfaceDirect(f, w, h));
+        assert(!espp4_a::IsOpaqueSurface(f));
+        pxa_display_rgb565_to_native(pixels.data(), actual.data() + 1, nw, nh, r);
+        espp4_a::BlendGuestPlaneToNative(f, actual.data() + 1, nw, nh, r);
+        std::vector<uint16_t> logical(w * h);
+        espp4_a::Compose(f, logical.data(), 0, 0, w, h, w, w, h);
+        pxa_display_rgb565_to_native(logical.data(), expected.data(), nw, nh, r);
+        assert(std::equal(expected.begin(), expected.end(), actual.begin() + 1));
+        assert(actual.front() == 0xbeef && actual.back() == 0xbeef);
+        f.system_alpha_plane.visible = 1;
+        assert(!espp4_a::CanRotateSurfaceDirect(f, w, h));
+        f.system_alpha_plane.visible = 0; f.opaque_ui_region_count = 1;
+        assert(!espp4_a::CanRotateSurfaceDirect(f, w, h));
+    }
     // Opaque redraws must replace old guest pixels after a move or resize,
     // while clearing only the backdrop. Compare against a full clean buffer.
     for (const auto& [w,h] : {std::pair{7,11},std::pair{480,854},std::pair{854,480}}) {

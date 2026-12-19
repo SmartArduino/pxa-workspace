@@ -26,10 +26,14 @@ memory defaults below. Existing SDK configurations retain saved settings.
 - ESPP4-A uses `CONFIG_ESP_OPENH264_PROFILE_BALANCED=y`,
   `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` and
   `CONFIG_PXA_RUNTIME_TASK_AFFINITY=1`. Queued packets run on core 0.
-  The prebuilt library's second stage runs on core 1. The Host disables
-  the prebuilt H.264 decoder's PIE reconstruction on ESP32-P4 because it
-  can produce visibly corrupt pictures. Surface presentation still uses
-  the PPA.
+  The second stage runs on core 1. Its stack uses high-performance SRAM
+  or PSRAM, and the parser prefers internal SRAM when DMA headroom allows.
+  ESPP4-A skips the balanced archive's global L2 autoload hook because it
+  stalls the other core at first decode with PSRAM XIP. The system retains
+  its cache policy and interrupt watchdog. PIE reconstruction requires a
+  pinned decoder worker and a picture within 854×480 (or portrait equivalent).
+  Set `-DPXA_ESPP4_H264_PIE=OFF` to diagnose visual artifacts using scalar
+  reconstruction with the same PPA presenter. Other P4 carriers stay scalar.
 - DOIT GameKit 2 uses the balanced memory profile and flash XIP. Its TLS
   allocator uses PSRAM to leave internal memory for Wi-Fi and LCD DMA. In
   `MAX_SPEED` mode the profiled S31 archive keeps selected CABAC and motion

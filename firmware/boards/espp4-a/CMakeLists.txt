@@ -5,7 +5,7 @@ if(espp4_board_id STREQUAL "espp4-a")
     set(espp4_carrier_sources src/carrier/camera.cc vendor/gc4023/gc4023.c
         src/carrier/usb.cc src/carrier/usb_restart.cc)
     set(espp4_carrier_includes src/carrier vendor/gc4023/include vendor/gc4023)
-    set(espp4_carrier_requires esp_driver_cam esp_driver_isp espressif__esp_cam_sensor
+    set(espp4_carrier_requires esp_partition esp_driver_cam esp_driver_isp espressif__esp_cam_sensor
         espressif__esp_sccb_intf esp_hal_usb espressif__esp_tinyusb)
     set(espp4_carrier_linker LDFRAGMENTS src/carrier/camera.lf)
 else()
@@ -88,6 +88,12 @@ endif()
 if(espp4_board_id STREQUAL "espp4-a")
     target_link_options(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset")
+    option(PXA_ESPP4_MAPPED_STORAGE "Use mapped reads on the internal LittleFS volume" ON)
+    if(PXA_ESPP4_MAPPED_STORAGE AND NOT CONFIG_LITTLEFS_MMAP_PARTITION)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_MAPPED_STORAGE=1)
+        target_link_options(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=esp_partition_read" "-Wl,--undefined=__wrap_esp_partition_read")
+    endif()
     idf_component_get_property(espp4_board_common pxa_board_common COMPONENT_LIB)
     target_compile_definitions(${espp4_board_common} PRIVATE PXA_BOARD_VISION_PIN_TO_INITIALIZING_CORE=1)
 

@@ -89,6 +89,7 @@ private:
     }
     int64_t BeginSdPowerCycle();
     void MountSd(int64_t power_on_at_us);
+    static void MapInternalStorage();
     bool StartRadio();
     void CompleteRadioStartup();
     void MountRequestedSd();

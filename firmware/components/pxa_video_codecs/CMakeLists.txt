@@ -26,6 +26,16 @@ if(use_esp_openh264 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
         INCLUDE_DIRS include PRIV_INCLUDE_DIRS src ${video_board_linker}
         PRIV_REQUIRES pxa esp_openh264 espressif__esp_audio_codec espressif__esp_new_jpeg
             esp_timer esp_driver_ppa ${video_jpeg_driver})
+    if(video_board STREQUAL "espp4-a")
+        option(PXA_ESPP4_H264_PIE "Use PIE for ESPP4-A H.264 up to 480p" ON)
+        target_sources(${COMPONENT_LIB} PRIVATE src/espp4_autoload.c src/video_thread_stack.c)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_ESPP4_VIDEO=1
+            PXA_ESPP4_H264_PIE=$<BOOL:${PXA_ESPP4_H264_PIE}>)
+        target_link_options(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=esp_oh264_l2_autoload_apply_internal"
+            "-Wl,--undefined=__wrap_esp_oh264_l2_autoload_apply_internal"
+            "-Wl,--wrap=esp_pthread_set_cfg" "-Wl,--undefined=__wrap_esp_pthread_set_cfg")
+    endif()
     if(video_board STREQUAL "doit-gamekit-2")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE PXA_GAMEKIT_SHARE_DECODE_CORE=1)
     endif()

@@ -256,7 +256,8 @@ bool Board::PresentOpaqueSurface() {
     }
     const int64_t acquired = esp_timer_get_time();
     const int width = LogicalWidth(), height = LogicalHeight();
-    const bool covers_display = espp4_a::CoversDisplayOpaque(frame, width, height);
+    const bool direct_picture = espp4_a::CanRotateSurfaceDirect(frame, width, height);
+    const bool covers_display = direct_picture || espp4_a::CoversDisplayOpaque(frame, width, height);
     const bool buffered_surface = frame.flags &
         (PXA_SURFACE_FLAG_GUEST_MAPPED | PXA_SURFACE_FLAG_HOST_PRODUCED);
     const auto& backdrop = backdrop_picture_;
@@ -322,9 +323,8 @@ bool Board::PresentOpaqueSurface() {
     // Both the DMA copy and the latch wait block without consuming the CPU.
     constexpr UBaseType_t presentation_priority = 6;
     const auto previous_priority = uxTaskPriorityGet(nullptr);
-    const bool direct_rotation=rotation && espp4_a::CanRotateSurfaceDirect(frame,width,height);
-    const bool native_candidate = frame.native_draw && !perf_overlay &&
-        espp4_a::CanRotateSurfaceDirect(frame,width,height);
+    const bool direct_rotation = rotation && direct_picture;
+    const bool native_candidate = frame.native_draw && !perf_overlay && direct_picture;
     const bool dma_path = native_candidate || !rotation || (direct_rotation && rotation_engine_.HardwareActive());
     const bool expedite = dma_path && buffered_surface &&
         previous_priority < presentation_priority;
@@ -353,6 +353,12 @@ bool Board::PresentOpaqueSurface() {
     if (rotation && !native) {
         rotation_engine_.Rotate(direct_rotation ? reinterpret_cast<const uint16_t*>(frame.pixels) : output,
             frames_[next], Width(), Height(), rotation);
+    }
+    // Native video and direct rotation bypass Compose. Keep the same frame
+    // lease while applying the guest plane, below the performance overlay.
+    if (guest_plane && (native || direct_rotation))
+        espp4_a::BlendGuestPlaneToNative(frame, frames_[next], Width(), Height(), rotation);
+    if (rotation && !native) {
         if (direct_rotation && perf_overlay) {
             const int left=(width-PXA_BOARD_PERFORMANCE_OVERLAY_WIDTH)/2;
             pxa_board_performance_draw_rgb565(performance_pixels_.data(),width,height,

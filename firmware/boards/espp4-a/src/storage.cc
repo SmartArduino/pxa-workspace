@@ -11,6 +11,46 @@
 #include <pxa_board_common/sd_volume.h>
 #include <pxa_wifi/manager.h>
 
+#if PXA_ESPP4_MAPPED_STORAGE
+#include <esp_partition.h>
+#include <atomic>
+#include <cstring>
+
+namespace {
+std::atomic<const esp_partition_t*> mapped_partition{};
+const uint8_t* mapped_bytes = nullptr;
+esp_partition_mmap_handle_t mapped_handle;
+}
+
+// Keep a single read mapping for the lifetime of the internal volume. The
+// LittleFS component's global mmap switch would also affect app block devices.
+// IDF still handles every program/erase operation and cache invalidation.
+void espp4_a::Board::MapInternalStorage() {
+    const auto* part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+        ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, CONFIG_PXA_STORAGE_PARTITION_LABEL);
+    if (!part || part->encrypted || mapped_partition.load()) return;
+    const void* bytes = nullptr;
+    if (esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA,
+                           &bytes, &mapped_handle) != ESP_OK) {
+        ESP_LOGW("espp4_a", "No address space for mapped storage, using partition reads");
+        return;
+    }
+    mapped_bytes = static_cast<const uint8_t*>(bytes);
+    mapped_partition.store(part, std::memory_order_release);
+    ESP_LOGI("espp4_a", "Mapped internal volume for reads: %lu bytes", (unsigned long)part->size);
+}
+
+extern "C" esp_err_t __real_esp_partition_read(const esp_partition_t*, size_t, void*, size_t);
+extern "C" esp_err_t __wrap_esp_partition_read(const esp_partition_t* part, size_t offset, void* dest, size_t count) {
+    if (part && part == mapped_partition.load(std::memory_order_acquire) && dest &&
+        offset <= part->size && count <= part->size - offset) {
+        std::memcpy(dest, mapped_bytes + offset, count);
+        return ESP_OK;
+    }
+    return __real_esp_partition_read(part, offset, dest, count);
+}
+#endif
+
 namespace espp4_a {
 
 constexpr auto kSdPower = gpio_num_t(PXA_ESPP4_SD_POWER_GPIO);
