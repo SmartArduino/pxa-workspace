@@ -3,6 +3,7 @@
 #include "espp4_a_camera_buffers.h"
 #include "espp4_a_camera_geometry.h"
 #include "espp4_a_camera_image.h"
+#include "espp4_a_images.h"
 #include <pxa_board_common/vision_port.h>
 #include <pxa_board_common/vision_jpeg_preview.h>
 #include <pxa/pxa_esp_resource_memory.h>
@@ -161,7 +162,7 @@ void Finish(void*) {
     if (camera.isp_enabled) (void)esp_isp_disable(camera.isp);
     camera.isp_enabled = false;
     if (camera.isp) { (void)esp_isp_del_processor(camera.isp); camera.isp = nullptr; }
-    if (camera.encoder) { (void)jpeg_del_encoder_engine(camera.encoder); camera.encoder = nullptr; }
+    if (camera.encoder) { espp4_a::CloseCameraEncoder(camera.encoder); camera.encoder = nullptr; }
     if (camera.h264) {
         (void)esp_h264_enc_close(camera.h264);
         (void)esp_h264_enc_del(camera.h264);
@@ -715,8 +716,7 @@ pxa_status_t Capture(void*, uint8_t* output, size_t capacity, size_t* size) {
         }
     }
     if (!camera.encoder) {
-        jpeg_encode_engine_cfg_t cfg{}; cfg.timeout_ms = 500;
-        const auto error = jpeg_new_encoder_engine(&cfg, &camera.encoder);
+        const auto error = espp4_a::OpenCameraEncoder(&camera.encoder);
         if (error != ESP_OK) return Error("JPEG create", error);
     }
     pxa_raster_asset_release(camera.pending_preview); camera.pending_preview = nullptr;

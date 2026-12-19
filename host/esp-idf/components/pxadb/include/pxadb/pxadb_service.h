@@ -71,6 +71,12 @@ struct TestControlAdapter {
     void (*display_size)(void* context, uint16_t* width, uint16_t* height) = nullptr;
     bool (*capture_rgb565_bands)(void* context, const Rgb565Bands& bands,
                                  bool after_present, TestControlCaptureInfo* info) = nullptr;
+    // Optional synchronous acceleration after releasing the display lock.
+    // Input is an immutable logical RGB565 snapshot. Return a heap_caps_free
+    // compatible JPEG and its length, or null to use the software encoder.
+    uint8_t* (*try_encode_jpeg)(void* context, const uint16_t* pixels,
+                               const TestControlCaptureInfo& info, uint8_t quality,
+                               size_t* encoded_size) = nullptr;
 };
 
 esp_err_t ConfigureTestControl(const TestControlAdapter* adapter);

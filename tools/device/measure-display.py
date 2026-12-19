@@ -24,6 +24,8 @@ p.add_argument('--package',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 p.add_argument('--repeat',type=int,default=3)
 p.add_argument('--seconds',type=float,default=4)
+p.add_argument('--captures-per-rotation',type=int,default=1,
+               help='capture consecutive completed frames after each timing window')
 p.add_argument('--install',action='store_true')
 p.add_argument('--keep-installed',action='store_true')
 p.add_argument('--cleanup',action='store_true')
@@ -31,6 +33,7 @@ p.add_argument('--ownership',type=Path,required=True)
 p.add_argument('--expected-elf',help='reject a device running a different firmware ELF SHA-256')
 a=p.parse_args()
 if a.repeat<1 or not 1<=a.seconds<=4:p.error('repeat >= 1 and seconds in [1,4] required')
+if a.captures_per_rotation<1:p.error('captures per rotation must be positive')
 if a.install and a.cleanup:p.error('install and cleanup are separate phases')
 if (a.output/'serial.jsonl').exists():p.error('choose a new output directory to preserve earlier measurements')
 a.output.mkdir(parents=True,exist_ok=True)
@@ -39,7 +42,7 @@ identity=pxadb.package_manifest_identity(a.package)
 if identity!='pxa-p4-display-probe':p.error('expected the dedicated display-probe package')
 with a.package.open('rb')as package_file:
  digest=hashlib.file_digest(package_file,'sha256').hexdigest()
-report=dict(passed=False,package_sha256=digest,runs=[])
+report=dict(passed=False,package_sha256=digest,runs=[],captures=[])
 events=[]
 def require(condition,message):
  if not condition:raise RuntimeError(message)
@@ -68,6 +71,28 @@ with (a.output/'serial.jsonl').open('w',buffering=1)as log,pxadb.open_client(a.p
   while not any(marker in text for text in events[start:]):
    if time.monotonic()>end:raise RuntimeError('missing '+marker)
    c.pump_logs();time.sleep(.02)
+ def capture(rotation,index):
+  # Keep link integrity retries separate from device failures. A board-side
+  # screenshot timeout must fail the test on the first attempt.
+  started=time.monotonic()
+  for attempt in range(6):
+   try:
+    shot=pxadb.screenshot_capture(request('SCREENSHOT JPEG'));break
+   except pxadb.PxaDbError as error:
+    if attempt==5 or not pxadb.screenshot_retryable(error):raise
+    pump(.3)
+  elapsed_ms=round((time.monotonic()-started)*1000,1)
+  size=tuple(int(shot.metadata[k]) for k in ('width','height'))
+  native=(int(info['width']),int(info['height']))
+  require(size==(native[::-1] if rotation%2 else native),'wrong logical capture dimensions')
+  frame=int(shot.metadata['frame_id'])
+  if index:
+   require(frame>report['captures'][-1]['frame_id'],'capture did not advance to a new frame')
+  name=f'rotation-{rotation}'+(f'-{index}' if index else '')+'.jpg'
+  pxadb.write_screenshot(shot,a.output/name)
+  report['captures'].append(dict(rotation=rotation,file=name,frame_id=frame,
+                                 elapsed_ms=elapsed_ms,link_retries=attempt))
+  return size
  info=properties('INFO');require(info.get('board')=='espp4-a','expected an ESPP4-A device')
  require(info.get('elf_sha256'),'firmware does not report its ELF SHA-256')
  if a.expected_elf:require(info['elf_sha256']==a.expected_elf,'device firmware differs from --expected-elf')
@@ -86,7 +111,13 @@ with (a.output/'serial.jsonl').open('w',buffering=1)as log,pxadb.open_client(a.p
   request('INPUT SWIPE 240 760 240 160 300 12')
   started=len(events);request('PACKAGE run '+identity);running=True
   for rotation in range(4):
-   until(f'P4 probe ready rotation={rotation}',started);pump(1)
+   # The probe rotates on pointer-down. Changing the viewport cancels the
+   # old pointer, so an immediate SYNC can race that cancellation. Wait for
+   # the actual new viewport before synchronizing. Never repeat the tap.
+   until(f'P4 probe ready rotation={rotation}',started)
+   pump(1)
+   if rotation:
+    require(properties('INPUT SYNC').get('status')=='processed','input sync failed after rotation')
    for repeat in range(a.repeat):
     request('PERF START');pump(a.seconds)
     counts={k:int(v)for k,v in properties('PERF STOP').items()}
@@ -107,16 +138,13 @@ with (a.output/'serial.jsonl').open('w',buffering=1)as log,pxadb.open_client(a.p
     (a.output/'result.json').write_text(json.dumps(report,indent=2)+'\n')
     print('ROTATION',rotation,'SAMPLE',repeat,'FPS',round(row['display_fps'],2),'raster_us',round(row['raster_mean_us']),flush=True)
    c.unsubscribe_logs()
-   for attempt in range(6):
-    try:
-     shot=pxadb.screenshot_capture(request('SCREENSHOT JPEG'));break
-    except pxadb.PxaDbError as error:
-     if attempt==5 or not pxadb.screenshot_retryable(error):raise
-     pump(.3)
-   pxadb.write_screenshot(shot,a.output/f'rotation-{rotation}.jpg')
+   for index in range(a.captures_per_rotation):
+    if index:pump(.3)  # Respect PXADB's 250 ms capture rate limit.
+    width,height=capture(rotation,index)
    c.subscribe_logs()
    if rotation<3:
-    started=len(events);request(f"INPUT TAP {int(shot.metadata['width'])//2} {int(shot.metadata['height'])//2}");request('INPUT SYNC')
+    started=len(events)
+    request(f'INPUT TAP {width//2} {height//2}')
   require(not any(marker in s for s in events for marker in ['Guru Meditation','Guest exception','assert failed','Hardware rotation selftest FAIL']),'device reported a runtime failure')
   report['info_after']=properties('INFO')
   require(report['info_after'].get('elf_sha256')==info['elf_sha256'],'device firmware changed during the measurement')

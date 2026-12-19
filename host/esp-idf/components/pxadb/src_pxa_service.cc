@@ -2521,10 +2521,11 @@ void SendScreenshot(unsigned long sequence, bool after_present, bool jpeg, bool 
         return;
     }
     const size_t byte_count = pixel_count * sizeof(uint16_t);
-    /* The encoder uses word-sized loads on ESP32-S3, so the capture buffer
-     * keeps the 16-byte alignment the vendor examples require. */
+    // DMA encoders can read directly from a cache-line-aligned snapshot.
+    // Preserve the vendor software encoder's 16-byte alignment otherwise.
+    const size_t alignment = jpeg && s_test_control.try_encode_jpeg ? 128 : 16;
     auto* pixels = static_cast<uint16_t*>(heap_caps_aligned_alloc(
-        16, byte_count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        alignment, byte_count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     TestControlCaptureInfo info;
     struct Storage {
         uint16_t* parts[64]{};
@@ -2569,7 +2570,7 @@ void SendScreenshot(unsigned long sequence, bool after_present, bool jpeg, bool 
         uint8_t* encoded = nullptr;
         size_t encoded_size = 0;
         const bool encoded_ok =
-            EncodeCaptureJpeg(pixels, info, &encoded, &encoded_size);
+            EncodeCaptureJpeg(pixels, info, &encoded, &encoded_size, nullptr, &s_test_control);
         heap_caps_free(pixels);
         if (!encoded_ok) {
             SendFrame(sequence, "ERR", "screenshot_encode_failed");
@@ -3733,6 +3734,8 @@ esp_err_t ConfigureTestControl(const TestControlAdapter* adapter) {
         s_test_control.display_size = adapter->display_size;
     if (adapter->struct_size >= offsetof(TestControlAdapter, capture_rgb565_bands) + sizeof(adapter->capture_rgb565_bands))
         s_test_control.capture_rgb565_bands = adapter->capture_rgb565_bands;
+    if (adapter->struct_size >= offsetof(TestControlAdapter, try_encode_jpeg) + sizeof(adapter->try_encode_jpeg))
+        s_test_control.try_encode_jpeg = adapter->try_encode_jpeg;
     s_test_control.width = adapter->width;
     s_test_control.height = adapter->height;
     s_test_control.route_pointer_down = adapter->route_pointer_down;

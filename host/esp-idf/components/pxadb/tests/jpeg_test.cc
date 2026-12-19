@@ -125,6 +125,37 @@ int main() {
     assert(peak == 147456 + 8192);
     for (size_t i = 0; i < size; ++i) assert(output[i] == 0x5a);
     heap_caps_free(output); output = nullptr;
+
+    // A board can borrow a DMA encoder without opening the software codec.
+    reset();
+    pxadb::TestControlAdapter adapter{};
+    adapter.context = pixels.data();
+    adapter.try_encode_jpeg = [](void* context, const uint16_t* input,
+                                 const pxadb::TestControlCaptureInfo& frame,
+                                 uint8_t quality, size_t* written) {
+        assert(input == context && frame.width == 192 && frame.height == 192 && quality == 70);
+        *written = 16;
+        return static_cast<uint8_t*>(heap_caps_malloc(*written, MALLOC_CAP_SPIRAM));
+    };
+    pxadb::JpegEncodeStats stats{};
+    assert(pxadb::EncodeCaptureJpeg(pixels.data(), info, &output, &size, &stats, &adapter));
+    assert(size == 16 && stats.attempts == 1 && opens == 0 && live == 16);
+    heap_caps_free(output); output = nullptr;
+
+    // A busy camera or a rejected output must fall back without leaking memory.
+    for (size_t reported : {size_t{0}, size_t{147457}}) {
+        reset(); required = 12345;
+        adapter.context = &reported;
+        adapter.try_encode_jpeg = [](void* context, const uint16_t*,
+                                     const pxadb::TestControlCaptureInfo&, uint8_t, size_t* written) {
+            *written = *static_cast<size_t*>(context);
+            return *written ? static_cast<uint8_t*>(heap_caps_malloc(16, MALLOC_CAP_SPIRAM)) : nullptr;
+        };
+        assert(pxadb::EncodeCaptureJpeg(pixels.data(), info, &output, &size, &stats, &adapter));
+        assert(size == required && stats.attempts == 2 && opens == 1 && closes == 1);
+        heap_caps_free(output); output = nullptr;
+        assert(live == 0);
+    }
     reset(); required = 200000;
     assert(!pxadb::EncodeCaptureJpeg(pixels.data(), info, &output, &size));
     assert(opens == 1 && closes == 1 && live == 0);

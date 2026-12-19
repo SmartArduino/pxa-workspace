@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "board.h"
+#include "espp4_a_images.h"
 #include <algorithm>
 #include <cinttypes>
-#include <cstring>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -65,7 +65,11 @@ void Board::LogStatistics() {
 }
 
 bool Board::Capture(uint16_t* pixels, size_t count, bool after, pxadb::TestControlCaptureInfo* info) {
-    if (!pixels || count < FramePixels() || !Lock(1500)) return false;
+    if (!pixels || count < FramePixels()) return false;
+    if (!Lock(1500)) {
+        ESP_LOGW(kTag, "Timed out waiting for the display lock during capture");
+        return false;
+    }
     lv_lock();
     if (after) {
         capture_refresh_ = true;
@@ -79,12 +83,7 @@ bool Board::Capture(uint16_t* pixels, size_t count, bool after, pxadb::TestContr
     if (frame_valid_) {
         const uint8_t rotation = rotation_;
         const uint32_t width = LogicalWidth(), height = LogicalHeight();
-        if (!rotation) std::memcpy(pixels, frames_[front_], FrameBytes());
-        else for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x) {
-            uint32_t nx, ny;
-            pxa_display_logical_to_native(Width(), Height(), rotation, x, y, &nx, &ny);
-            pixels[size_t(y) * width + x] = frames_[front_][size_t(ny) * Width() + nx];
-        }
+        CopyLogicalFrame(frames_[front_], pixels, Width(), Height(), rotation);
         if (info) {
             info->width = width; info->height = height; info->stride_bytes = width * 2;
             info->frame_id = completed_; info->completed_timestamp_us = completed_us_;
@@ -139,6 +138,10 @@ bool Board::Diagnostics() {
     };
     adapter.capture_rgb565 = [](void* c, uint16_t* p, size_t n, bool after, pxadb::TestControlCaptureInfo* info) {
         return static_cast<Board*>(c)->Capture(p, n, after, info);
+    };
+    adapter.try_encode_jpeg = [](void*, const uint16_t* pixels, const pxadb::TestControlCaptureInfo& info,
+                                 uint8_t quality, size_t* size) {
+        return TryEncodeScreenshot(pixels, info.width, info.height, quality, size);
     };
     adapter.set_input_takeover_callback = [](void* c, pxadb::TestControlTakeoverCallback cb, void* ctx) {
         auto* b = static_cast<Board*>(c);

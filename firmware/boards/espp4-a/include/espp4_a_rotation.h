@@ -4,6 +4,10 @@
 #include <driver/ppa.h>
 
 namespace espp4_a {
+// Copy one completed native scanout into a separate, tightly packed logical frame.
+void CopyLogicalFrame(const uint16_t* source, uint16_t* output,
+                      uint32_t native_width, uint32_t native_height, uint8_t rotation);
+
 // The display task is the sole caller. A blocking transaction finishes before
 // the native buffer can be handed to DSI; input/output never alias.
 class RotationEngine {

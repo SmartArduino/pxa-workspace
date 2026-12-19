@@ -119,6 +119,16 @@ bool Board::StartTasks() {
     return true;
 }
 
+bool Board::Lock(uint32_t ms) {
+    if (!mutex_) return false;
+    if (xSemaphoreTakeRecursive(mutex_, 0) == pdTRUE) return true;
+    // Count only blocked requests. Recursive acquisitions never wait.
+    display_waiters_.fetch_add(1, std::memory_order_relaxed);
+    const bool acquired = xSemaphoreTakeRecursive(mutex_, ms ? pdMS_TO_TICKS(ms) : portMAX_DELAY) == pdTRUE;
+    display_waiters_.fetch_sub(1, std::memory_order_relaxed);
+    return acquired;
+}
+
 void Board::Loop() {
     uint32_t status_tick = 0, scan_tick = 0;
     for (;;) {
@@ -160,6 +170,9 @@ void Board::Loop() {
         lvgl_timer_us_ += timer_us;
         lvgl_timer_max_us_ = std::max(lvgl_timer_max_us_, timer_us);
         lv_unlock(); Unlock();
+        // A pending frame notification makes ulTaskNotifyTake return immediately.
+        // Give blocked input/capture tasks a turn before reacquiring the mutex.
+        if (display_waiters_.load(std::memory_order_relaxed)) vTaskDelay(1);
         (void)ulTaskNotifyTake(pdTRUE,
             pdMS_TO_TICKS(std::max<uint32_t>(1, std::min<uint32_t>(delay, 10))));
     }

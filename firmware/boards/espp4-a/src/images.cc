@@ -4,8 +4,72 @@
 #include <lvgl_private.h>
 #include <src/image/lv_image_decoder_private.h>
 #include <esp_jpeg_dec.h>
+#include <esp_heap_caps.h>
 #include <pxa/image/codecs.h>
 #include <algorithm>
+#include <mutex>
+
+namespace espp4_a {
+namespace {
+// The camera keeps its encoder for a session. Debug snapshots can borrow
+// the same hardware between sessions, never while the camera is recording.
+std::mutex encoder_lock;
+bool camera_owns_encoder = false;
+}  // namespace
+
+esp_err_t OpenCameraEncoder(jpeg_encoder_handle_t* encoder) {
+    std::lock_guard guard(encoder_lock);
+    if (camera_owns_encoder) return ESP_ERR_INVALID_STATE;
+    jpeg_encode_engine_cfg_t config{};
+    config.timeout_ms = 500;
+    const auto status = jpeg_new_encoder_engine(&config, encoder);
+    camera_owns_encoder = status == ESP_OK;
+    return status;
+}
+
+void CloseCameraEncoder(jpeg_encoder_handle_t encoder) {
+    std::lock_guard guard(encoder_lock);
+    (void)jpeg_del_encoder_engine(encoder);
+    camera_owns_encoder = false;
+}
+
+uint8_t* TryEncodeScreenshot(const uint16_t* pixels, uint32_t width, uint32_t height,
+                             uint8_t quality, size_t* size) {
+    if (!pixels || !size || !width || !height ||
+        static_cast<uint64_t>(width) * height > UINT32_MAX / sizeof(uint16_t)) return nullptr;
+    std::unique_lock guard(encoder_lock, std::try_to_lock);
+    if (!guard || camera_owns_encoder) return nullptr;
+    // Input is the completed, tightly packed RGB565 snapshot owned by PXADB.
+    // Ask IDF for a cache-line-aligned DMA output, released after transmission.
+    const uint32_t bytes = width * height * sizeof(uint16_t);
+    jpeg_encode_memory_alloc_cfg_t memory{};
+    memory.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER;
+    size_t capacity = 0;
+    auto* output = static_cast<uint8_t*>(jpeg_alloc_encoder_mem(bytes, &memory, &capacity));
+    if (!output) return nullptr;
+    jpeg_encode_engine_cfg_t engine{};
+    engine.timeout_ms = 250;
+    jpeg_encoder_handle_t encoder = nullptr;
+    if (jpeg_new_encoder_engine(&engine, &encoder) == ESP_OK) {
+        jpeg_encode_cfg_t config{};
+        config.width = width;
+        config.height = height;
+        config.src_type = JPEG_ENCODE_IN_FORMAT_RGB565;
+        config.sub_sample = JPEG_DOWN_SAMPLING_YUV420;
+        config.image_quality = quality;
+        uint32_t encoded = 0;
+        const auto status = jpeg_encoder_process(encoder, &config,
+            reinterpret_cast<const uint8_t*>(pixels), bytes, output, capacity, &encoded);
+        (void)jpeg_del_encoder_engine(encoder);
+        if (status == ESP_OK && encoded && encoded <= capacity) {
+            *size = encoded;
+            return output;
+        }
+    }
+    heap_caps_free(output);
+    return nullptr;
+}
+}  // namespace espp4_a
 
 namespace {
 lv_result_t JpegInfo(lv_image_decoder_t* decoder, lv_image_decoder_dsc_t* session,

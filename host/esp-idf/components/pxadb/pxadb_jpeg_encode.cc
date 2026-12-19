@@ -20,7 +20,7 @@ constexpr uint8_t kJpegQuality = 70;
 
 bool EncodeCaptureJpeg(const uint16_t* pixels, const TestControlCaptureInfo& info,
                      uint8_t** output, size_t* output_size,
-                     JpegEncodeStats* stats) {
+                     JpegEncodeStats* stats, const TestControlAdapter* adapter) {
     if (pixels == nullptr || output == nullptr || output_size == nullptr ||
         info.stride_bytes != info.width * sizeof(uint16_t))
         return false;
@@ -39,10 +39,21 @@ bool EncodeCaptureJpeg(const uint16_t* pixels, const TestControlCaptureInfo& inf
     // corrupt the heap with an undersized output instead of failing safely;
     // a small-buffer/retry strategy is therefore not supported here.
     const size_t capacity = raw_bytes * 2;
+    if (stats) *stats = {capacity, 1};
+    if (adapter && adapter->try_encode_jpeg) {
+        size_t size = 0;
+        auto* bytes = adapter->try_encode_jpeg(adapter->context, pixels, info, kJpegQuality, &size);
+        if (bytes && size && size <= capacity) {
+            *output = bytes;
+            *output_size = size;
+            return true;
+        }
+        heap_caps_free(bytes);
+        if (stats) ++stats->attempts;
+    }
 #if CONFIG_PXADB_JPEG_PSRAM_WORKSPACE
     JpegMemoryScope memory_scope;
 #endif
-    if (stats) *stats = {capacity, 1};
     jpeg_enc_handle_t handle = nullptr;
     if (jpeg_enc_open(&config, &handle) != JPEG_ERR_OK || handle == nullptr)
         return false;

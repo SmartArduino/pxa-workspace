@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <cstdio>
+#include <vector>
 struct ppa_client_t {};
 static ppa_client_t client;
 static unsigned registrations, releases, transactions;
@@ -32,7 +33,30 @@ extern "C" esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t value, const
         static_cast<uint16_t*>(op->out.buffer), op->out.pic_w, op->out.pic_h, clockwise);
     return ESP_OK;
 }
+static void CheckCapture(uint32_t width, uint32_t height) {
+    const size_t count = size_t(width) * height;
+    std::vector<uint16_t> scanout(count), pixels(count + 2, 0xabcd);
+    for (size_t i = 0; i < count; ++i) scanout[i] = uint16_t(i * 29 + i / width);
+    for (uint8_t rotation = 0; rotation < 4; ++rotation) {
+        const auto stride = pxa_display_logical_width(width, height, rotation);
+        espp4_a::CopyLogicalFrame(scanout.data(), pixels.data() + 1, width, height, rotation);
+        assert(pixels.front() == 0xabcd && pixels.back() == 0xabcd);
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                uint32_t lx, ly;
+                pxa_display_native_to_logical(width, height, rotation, x, y, &lx, &ly);
+                assert(pixels[1 + ly * stride + lx] == scanout[y * width + x]);
+            }
+        }
+    }
+}
+
 int main() {
+    CheckCapture(1, 1);
+    CheckCapture(35, 19);  // Partial tiles on both axes.
+    CheckCapture(480, 854);
+    CheckCapture(800, 1280);
+    CheckCapture(1024, 600);
     std::array<uint16_t, 48 * 32 + 2> source{}, output{}, expected{};
     for (size_t i = 0; i < source.size(); ++i) source[i] = uint16_t(i * 1009);
     for (unsigned failure = 0; failure < 3; ++failure) {

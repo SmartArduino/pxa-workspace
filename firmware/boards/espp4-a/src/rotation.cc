@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "espp4_a_rotation.h"
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <esp_log.h>
@@ -7,6 +8,20 @@
 #include <pxa_board_common/ppa_rgb565.h>
 
 namespace espp4_a {
+void CopyLogicalFrame(const uint16_t* source, uint16_t* output,
+                      uint32_t width, uint32_t height, uint8_t rotation) {
+    const size_t count = size_t(width) * height;
+    if (!rotation) {
+        std::memcpy(output, source, count * sizeof(*output));
+    } else if (rotation == 2) {
+        std::reverse_copy(source, source + count, output);
+    } else {
+        // Invert the scanout transform. Tiling keeps both PSRAM working sets
+        // local even when the logical row crosses hundreds of native rows.
+        pxa_display_rgb565_to_native(source, output, height, width, 4 - rotation);
+    }
+}
+
 RotationEngine::~RotationEngine() {
     if (client_) (void)ppa_unregister_client(client_);
 }

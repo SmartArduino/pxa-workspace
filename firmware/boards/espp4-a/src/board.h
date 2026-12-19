@@ -36,9 +36,7 @@ inline constexpr auto kSystemKey = gpio_num_t(PXA_ESPP4_SYSTEM_KEY_GPIO);
 class Board {
 public:
     bool Initialize();
-    bool Lock(uint32_t ms) {
-        return mutex_ && xSemaphoreTakeRecursive(mutex_, ms ? pdMS_TO_TICKS(ms) : portMAX_DELAY) == pdTRUE;
-    }
+    bool Lock(uint32_t ms);
     void Unlock() { xSemaphoreGiveRecursive(mutex_); }
     lv_display_t* display() { return display_; }
     void Attach(pxsys_standard_system_t*, pxsys_reference_lvgl_t*);
@@ -116,6 +114,7 @@ private:
 #endif
     static void Flush(lv_display_t*, const lv_area_t*, uint8_t*);
     SemaphoreHandle_t mutex_ = nullptr, frame_done_ = nullptr;
+    std::atomic<uint32_t> display_waiters_{0};
     StaticSemaphore_t frame_done_storage_{};
     const espp4_a_panel_profile_t* panel_profile_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
