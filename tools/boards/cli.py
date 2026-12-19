@@ -46,8 +46,7 @@ def show(result):
             print(item['next'])
             continue
         print(f"{item['board']}  {item['target']}  component={item['component']}  "
-              f"profiles={','.join(item['profiles'])}  locks={','.join(item['locks']) or '-'}"
-              + (f"  {item['status']}" if item['status'] else ''))
+              f"profiles={','.join(item['profiles'])}  locks={','.join(item['locks']) or '-'}")
         if 'static_ready' not in item:
             continue
         print('Host suites:', ', '.join(item['tests']) or 'none')

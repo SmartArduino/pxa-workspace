@@ -22,7 +22,7 @@ tools/board.sh check doit-rt-pxa
 tools/board.sh test lilygo-t-deck
 ```
 
-`list` 中的 `locks` 列显示仓库中的 IDF 依赖锁，`profiles` 列显示可选调优档位。历史板型也可能有锁，维护状态及真机验证情况以板级说明为准。`inspect` 输出检查结果供排查，`check` 在有未完成项时返回非零。两者都支持 `--json`。`test` 优先运行 `tests/test_host.sh`，也可用 `--suite test_rotation.sh` 选择该板列出的脚本。
+`list` 中的 `locks` 列显示仓库中的 IDF 依赖锁，`profiles` 列显示可选调优档位。依赖锁只记录组件版本。请以板级说明确认硬件修订和真机验证情况。`inspect` 输出检查结果供排查，`check` 在有未完成项时返回非零。两者都支持 `--json`。`test` 优先运行 `tests/test_host.sh`，也可用 `--suite test_rotation.sh` 选择该板列出的脚本。
 
 ## 从新目录到第一帧
 

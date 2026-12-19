@@ -24,7 +24,7 @@ def metadata(directory):
 def summary(directory):
     info = metadata(directory)
     return {'board': directory.name, 'target': info.get('TARGET'),
-            'component': info.get('COMPONENT'), 'status': info.get('MAINTENANCE_STATUS'),
+            'component': info.get('COMPONENT'),
             'locks': sorted(p.stem[4:] for p in directory.glob('idf-*.lock')),
             'profiles': ['balanced'] + [p.stem for p in sorted((directory / 'tuning').glob('*.defaults'))],
             'tests': sorted(p.name for p in (directory / 'tests').glob('test_*.sh'))}
