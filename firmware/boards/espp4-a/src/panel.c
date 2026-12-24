@@ -322,10 +322,13 @@ static const lcd_init_cmd_t jd9365da_init[] = {
 };
 #undef LCD_REG
 
+#include "rx_panel_init.inc"
+
 typedef struct {
     espp4_a_panel_profile_t profile;
     const lcd_init_cmd_t *init;
     size_t init_count;
+    uint32_t apll_hz;
     esp_lcd_dpi_panel_config_t dpi;
 } panel_config_t;
 
@@ -333,6 +336,7 @@ static const panel_config_t st7102 = {
     .profile = {
         .name = "ST7102", .capture_source = "st7102-dsi-completed",
         .width = 480, .height = 854, .density_dpi = 240, .lane_mbps = 440,
+        .id = ESPP4_ST7102,
     },
     .init = st7102_init, .init_count = sizeof(st7102_init) / sizeof(st7102_init[0]),
     .dpi = {
@@ -349,7 +353,7 @@ static const panel_config_t jd9165t = {
         .name = "JD9165T", .capture_source = "jd9165t-dsi-completed",
         // Use the bundled P4 bitmap font sizes via 240 logical DPI.
         .width = 1024, .height = 600, .density_dpi = 240, .lane_mbps = 800,
-        .jadard_touch = true,
+        .id = ESPP4_JD9165T,
     },
     .init = jd9165t_init, .init_count = sizeof(jd9165t_init) / sizeof(jd9165t_init[0]),
     .dpi = {
@@ -362,16 +366,16 @@ static const panel_config_t jd9165t = {
     },
 };
 
-#define JD9365DA_PIXEL_CLOCK_HZ 70220000u
 static const panel_config_t jd9365da = {
     .profile = {
         .name = "JD9365DA-H3", .capture_source = "jd9365da-dsi-completed",
         .width = 800, .height = 1280, .density_dpi = 240, .lane_mbps = 850,
+        .id = ESPP4_JD9365DA,
     },
+    .apll_hz = 70220000,
     .init = jd9365da_init, .init_count = sizeof(jd9365da_init) / sizeof(jd9365da_init[0]),
     .dpi = {
         // BOE EVB timing. Two 850 Mbps lanes carry the 70.22 MHz RGB888 stream.
-        .dpi_clock_freq_mhz = JD9365DA_PIXEL_CLOCK_HZ / 1000000.0f,
         .out_color_format = LCD_COLOR_FMT_RGB888,
         .video_timing = {
             .hsync_pulse_width = 20, .hsync_back_porch = 20, .hsync_front_porch = 40,
@@ -380,19 +384,58 @@ static const panel_config_t jd9365da = {
     },
 };
 
-static const panel_config_t *probe_panel(esp_lcd_panel_io_handle_t io)
+// Supplier RGB888 timings, two 900 Mbps lanes (864 / 876 Mbps payload).
+static const panel_config_t rx050t = {
+    .profile = {
+        .name = "RX050T-079-A01", .capture_source = "rx050t-dsi-completed",
+        .width = 720, .height = 1280, .density_dpi = 300, .lane_mbps = 900,
+        .id = ESPP4_RX050T,
+    },
+    .apll_hz = 72000000,
+    .init = rx050t_init, .init_count = sizeof(rx050t_init) / sizeof(rx050t_init[0]),
+    .dpi = {
+        .out_color_format = LCD_COLOR_FMT_RGB888,
+        .video_timing = {
+            .hsync_pulse_width = 20, .hsync_back_porch = 40, .hsync_front_porch = 20,
+            .vsync_pulse_width = 2, .vsync_back_porch = 19, .vsync_front_porch = 200,
+        },
+    },
+};
+
+static const panel_config_t rx101q = {
+    .profile = {
+        .name = "RX101Q-078-A01", .capture_source = "rx101q-dsi-completed",
+        .width = 800, .height = 1280, .density_dpi = 240, .lane_mbps = 900,
+        .id = ESPP4_RX101Q,
+    },
+    .apll_hz = 73000000,
+    .init = rx101q_init, .init_count = sizeof(rx101q_init) / sizeof(rx101q_init[0]),
+    .dpi = {
+        .out_color_format = LCD_COLOR_FMT_RGB888,
+        .video_timing = {
+            .hsync_pulse_width = 16, .hsync_back_porch = 16, .hsync_front_porch = 40,
+            .vsync_pulse_width = 12, .vsync_back_porch = 20, .vsync_front_porch = 156,
+        },
+    },
+};
+
+static const panel_config_t *probe_panel(esp_lcd_panel_io_handle_t io,
+                                         espp4_a_touch_id_fn probe_touch, void *context)
 {
     uint8_t id[3] = {0};
     const esp_err_t status = esp_lcd_panel_io_rx_param(io, 0x04, id, sizeof(id));
-    if (status != ESP_OK) {
-        ESP_LOGW("espp4_panel", "DCS 04h read failed (%s); using ST7102", esp_err_to_name(status));
-        return &st7102;
+    if (status == ESP_OK) {
+        ESP_LOGI("espp4_panel", "DCS 04h: %02x %02x %02x", id[0], id[1], id[2]);
+    } else {
+        ESP_LOGW("espp4_panel", "DCS 04h read failed (%s)", esp_err_to_name(status));
     }
-    ESP_LOGI("espp4_panel", "DCS 04h: %02x %02x %02x", id[0], id[1], id[2]);
-    if (id[0] == 0x91 && id[1] == 0x65 && id[2] == 0x00) return &jd9165t;
-    // JD9365 modules report the controller family in the first two bytes.
-    if (id[0] == 0x93 && id[1] == 0x65) return &jd9365da;
-    return &st7102;
+    switch (espp4_a_match_panel(status == ESP_OK ? id : NULL, probe_touch, context)) {
+    case ESPP4_JD9165T: return &jd9165t;
+    case ESPP4_JD9365DA: return &jd9365da;
+    case ESPP4_RX050T: return &rx050t;
+    case ESPP4_RX101Q: return &rx101q;
+    default: return &st7102;
+    }
 }
 
 static esp_err_t reset_panel(void)
@@ -435,7 +478,8 @@ static esp_err_t hold_dpi_apll(bool acquire)
 #endif
 }
 
-esp_err_t espp4_a_panel_create(bool detect_panel, const espp4_a_panel_profile_t **selected,
+esp_err_t espp4_a_panel_create(espp4_a_touch_id_fn probe_touch, void *context,
+                              const espp4_a_panel_profile_t **selected,
                               esp_lcd_panel_handle_t *panel)
 {
     esp_ldo_channel_handle_t ldo = NULL;
@@ -448,7 +492,7 @@ esp_err_t espp4_a_panel_create(bool detect_panel, const espp4_a_panel_profile_t 
     bool apll_acquired = false;
     esp_err_t ret;
     ESP_GOTO_ON_ERROR(open_dsi(st7102.profile.lane_mbps, &bus, &io), fail, "espp4_panel", "DSI commands");
-    if (detect_panel) config = probe_panel(io);
+    if (probe_touch) config = probe_panel(io, probe_touch, context);
     const espp4_a_panel_profile_t *profile = &config->profile;
     if (profile->lane_mbps != st7102.profile.lane_mbps) {
         ESP_GOTO_ON_ERROR(esp_lcd_panel_io_del(io), fail, "espp4_panel", "close probe IO");
@@ -457,27 +501,28 @@ esp_err_t espp4_a_panel_create(bool detect_panel, const espp4_a_panel_profile_t 
         bus = NULL;
         ESP_GOTO_ON_ERROR(open_dsi(profile->lane_mbps, &bus, &io), fail, "espp4_panel", "%s DSI commands", profile->name);
     }
-    if (profile->jadard_touch) gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
+    if (profile->id == ESPP4_JD9165T) gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 0);
     for (size_t i = 0; i < config->init_count; ++i) {
         const lcd_init_cmd_t *command = &config->init[i];
         ESP_GOTO_ON_ERROR(esp_lcd_panel_io_tx_param(io, command->cmd, command->data, command->len),
                           fail, "espp4_panel", "%s init command %02x", profile->name, command->cmd);
         if (command->delay_ms) vTaskDelay(pdMS_TO_TICKS(command->delay_ms));
     }
-    if (profile->jadard_touch) {
+    if (profile->id == ESPP4_JD9165T) {
         gpio_set_level(PXA_ESPP4_TOUCH_RESET_GPIO, 1);
         vTaskDelay(pdMS_TO_TICKS(120));
     }
     esp_lcd_dpi_panel_config_t dpi = config->dpi;
     dpi.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT;
+    if (config->apll_hz) dpi.dpi_clock_freq_mhz = config->apll_hz / 1000000.0f;
 #if CONFIG_ESP32P4_REV_MIN_FULL >= 300
-    if (config == &jd9365da) {
+    if (config->apll_hz) {
         // Program and power APLL before the DPI driver reads its registers
         // to choose a divider. The fixed 240 MHz source rounds up to 80 MHz.
         ESP_GOTO_ON_ERROR(hold_dpi_apll(true), fail, "espp4_panel", "acquire DPI APLL");
         apll_acquired = true;
         uint32_t clock_hz;
-        ESP_GOTO_ON_ERROR(esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_APLL, JD9365DA_PIXEL_CLOCK_HZ, &clock_hz),
+        ESP_GOTO_ON_ERROR(esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_APLL, config->apll_hz, &clock_hz),
                           fail, "espp4_panel", "set %s pixel clock", profile->name);
         dpi.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_APLL;
         dpi.dpi_clock_freq_mhz = clock_hz / 1000000.0f;

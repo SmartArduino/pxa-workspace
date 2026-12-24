@@ -28,7 +28,10 @@ bool Board::InitializeDisplay() {
         .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0, .duty = 0};
     if (ledc_timer_config(&timer) != ESP_OK || ledc_channel_config(&channel) != ESP_OK) return false;
     light_.Configure(LEDC_CHANNEL_0, 1023, Carrier::kBrightness);
-    if (espp4_a_panel_create(Carrier::kDetectPanel, &panel_profile_, &panel_) != ESP_OK ||
+    espp4_a_touch_id_fn probe = nullptr;
+    if constexpr (Carrier::kDetectPanel)
+        probe = [](void* context) { return static_cast<Board*>(context)->ProbeRxId(); };
+    if (espp4_a_panel_create(probe, this, &panel_profile_, &panel_) != ESP_OK ||
         esp_lcd_dpi_panel_get_frame_buffer(panel_, 2,
             reinterpret_cast<void**>(&frames_[0]), reinterpret_cast<void**>(&frames_[1])) != ESP_OK) return false;
     const esp_lcd_dpi_panel_event_callbacks_t callbacks = {

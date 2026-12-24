@@ -2013,8 +2013,15 @@ bool CreateSystem(const pxa_board_port_t* board,
             // Embedded system text and icons work before a font volume is available.
 #if PXA_SYSTEM_UI_BITMAP_P4 || PXA_SYSTEM_UI_BITMAP_GAMEKIT2
             system_ui_symbols[i] = *fallback;
-            system_ui_symbols[i].fallback = LoadFont(font_path, size, &g_typography_fonts[i], nullptr);
             ui_config.fonts[i] = SystemUiBitmapFont(size, &system_ui_symbols[i], system_ui_bitmaps[i]);
+            if (ui_config.fonts[i] == &system_ui_symbols[i]) {
+                // LVGL lays out all glyphs using the first font's baseline. At
+                // non-bitmap sizes (e.g. 36 px at 300 dpi), use the text face
+                // for those metrics and keep the smaller icon face last.
+                ui_config.fonts[i] = LoadFont(font_path, size, &g_typography_fonts[i], fallback);
+            } else {
+                system_ui_symbols[i].fallback = LoadFont(font_path, size, &g_typography_fonts[i], nullptr);
+            }
 #else
             ui_config.fonts[i] = LoadFont(font_path, size, &g_typography_fonts[i], fallback);
 #if PXA_EMBED_SYSTEM_UI_BITMAP

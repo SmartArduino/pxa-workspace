@@ -3,7 +3,7 @@ idf_build_get_property(espp4_board_id PXA_BOARD_ID)
 # through its own component. Only the development kit owns CSI and USB OTG.
 if(espp4_board_id STREQUAL "espp4-a")
     set(espp4_carrier_sources src/carrier/camera.cc vendor/gc4023/gc4023.c
-        src/carrier/usb.cc src/carrier/usb_restart.cc)
+        src/carrier/usb.cc src/carrier/usb_restart.cc src/carrier/dsi_dma.c)
     set(espp4_carrier_includes src/carrier vendor/gc4023/include vendor/gc4023)
     set(espp4_carrier_requires esp_partition esp_driver_cam esp_driver_isp espressif__esp_cam_sensor
         espressif__esp_sccb_intf esp_hal_usb espressif__esp_tinyusb)
@@ -87,6 +87,7 @@ endif()
 # DPI on its pinned main task; camera driver setup must stay on that core.
 if(espp4_board_id STREQUAL "espp4-a")
     target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=dw_gdma_new_channel" "-Wl,--undefined=__wrap_dw_gdma_new_channel"
         "-Wl,--wrap=esp_cpu_reset" "-Wl,--undefined=__wrap_esp_cpu_reset")
     option(PXA_ESPP4_MAPPED_STORAGE "Use mapped reads on the internal LittleFS volume" ON)
     if(PXA_ESPP4_MAPPED_STORAGE AND NOT CONFIG_LITTLEFS_MMAP_PARTITION)

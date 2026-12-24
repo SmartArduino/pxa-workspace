@@ -111,6 +111,8 @@ static void test_launcher_pointer(lv_display_t* display, unsigned dpi) {
     implementation.stop = app_stop;
     implementation.destroy = app_destroy;
     assert(pxsys_native_runtime_register_app(pxsys_standard_system_native_runtime(ui.system), &implementation) == PXSYS_STATUS_OK);
+    launcher_item_t* slots[] = {&item};
+    ui.launcher_slots = slots;
     ui.launcher_items = &item;
     ui.launcher_count = 1;
     make_launcher_tile(&ui, "Test", &item);
@@ -191,6 +193,7 @@ static void test_launcher_pointer(lv_display_t* display, unsigned dpi) {
     page_close_dialogs(&ui);
     lv_indev_delete(indev);
     lv_obj_delete(ui.root);
+    ui.launcher_slots = NULL;
     ui.launcher_items = NULL;
     ui.launcher_count = 0;
     release_launcher_icons(&ui);
@@ -230,6 +233,8 @@ static void test_launcher_paging(lv_display_t* display) {
     launcher_configure_paging(&ui);
     launcher_item_t items[PXSYS_REFERENCE_UI_LAUNCHER_COLUMNS *
                           PXSYS_REFERENCE_UI_LAUNCHER_ROWS + 1] = {0};
+    launcher_item_t* slots[sizeof(items) / sizeof(items[0])];
+    ui.launcher_slots = slots;
     ui.launcher_items = items;
     ui.launcher_count = sizeof(items) / sizeof(items[0]);
     ui.launcher_gap = 4;
@@ -237,6 +242,7 @@ static void test_launcher_paging(lv_display_t* display) {
     ui.launcher_order_context = &order_writes;
     ui.launcher_order_save = record_launcher_order;
     for (unsigned i = 0; i < ui.launcher_count; ++i) {
+        slots[i] = &items[i];
         items[i].ui = &ui;
         snprintf(items[i].app_id, sizeof(items[i].app_id), "test.app-%u", i);
         make_launcher_tile(&ui, "Page test", &items[i]);
@@ -310,6 +316,7 @@ static void test_launcher_paging(lv_display_t* display) {
     assert(order_writes == 1);
     lv_indev_delete(indev);
     lv_obj_delete(ui.root);
+    ui.launcher_slots = NULL;
     ui.launcher_items = NULL;
     ui.launcher_count = 0;
     release_launcher_icons(&ui);
@@ -506,7 +513,7 @@ int main(void) {
     }
     navigation_back_indicator_reset(&ui);
 
-    lv_obj_t* back_button = make_settings_header_button(&ui, ui.root,
+    lv_obj_t* back_button = make_settings_header_action(&ui, ui.root,
         LV_SYMBOL_LEFT, 0xF053, back_clicked);
     lv_obj_t* action_button = make_page_button(&ui, ui.root, "Confirm",
         PXA_LVGL_ACTION_PRIMARY, NULL, NULL);
@@ -547,13 +554,13 @@ int main(void) {
     lv_obj_t* shade = ui.notification_shade;
     lv_obj_t* shade_content = ui.notification_content;
     lv_obj_t* clock = ui.notification_time;
-    assert(ui.notification_fixed_viewport);
+    assert(ui.notification_native_page);
     notification_shade_progress_set(&ui, 128);
     lv_obj_update_layout(shade);
     lv_area_t viewport;
     lv_obj_get_coords(ui.notification_viewport, &viewport);
-    assert(viewport.y1 == -120 && viewport.y2 == 119);
-    assert(lv_obj_get_height(ui.notification_viewport) == 240);
+    assert(viewport.y1 == 0 && viewport.y2 == 119);
+    assert(lv_obj_get_height(ui.notification_viewport) == 120);
     notification_shade_progress_set(&ui, 256);
     assert(clock != NULL && ui.notification_volume != NULL);
     lv_timer_t* status_timer = lv_timer_create(status_refresh_poll, 50, &ui);

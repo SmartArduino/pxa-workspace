@@ -77,8 +77,10 @@ private:
     bool StartTasks();
     void LogStatistics();
     bool OpenTouchBus();
+    bool OpenJadard(uint32_t speed_hz);
+    uint16_t ProbeRxId();
     bool Touch();
-    bool ReadTouchReport(espp4_a::TouchReport& report);
+    TouchRead ReadTouchReport(espp4_a::TouchReport& report);
     esp_err_t ReadJadard(uint32_t address, uint8_t* data, size_t size);
     static void IRAM_ATTR TouchInterrupt(void* context);
     bool RegisterInteraction();
@@ -130,6 +132,7 @@ private:
     uint32_t touch_reads_ = 0, touch_errors_ = 0;
     uint32_t touch_success_ms_ = 0;
     espp4_a::TouchReport physical_{};
+    RxTopPull top_pull_;
     esp_lv_decoder_handle_t decoder_ = nullptr;
     uint16_t* frames_[2]{};
     uint16_t* rotation_pixels_ = nullptr;

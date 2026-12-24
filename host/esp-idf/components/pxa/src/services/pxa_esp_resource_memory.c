@@ -46,8 +46,13 @@ static void *raw_allocate(void *context, size_t bytes) {
         size_t available = pxa_esp_resource_psram_available(
             heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
             heap_caps_get_free_size(MALLOC_CAP_SPIRAM), CONFIG_PXA_RESOURCE_PSRAM_HEADROOM_BYTES);
-        if (bytes > available || bytes > heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM))
-            return NULL;
+        if (bytes > available) return NULL;
+        /* IDF walks every PSRAM block with interrupts masked to answer a
+         * largest-block query. Repeating that for each codec allocation can
+         * starve DPI EOF. Let TLSF check contiguity during allocation. */
+#if CONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS
+        if (bytes > heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)) return NULL;
+#endif
     }
     return heap_caps_malloc(bytes, MALLOC_CAP_8BIT |
         (cls == PXA_MEMORY_EXTERNAL ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL));

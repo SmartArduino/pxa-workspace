@@ -46,7 +46,8 @@ struct ObservedRotation {
 };
 '''
 
-PANELS = {"ST7102": (480, 854), "JD9165T": (1024, 600), "JD9365DA-H3": (800, 1280)}
+PANELS = {"ST7102": (480, 854), "JD9165T": (1024, 600), "JD9365DA-H3": (800, 1280),
+          "RX050T-079-A01": (720, 1280), "RX101Q-078-A01": (800, 1280)}
 GAMEPAD_CONTROLS = ["up", "down", "left", "right", "a", "b", "x", "y", "start", "select", "r"]
 NO_TOUCH = {"failed-touch", "no-pointer0", "no-pointers", "slot0"}
 
@@ -289,6 +290,6 @@ def main():
     report={'passed':True,'scope':'Actual BSP registration+DisplaySize function bodies with inert hardware handles + actual C registry + pinned SDK contract; no fullfirmwarebuild/physicaldevice',
         'source_bindings':bindings,'runs':runs,'compiler':subprocess.check_output([os.environ.get('CXX','c++'),'--version'],text=True).splitlines()[0]}
     (artifacts/'board-interaction-results.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
-    print('Board interaction passed for Pai Touch, three ESPP4-A panels and RT-PXA with or without touch')
+    print('Board interaction passed for Pai Touch, five ESPP4-A panels and RT-PXA with or without touch')
 
 if __name__=='__main__':main()

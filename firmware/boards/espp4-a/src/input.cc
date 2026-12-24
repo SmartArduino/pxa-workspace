@@ -71,11 +71,41 @@ bool Board::RegisterInteraction() {
 }
 
 bool Board::OpenTouchBus() {
+    if (touch_bus_) return true;
     i2c_master_bus_config_t bus_config{};
     bus_config.i2c_port = I2C_NUM_1; bus_config.sda_io_num = gpio_num_t(PXA_ESPP4_TOUCH_SDA_GPIO);
     bus_config.scl_io_num = gpio_num_t(PXA_ESPP4_TOUCH_SCL_GPIO); bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
     bus_config.glitch_ignore_cnt = 7; bus_config.flags.enable_internal_pullup = true;
     return i2c_new_master_bus(&bus_config, &touch_bus_) == ESP_OK;
+}
+
+bool Board::OpenJadard(uint32_t speed_hz) {
+    if (jadard_) return true;
+    if (!OpenTouchBus() || i2c_master_probe(touch_bus_, kJadardAddress, 20) != ESP_OK) return false;
+    const i2c_device_config_t config = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = kJadardAddress, .scl_speed_hz = speed_hz, .scl_wait_us = 2000};
+    return i2c_master_bus_add_device(touch_bus_, &config, &jadard_) == ESP_OK;
+}
+
+uint16_t Board::ProbeRxId() {
+    if (!OpenJadard(400000)) {
+        ESP_LOGI(kTag, "No RX touch response at I2C 0x68");
+        return 0;
+    }
+    // RX supplier I2C traces: re-enter register mode, then read four
+    // silicon ID bytes at 0x40008074. The last two are little-endian.
+    const uint8_t exit_mode[] = {0xf2, 0xaa, 0x88, 0, 0, 0};
+    const uint8_t enter_mode[] = {0xf2, 0xaa, 0x55, 0x0f, 0xf0, 0x68};
+    const uint8_t read_id[] = {0xf3, 0x40, 0, 0x80, 0x74, 0x03};
+    if (i2c_master_transmit(jadard_, exit_mode, sizeof(exit_mode), 20) != ESP_OK) return 0;
+    vTaskDelay(pdMS_TO_TICKS(16));
+    if (i2c_master_transmit(jadard_, enter_mode, sizeof(enter_mode), 20) != ESP_OK) return 0;
+    vTaskDelay(pdMS_TO_TICKS(32));
+    uint8_t data[4]{};
+    if (i2c_master_transmit_receive(jadard_, read_id, sizeof(read_id), data, sizeof(data), 20) != ESP_OK)
+        return 0;
+    ESP_LOGI(kTag, "RX touch ID: %02x %02x %02x %02x", data[0], data[1], data[2], data[3]);
+    return uint16_t(data[3] << 8 | data[2]);
 }
 
 esp_err_t Board::ReadJadard(uint32_t address, uint8_t* data, size_t size) {
@@ -97,14 +127,15 @@ void IRAM_ATTR Board::TouchInterrupt(void* context) {
 }
 
 bool Board::Touch() {
-    if (panel_profile_->jadard_touch) {
-        const i2c_device_config_t config = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
-            .device_address = espp4_a::kJadardAddress, .scl_speed_hz = 100000,
-            .scl_wait_us = 2000};
-        if (i2c_master_bus_add_device(touch_bus_, &config, &jadard_) != ESP_OK) return false;
-        uint8_t id[2]{};
-        if (ReadJadard(espp4_a::kJadardChipIdRegister, id, sizeof(id)) == ESP_OK) {
-            ESP_LOGI(kTag, "Jadard touch chip ID 0x%02x%02x", id[1], id[0]);
+    if (IsRx(panel_profile_->id) || panel_profile_->id == ESPP4_JD9165T) {
+        if (IsRx(panel_profile_->id)) {
+            const uint16_t expected = panel_profile_->id == ESPP4_RX050T ? 0x9084 : 0x9386;
+            if (ProbeRxId() != expected) return false;
+        } else {
+            if (!OpenJadard(100000)) return false;
+            uint8_t id[2]{};
+            if (ReadJadard(kJadardChipIdRegister, id, sizeof(id)) == ESP_OK)
+                ESP_LOGI(kTag, "Jadard touch chip ID 0x%02x%02x", id[1], id[0]);
         }
         const gpio_config_t irq = {.pin_bit_mask = 1ULL << kTouchIrq, .mode = GPIO_MODE_INPUT,
             .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -168,16 +199,28 @@ bool Board::Pointers() {
 }
 
 void Board::CancelPointers() {
+    top_pull_.Cancel();
     for (unsigned id = 0; id < espp4_a::kTouchPointers; ++id) (void)samples_.Cancel(id);
 }
 
-bool Board::ReadTouchReport(espp4_a::TouchReport& report) {
+TouchRead Board::ReadTouchReport(espp4_a::TouchReport& report) {
     esp_err_t status = ESP_OK;
     bool decoded;
-    if (panel_profile_->jadard_touch) {
-        std::array<uint8_t, espp4_a::kJadardReportBytes> bytes{};
-        status = ReadJadard(espp4_a::kJadardReportRegister, bytes.data(), bytes.size());
-        decoded = status == ESP_OK && espp4_a::DecodeJadardTouch(bytes, Width(), Height(), report);
+    if (IsRx(panel_profile_->id)) {
+        // Match the RX fixture's 400 kHz bus (about 1.6 ms for 60 bytes).
+        // A frame can change during a read. Retry malformed data once, but
+        // leave bus failures to TouchSchedule's bounded backoff.
+        const auto result = ReadRxTouch([&](const auto& command, auto& bytes) {
+            status = i2c_master_transmit_receive(jadard_, command.data(), command.size(),
+                                                 bytes.data(), bytes.size(), 20);
+            return status == ESP_OK;
+        }, panel_profile_->id, Width(), Height(), report);
+        if (result != TouchRead::Error) return result;
+        decoded = false;
+    } else if (panel_profile_->id == ESPP4_JD9165T) {
+        std::array<uint8_t, kJadardReportBytes> bytes{};
+        status = ReadJadard(kJadardReportRegister, bytes.data(), bytes.size());
+        decoded = status == ESP_OK && DecodeJadardTouch(bytes, Width(), Height(), report);
     } else {
         decoded = espp4_a::ReadTouch([&](int reg, uint8_t* p, size_t n) {
             status = esp_lcd_panel_io_rx_param(touch_io_, reg, p, n);
@@ -193,7 +236,7 @@ bool Board::ReadTouchReport(espp4_a::TouchReport& report) {
                 status == ESP_OK ? "invalid report" : esp_err_to_name(status));
         }
     }
-    return decoded;
+    return decoded ? TouchRead::Ready : TouchRead::Error;
 }
 
 void Board::Input() {
@@ -207,10 +250,11 @@ void Board::Input() {
         touch_schedule_.Begin(now);
         ++touch_reads_;
         espp4_a::TouchReport report;
-        const bool ok = ReadTouchReport(report);
-        touch_schedule_.Complete(ok);
-        if (!ok) ++touch_errors_;
-        if (ok) {
+        const bool from_cover = touch_schedule_.AwaitingCoordinates();
+        const auto result = ReadTouchReport(report);
+        touch_schedule_.Complete(result);
+        if (result == TouchRead::Error) ++touch_errors_;
+        if (result == TouchRead::Ready) {
             for (auto& point : report) {
                 uint32_t x, y;
                 pxa_display_native_to_logical(Width(), Height(), rotation_, point.x, point.y, &x, &y);
@@ -235,19 +279,22 @@ void Board::Input() {
                 touch_blocked_ = touch_blocked_ || installing;
             }
             else touch_blocked_ = false;
+            const bool allow_pull = !touch_blocked_ && !pressed_ && count == 1 &&
+                IsRx(panel_profile_->id) && ui_ && !pxsys_reference_lvgl_is_locked(ui_) &&
+                pxsys_reference_lvgl_covered_top(ui_) == 0;
             if (!touch_blocked_) for (unsigned id = 0; id < report.size(); ++id) {
                 const auto& p = report[id];
                 const auto& previous = physical_[id];
                 if ((p.pressed || previous.pressed) &&
-                    !samples_.Push(id, p.pressed ? p.x : previous.x,
-                        p.pressed ? p.y : previous.y, p.pressed)) {
+                    !top_pull_.Push(samples_, id, p, previous, now, count == 1,
+                                    allow_pull, panel_profile_->density_dpi, from_cover)) {
                     CancelPointers(); touch_blocked_ = any; break;
                 }
             }
             physical_ = report; pressed_ = any;
         }
     }
-    if (touch_schedule_.Failed() && pressed_ && now - touch_success_ms_ >= 150) {
+    if (pressed_ && now - touch_success_ms_ >= 150) {
         CancelPointers(); physical_ = {}; pressed_ = false; touch_blocked_ = true;
         ESP_LOGW(kTag, "Touch read timed out; all fingers cancelled until release");
     }

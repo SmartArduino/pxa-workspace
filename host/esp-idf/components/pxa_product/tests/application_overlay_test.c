@@ -77,10 +77,13 @@ static void check_shade_levels(pxsys_reference_lvgl_t* ui, lv_display_t* display
     ui->notification_viewport = lv_obj_create(ui->notification_shade);
     style_plain(ui->notification_viewport);
     lv_obj_set_size(ui->notification_viewport, 460, 200);
+    const shade_level_layout_t metrics = shade_level_layout(ui, 420, 60, 100);
     ui->notification_volume = make_control_slider(ui, ui->notification_viewport,
-        10, 20, 420, 40, "Volume", 25, PXSYS_LEVEL_CONTROL_VOLUME, &ui->shade_levels[0]);
+        10, 20, 420, 40, &metrics, LV_FONT_DEFAULT, "Volume", 25,
+        PXSYS_LEVEL_CONTROL_VOLUME, &ui->shade_levels[0]);
     ui->notification_brightness = make_control_slider(ui, ui->notification_viewport,
-        10, 90, 420, 40, "Brightness", 25, PXSYS_LEVEL_CONTROL_BRIGHTNESS, &ui->shade_levels[1]);
+        10, 90, 420, 40, &metrics, LV_FONT_DEFAULT, "Brightness", 25,
+        PXSYS_LEVEL_CONTROL_BRIGHTNESS, &ui->shade_levels[1]);
     ui->notification_shade_open = 1;
     ui->notification_progress = 256;
     ui->notification_refresh_hook = lv_display_add_event_cb(
@@ -128,7 +131,7 @@ int main(void) {
     assert(LV_DRAW_BUF_ALIGN == 64);
     lv_init();
     lv_display_t* display = lv_display_create(480, 480);
-    static uint8_t pixels[480 * 16 * 2];
+    _Alignas(LV_DRAW_BUF_ALIGN) static uint8_t pixels[480 * 16 * 2];
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565_SWAPPED);
     lv_display_set_buffers(display, pixels, NULL, sizeof(pixels), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);

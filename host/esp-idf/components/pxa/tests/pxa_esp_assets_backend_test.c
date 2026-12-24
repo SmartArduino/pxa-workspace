@@ -43,6 +43,7 @@ static __thread unsigned cache_lock_depth;
 static struct {void *pointer; size_t bytes; unsigned caps;} allocations[96];
 static size_t live_allocations, live_bytes, peak_pixel_bytes[2], pixel_bytes[2];
 static size_t forced_heap_free, forced_heap_largest;
+static unsigned heap_walks, fragmented_failures;
 size_t heap_caps_get_total_size(unsigned caps) { (void)caps; return 8u*1024u*1024u; }
 size_t heap_caps_get_free_size(unsigned caps) {
     (void)caps; assert(!budget_lock_depth);
@@ -51,6 +52,7 @@ size_t heap_caps_get_free_size(unsigned caps) {
     pthread_mutex_unlock(&memory_mutex); return free_bytes;
 }
 size_t heap_caps_get_largest_free_block(unsigned caps) {
+    ++heap_walks;
     return forced_heap_largest ? forced_heap_largest : heap_caps_get_free_size(caps);
 }
 static unsigned notices;
@@ -123,6 +125,10 @@ void vTaskDelay(TickType_t ticks) {
 }
 void *heap_caps_malloc(size_t bytes, unsigned caps) {
     assert(!cache_lock_depth && !budget_lock_depth);
+    if ((caps & MALLOC_CAP_SPIRAM) && forced_heap_largest && bytes > forced_heap_largest) {
+        ++fragmented_failures;
+        return NULL;
+    }
     void *memory = malloc(bytes); assert(memory);
     pthread_mutex_lock(&memory_mutex);
     unsigned i; for (i = 0; i < 96 && allocations[i].pointer; ++i) {}
@@ -612,11 +618,16 @@ int main(int argc, char **argv) {
     pthread_mutex_lock(&task_mutex); task_exit = 1; pthread_cond_signal(&task_condition); pthread_mutex_unlock(&task_mutex);
     assert(!pthread_join(task_thread, NULL));
     assert(!pxa_esp_resource_memory_begin());
+    heap_walks=0;
     forced_heap_free=1;
     assert(!pxa_esp_resource_allocate(PXA_MEMORY_EXTERNAL,PXA_MEMORY_IMAGE,64));
     forced_heap_free=0;forced_heap_largest=1;
     assert(!pxa_esp_resource_allocate(PXA_MEMORY_EXTERNAL,PXA_MEMORY_IMAGE,64));
+    assert(fragmented_failures && !heap_walks);
     forced_heap_largest=0;
+    void *audio=pxa_esp_resource_allocate(PXA_MEMORY_EXTERNAL,PXA_MEMORY_AUDIO,64);
+    assert(audio && !heap_walks);
+    pxa_memory_release(audio);
     assert(!pxa_esp_resource_memory_end());
     puts("ESP assets: cancelled reads, frame-held shutdown, repeated activation and zero leaked allocations passed");
     return 0;
