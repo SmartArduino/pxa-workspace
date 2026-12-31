@@ -243,9 +243,8 @@ local package file hash in the report; install that same file first when using
 this option. Use `--menu-tap X Y` for interactive builds that start at a menu.
 When the firmware also advertises `memory`, the report includes ESP heap and
 shared-budget snapshots before launch, after warmup, after frame capture and
-after stop. `tools/compare-device-voxel-memory.py` validates and compares an
-old/new/old sequence; its heap deltas are sampled steady-state differences,
-not independent per-app peak measurements.
+after stop. Heap differences between two reports are sampled steady-state
+values, not independent per-app peak measurements.
 
 Firmware advertising `perf-fps` supports `pxadb perf` (`PERF FPS` on the wire),
 which reads completed presentation FPS without scanning storage or enabling a
@@ -257,6 +256,31 @@ Restart a connected device with `pxadb reboot --port /dev/ttyACM0`. Boards that
 register a controllable power latch also advertise `poweroff` and accept
 `pxadb poweroff --port /dev/ttyACM0`; unsupported boards report that software
 power-off is unavailable rather than restarting.
+
+Scripts can wait for the device instead of sleeping. `reboot --wait` returns
+once the restarted firmware answers and its PXA Host has finished starting, and
+`wait-for-device` does the same after flashing, plugging in or powering on. Both
+allow 60 seconds unless told otherwise, and fail at once when the device answers
+but its Host could not start. With several devices connected, pass `--port`:
+
+```sh
+pxadb reboot --wait --port /dev/ttyACM0
+pxadb wait-for-device --wait-seconds 120 --port /dev/ttyACM0
+```
+
+`fs push` and `fs pull` copy one file. `fs pull` accepts an existing local
+directory and keeps the device's file name. Add `-r` to copy the **contents** of
+a directory tree in either direction; missing target directories are created,
+existing files with the same name are replaced, and nothing else is removed:
+
+```sh
+pxadb fs pull sdcard/photos/cat.jpg . --port /dev/ttyACM0
+pxadb fs push -r media/ sdcard/media --port /dev/ttyACM0
+pxadb fs pull -r sdcard/PXA/media backup/media --port /dev/ttyACM0
+```
+
+`fs push -r` refuses symbolic links and special files. `fs rmtree` reports a
+path that does not exist or cannot be removed as an error.
 
 If Host initialization fails (for example, storage is full), the firmware
 shows a recovery screen and starts PXADB for that boot without changing the
@@ -391,6 +415,18 @@ Package 事务提交。传入 `--yes` 可进行非交互式替换。只有一个
 可通过 `pxadb reboot --port /dev/ttyACM0` 重启设备。具有可控电源锁存的板子会声明
 `poweroff` 能力，并支持 `pxadb poweroff --port /dev/ttyACM0`；不支持的软件关机板子
 会明确提示不可用，不会被重启替代。
+
+脚本不必再靠固定延时等待设备：`pxadb reboot --wait` 会等到重启后的固件应答且 PXA Host
+启动完成才返回；烧录、插线或上电之后用 `pxadb wait-for-device`。默认最多等待 60 秒，
+可用 `--wait 120` 或 `--wait-seconds 120` 调整；设备已应答但 Host 启动失败时立即报错。
+
+`fs push`、`fs pull` 默认传一个文件，`fs pull` 的本地路径可以是已有目录，此时沿用设备上的
+文件名。加 `-r` 复制整个目录的**内容**：自动创建缺少的目标目录，覆盖同名文件，不删除其他文件。
+
+```sh
+pxadb fs push -r media/ sdcard/media --port /dev/ttyACM0
+pxadb fs pull -r sdcard/PXA/media backup/media --port /dev/ttyACM0
+```
 
 `pxadb screenshot` 抓取最终显示帧。声明 `screenshot-jpeg` 能力的固件还接受
 `--jpeg`，由设备端直接编码 JPEG（约 10 KB，而 RGB565 突发是 142 KB）：

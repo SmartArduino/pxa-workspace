@@ -424,7 +424,7 @@ class DeviceSession:
         def action(session: "DeviceSession") -> object:
             if recursive:
                 pxadb.fs_remove_tree(pxadb.NormalFsClient(session._client),
-                                     path, session._timeout)
+                                     path, max(session._timeout, 60.0), strict=True)
             else:
                 pxadb.NormalFsClient(session._client).remove(path)
             session.signals.files_changed.emit(path)

@@ -1708,6 +1708,39 @@ class PxaDbLogStreamingTest(unittest.TestCase):
         self.assertEqual(zlib.decompress(image_data),
                          b"\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff")
 
+    def test_rgb565_png_expands_every_color_and_skips_row_padding(self) -> None:
+        width, height, stride = 256, 256, 516
+        pixels = [y * width + x for y in range(height) for x in range(width)]
+        rows = [struct.pack(f"<{width}H", *pixels[y * width:(y + 1) * width]) + b"\xAA" * 4
+                for y in range(height)]
+        png = pxadb.rgb565le_to_png(b"".join(rows), width, height, stride)
+        length = struct.unpack(">I", png[33:37])[0]
+        self.assertEqual(png[37:41], b"IDAT")
+        expected = bytearray()
+        for y in range(height):
+            expected.append(0)
+            for value in pixels[y * width:(y + 1) * width]:
+                red, green, blue = value >> 11, (value >> 5) & 63, value & 31
+                expected.extend((red << 3 | red >> 2, green << 2 | green >> 4,
+                                 blue << 3 | blue >> 2))
+        self.assertEqual(zlib.decompress(png[41:41 + length]), bytes(expected))
+
+    def test_screenshot_checks_the_output_directory_before_capturing(self) -> None:
+        arguments = pxadb.build_parser().parse_args(["screenshot", "missing-directory/a.png"])
+        with mock.patch.object(pxadb, "resolve_pxadb_port", return_value="/unused"), \
+                mock.patch.object(pxadb, "open_client") as connect:
+            with self.assertRaisesRegex(pxadb.PxaDbError, "output directory"):
+                pxadb.command_screenshot(arguments)
+        connect.assert_not_called()
+
+    def test_late_replies_are_bounded(self) -> None:
+        client = fake_client([encoded_frame(99, "DATA", str(i)) for i in range(200)] +
+                             [encoded_frame(1, "OK", "")])
+        client.timeout = 5.0
+        client.request("INFO")
+        self.assertEqual(len(client.pending_frames), pxadb.PENDING_FRAME_LIMIT)
+        self.assertEqual(client.pending_frames[-1].payload, "199")
+
     def test_screenshot_rejects_wrong_offset_and_hash(self) -> None:
         encoded = base64.b64encode(b"ab").decode()
         with self.assertRaisesRegex(pxadb.PxaDbError, "offset mismatch"):
@@ -2015,6 +2048,191 @@ class FileVerificationBudgetTest(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["timeout"], 1200.0)
 
 
+class BinarySocketTransportTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.peer, host = socket.socketpair()
+        self.addCleanup(self.peer.close)
+        self.addCleanup(host.close)
+        host.settimeout(0.02)
+        self.transport = object.__new__(pxadb.BinarySocketTransport)
+        self.transport.socket = host
+        self.transport.received = bytearray()
+
+    @staticmethod
+    def packet(sequence: int, payload: bytes) -> bytes:
+        return pxadb.BINARY_HEADER.pack(len(payload), pxadb.BINARY_RESPONSE, 0, sequence) + payload
+
+    def test_frame_split_by_poll_timeouts_stays_synchronized(self) -> None:
+        packet = self.packet(7, b"payload")
+        for split in range(1, len(packet)):
+            with self.subTest(split=split):
+                self.peer.sendall(packet[:split])
+                self.assertIsNone(self.transport.read_frame())
+                self.peer.sendall(packet[split:] + self.packet(8, b""))
+                self.assertEqual(self.transport.read_frame(),
+                                 (pxadb.BINARY_RESPONSE, 0, 7, b"payload"))
+                self.assertEqual(self.transport.read_frame(),
+                                 (pxadb.BINARY_RESPONSE, 0, 8, b""))
+        self.assertIsNone(self.transport.read_frame())
+
+    def test_oversized_frame_and_disconnect_are_reported(self) -> None:
+        self.peer.sendall(pxadb.BINARY_HEADER.pack(pxadb.BINARY_MAX_PAYLOAD + 1, 2, 0, 1))
+        with self.assertRaisesRegex(pxadb.PxaDbError, "oversized"):
+            self.transport.read_frame()
+        self.transport.received.clear()
+        self.peer.close()
+        with self.assertRaisesRegex(pxadb.PxaDbError, "disconnected"):
+            self.transport.read_frame()
+
+
+class WaitForDeviceTest(unittest.TestCase):
+    """Drive the wait loop with a virtual clock and scripted endpoints."""
+
+    def setUp(self) -> None:
+        self.now = 0.0
+        for name, value in (("monotonic", lambda: self.now), ("sleep", self.sleep)):
+            patch = mock.patch.object(pxadb.time, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    @staticmethod
+    def endpoint(serial: str, *states: str):
+        client = mock.MagicMock()
+        client.device_info = f"protocol=1;serial={serial}"
+        client.request.side_effect = [[pxadb.Frame(1, "OK", f"serial={serial};pxa={state}")]
+                                      for state in states]
+        return contextlib.nullcontext(client)
+
+    def test_waits_through_reboot_and_host_start(self) -> None:
+        with mock.patch.object(pxadb, "open_client", side_effect=[
+                OSError("port vanished"), pxadb.PxaDbError("timeout"),
+                self.endpoint("A", "starting", "ready")]), \
+                mock.patch.object(pxadb, "discover_devices", return_value=[]):
+            self.assertEqual(pxadb.wait_for_device("/dev/ttyACM0", 1.0, 30.0, "A"),
+                             "serial=A;pxa=ready")
+
+    def test_follows_the_serial_number_to_a_new_port(self) -> None:
+        opened = []
+
+        def open_client(port, timeout):
+            opened.append(port)
+            return self.endpoint("A" if port == "/dev/ttyACM1" else "B", "ready")
+
+        devices = [pxadb.Device("/dev/ttyACM0", "", "serial=B"),
+                   pxadb.Device("/dev/ttyACM1", "", "serial=A")]
+        with mock.patch.object(pxadb, "open_client", side_effect=open_client), \
+                mock.patch.object(pxadb, "discover_devices", return_value=devices):
+            pxadb.wait_for_device("/dev/ttyACM0", 1.0, 30.0, "A")
+        self.assertEqual(opened, ["/dev/ttyACM0", "/dev/ttyACM1"])
+
+    def test_reports_the_last_reason_after_the_deadline(self) -> None:
+        with mock.patch.object(pxadb, "open_client", side_effect=OSError("no such port")):
+            with self.assertRaisesRegex(pxadb.PxaDbError, "within 5 s: no such port"):
+                pxadb.wait_for_device("/dev/ttyACM0", 1.0, 5.0)
+        self.assertLess(self.now, 6.0)
+
+    def test_failed_host_and_ambiguous_endpoints_stop_at_once(self) -> None:
+        with mock.patch.object(pxadb, "open_client", return_value=self.endpoint("A", "unavailable")):
+            with self.assertRaises(pxadb.PxaDbHostUnavailableError):
+                pxadb.wait_for_device("/dev/ttyACM0", 1.0, 30.0)
+        with mock.patch.object(pxadb, "resolve_pxadb_port",
+                               side_effect=pxadb.PxaDbAmbiguousError("multiple")):
+            with self.assertRaises(pxadb.PxaDbAmbiguousError):
+                pxadb.wait_for_device(None, 1.0, 30.0)
+        with self.assertRaisesRegex(pxadb.PxaDbError, "--token"):
+            pxadb.wait_for_device("lan:192.0.2.1:1", 1.0, 30.0)
+        self.assertEqual(self.now, 0.0)
+
+    def test_reboot_waits_for_the_same_device(self) -> None:
+        arguments = pxadb.build_parser().parse_args(["reboot", "--port", "/dev/ttyACM0", "--wait", "9"])
+        client = mock.MagicMock(device_info="serial=A")
+        with mock.patch.object(pxadb, "open_client", return_value=contextlib.nullcontext(client)), \
+                mock.patch.object(pxadb, "wait_for_device", return_value="pxa=ready") as wait, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(pxadb.command_reboot(arguments), 0)
+        client.request.assert_called_once_with("REBOOT")
+        wait.assert_called_once_with("/dev/ttyACM0", 2.0, 9.0, "A")
+        self.assertEqual(output.getvalue(), "pxa=ready\n")
+        self.assertIsNone(pxadb.build_parser().parse_args(["reboot"]).wait)
+        self.assertEqual(pxadb.build_parser().parse_args(["reboot", "--wait"]).wait, 60.0)
+
+
+class DirectoryTransferTest(unittest.TestCase):
+    class Device:
+        """A NormalFsClient stand-in backed by a dictionary; None marks a directory."""
+
+        def __init__(self, files=None) -> None:
+            self.files = dict(files or {})
+
+        def mkdir(self, path):
+            self.files[path] = None
+
+        def put(self, source, path):
+            self.files[path] = source.read_bytes()
+
+        def get(self, path, destination):
+            destination.write_bytes(self.files[path])
+
+        def list(self, path):
+            prefix = "" if path == "." else path + "/"
+            return [("D" if data is None else "F", len(data or b""), name[len(prefix):])
+                    for name, data in sorted(self.files.items())
+                    if name.startswith(prefix) and "/" not in name[len(prefix):]]
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name)
+
+    def test_tree_round_trip_keeps_empty_directories(self) -> None:
+        source = self.root / "source"
+        (source / "sub/empty").mkdir(parents=True)
+        (source / "a.txt").write_bytes(b"a")
+        (source / "sub/音乐.bin").write_bytes(b"\0\1")
+        device = self.Device()
+        self.assertEqual(pxadb.fs_push_tree(device, source, "sdcard/backup/"), 2)
+        self.assertEqual(device.files, {
+            "sdcard/backup": None, "sdcard/backup/a.txt": b"a", "sdcard/backup/sub": None,
+            "sdcard/backup/sub/empty": None, "sdcard/backup/sub/音乐.bin": b"\0\1"})
+        copy = self.root / "copy"
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(pxadb.fs_pull_tree(device, "sdcard/backup", copy), 2)
+        self.assertEqual(sorted(p.relative_to(copy).as_posix() for p in copy.rglob("*")),
+                         ["a.txt", "sub", "sub/empty", "sub/音乐.bin"])
+        self.assertEqual((copy / "sub/音乐.bin").read_bytes(), b"\0\1")
+
+    def test_device_names_cannot_leave_the_local_directory(self) -> None:
+        for name in ("..", "a/b", "", "a\0b"):
+            with self.subTest(name=name):
+                device = mock.MagicMock()
+                device.list.return_value = [("F", 1, name)]
+                with self.assertRaisesRegex(pxadb.PxaDbError, "unsafe file name"):
+                    pxadb.fs_pull_tree(device, "sdcard", self.root / "copy")
+                device.get.assert_not_called()
+
+    def test_pull_target_is_checked_before_the_transfer(self) -> None:
+        self.assertEqual(pxadb.fs_pull_destination("sdcard/a.txt", str(self.root)),
+                         self.root / "a.txt")
+        self.assertEqual(pxadb.fs_pull_destination("sdcard/a.txt", str(self.root / "b")),
+                         self.root / "b")
+        for remote, local in (("sdcard/a.txt", self.root / "missing/b"), (".", self.root)):
+            with self.subTest(remote=remote), self.assertRaises(pxadb.PxaDbError):
+                pxadb.fs_pull_destination(remote, str(local))
+
+    def test_pushing_a_directory_needs_recursive(self) -> None:
+        arguments = pxadb.build_parser().parse_args(
+            ["fs", "push", str(self.root), "sdcard/x", "--port", "/dev/ttyACM0"])
+        client = mock.MagicMock()
+        with mock.patch.object(pxadb, "open_file_client", return_value=client):
+            with self.assertRaisesRegex(pxadb.PxaDbError, "--recursive"):
+                pxadb.command_fs(arguments)
+        client.put.assert_not_called()
+        client.close.assert_called_once_with()
+
+
 class PxaDbFileTransferTest(unittest.TestCase):
     class ScriptedClient:
         def __init__(self, responses: list[list[pxadb.Frame]]) -> None:
@@ -2199,6 +2417,40 @@ class PxaDbFileTransferTest(unittest.TestCase):
             command,
             "FSRMTREE " + pxadb.client_encode_path("system/pxa/builtin"),
         )
+
+    def test_fs_rmtree_reports_failure_but_install_cleanup_does_not(self) -> None:
+        arguments = pxadb.build_parser().parse_args([
+            "fs", "rmtree", "pxa-state/data", "--port", "/dev/ttyACM0"
+        ])
+        client = mock.MagicMock()
+        client.client.request.side_effect = pxadb.PxaDbRejectedError("invalid_path")
+        with mock.patch.object(pxadb, "open_file_client", return_value=client):
+            with self.assertRaisesRegex(pxadb.PxaDbError, "invalid_path"):
+                pxadb.command_fs(arguments)
+        pxadb.fs_remove_tree(client, "pxa-state/inbox/a", 1.0)
+
+        # Older firmware: the entry-by-entry fallback must report failures too.
+        client.client.request.side_effect = pxadb.PxaDbRejectedError("unknown_command")
+        client.list.return_value = [("F", 1, "a")]
+        client.remove.side_effect = pxadb.PxaDbRejectedError("remove_failed")
+        with self.assertRaisesRegex(pxadb.PxaDbError, "remove_failed"):
+            pxadb.fs_remove_tree(client, "sdcard/a", 1.0, strict=True)
+        pxadb.fs_remove_tree(client, "sdcard/a", 1.0)
+
+    def test_parent_components_are_rejected_anywhere_in_a_path(self) -> None:
+        for path in ("..", "../a", "a/../b", "a/.."):
+            with self.subTest(path=path), self.assertRaises(pxadb.PxaDbError):
+                pxadb.client_encode_path(path)
+        self.assertEqual(base64.b64decode(pxadb.client_encode_path("/a/..b/c..")), b"a/..b/c..")
+
+    def test_download_does_not_repeat_a_rejected_request(self) -> None:
+        client = self.client([])
+        with mock.patch.object(client, "_expected_digest", return_value=("0" * 64, 4)), \
+                mock.patch.object(client, "_download_windowed",
+                                  side_effect=pxadb.PxaDbRejectedError("file_open_failed")) as read:
+            with self.assertRaisesRegex(pxadb.PxaDbError, "file_open_failed"):
+                client.get("a", pathlib.Path("unused"))
+        read.assert_called_once()
 
     def test_external_move_rejection_does_not_copy_or_delete(self) -> None:
         transport = mock.MagicMock()

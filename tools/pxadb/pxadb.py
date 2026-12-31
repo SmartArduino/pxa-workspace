@@ -47,6 +47,7 @@ BINARY_COMMAND = 1
 BINARY_RESPONSE = 2
 BINARY_UPLOAD_DATA = 3
 BINARY_MAX_PAYLOAD = 1024 * 1024
+PENDING_FRAME_LIMIT = 64
 
 
 def encode_bulk(data: bytes) -> bytes:
@@ -76,6 +77,14 @@ class PxaDbError(RuntimeError):
 class PxaDbRejectedError(PxaDbError):
     """The peer returned ERR, rather than losing a transport response."""
     pass
+
+
+class PxaDbAmbiguousError(PxaDbError):
+    """Several endpoints answer and the caller must choose one."""
+
+
+class PxaDbHostUnavailableError(PxaDbError):
+    """The device answers PXADB, but PXA itself failed to start."""
 
 
 def serial_upload_profile(port: str) -> str:
@@ -112,6 +121,7 @@ class BinarySocketTransport:
         else:
             raise PxaDbError(f"unsupported PXADB2 transport: {target}")
         self.socket.settimeout(0.2)
+        self.received = bytearray()
         try:
             self.socket.connect(address)
         except OSError as error:
@@ -129,30 +139,35 @@ class BinarySocketTransport:
         except OSError as error:
             raise PxaDbError(f"PXADB2 write failed: {error}") from error
 
-    def read_exact(self, size: int) -> bytes | None:
-        output = bytearray()
-        while len(output) < size:
+    def _fill(self, size: int) -> bool:
+        """Buffer at least size bytes; False means the poll timed out first.
+
+        Bytes that did arrive stay buffered. Dropping them would make the next
+        poll parse the middle of a frame as a new header.
+        """
+        while len(self.received) < size:
             try:
-                received = self.socket.recv(size - len(output))
+                chunk = self.socket.recv(max(size - len(self.received), 65536))
             except socket.timeout:
-                return None
+                return False
             except OSError as error:
                 raise PxaDbError(f"PXADB2 read failed: {error}") from error
-            if not received:
+            if not chunk:
                 raise PxaDbError("PXADB2 peer disconnected")
-            output.extend(received)
-        return bytes(output)
+            self.received.extend(chunk)
+        return True
 
     def read_frame(self) -> tuple[int, int, int, bytes] | None:
-        header = self.read_exact(BINARY_HEADER.size)
-        if header is None:
+        if not self._fill(BINARY_HEADER.size):
             return None
-        payload_size, kind, flags, sequence = BINARY_HEADER.unpack(header)
+        payload_size, kind, flags, sequence = BINARY_HEADER.unpack_from(self.received)
         if payload_size > BINARY_MAX_PAYLOAD:
             raise PxaDbError("PXADB2 peer sent an oversized payload")
-        payload = self.read_exact(payload_size)
-        if payload is None:
+        end = BINARY_HEADER.size + payload_size
+        if not self._fill(end):
             return None
+        payload = bytes(self.received[BINARY_HEADER.size:end])
+        del self.received[:end]
         return kind, flags, sequence, payload
 
     def close(self) -> None:
@@ -606,6 +621,15 @@ class PxaDbClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _keep_pending(self, frame: Frame) -> None:
+        """Remember recent replies nobody waited for, for diagnosis only.
+
+        A capture that timed out can still deliver hundreds of DATA frames. A
+        long GUI session must not accumulate them.
+        """
+        self.pending_frames.append(frame)
+        del self.pending_frames[:-PENDING_FRAME_LIMIT]
+
     def _emit_log(self, frame: Frame) -> None:
         if self.log_callback is not None:
             self.log_callback(frame)
@@ -642,7 +666,7 @@ class PxaDbClient:
             if frame.kind in {"LOG", "DROP"}:
                 self._emit_log(frame)
                 continue
-            self.pending_frames.append(frame)
+            self._keep_pending(frame)
         return handled
 
     def _next_sequence(self) -> int:
@@ -750,7 +774,7 @@ class PxaDbClient:
                     and frame.sequence == getattr(self, "fast_negotiation_sequence", None)):
                 raise PxaDbRejectedError(frame.payload)
             if frame.sequence != sequence:
-                self.pending_frames.append(frame)
+                self._keep_pending(frame)
                 continue
             if frame.kind == "ERR":
                 raise PxaDbRejectedError(frame.payload or "device rejected the request")
@@ -785,7 +809,7 @@ class PxaDbClient:
                 raise PxaDbError("PXADB2 response is malformed")
             frame = Frame(response_sequence, response_kind, response_payload)
             if response_sequence != sequence:
-                self.pending_frames.append(frame)
+                self._keep_pending(frame)
                 continue
             if frame.kind == "ERR":
                 raise PxaDbRejectedError(frame.payload or "device rejected the request")
@@ -1046,7 +1070,7 @@ def resolve_pxadb_port(port: str | None, timeout: float) -> str:
         return endpoint.port
     if len(endpoints) > 1:
         choices = "\n".join(f"  {device.port}\t{device.info}" for device in endpoints)
-        raise PxaDbError(
+        raise PxaDbAmbiguousError(
             "multiple PXADB endpoints found; use --port or --simulator:\n"
             f"{choices}"
         )
@@ -1747,7 +1771,9 @@ class NormalFsClient:
             except PxaDbError as error:
                 if "unknown_command" not in str(error):
                     last_error = error
-                    if attempt == attempts:
+                    # Repeating a request cannot change an explicit rejection
+                    # such as invalid_path; only the link is worth retrying.
+                    if attempt == attempts or isinstance(error, PxaDbRejectedError):
                         raise
                     print(
                         f"file read interrupted ({error}); retrying "
@@ -2059,13 +2085,26 @@ def command_fs(arguments: argparse.Namespace) -> int:
             for kind, size, name in client.list(arguments.path):
                 print(f"{kind}\t{size}\t{name}")
         elif arguments.fs_action == "push":
-            client.put(pathlib.Path(arguments.local), arguments.remote)
+            source = pathlib.Path(arguments.local)
+            if arguments.recursive:
+                print(f"pushed {fs_push_tree(client, source, arguments.remote)} files")
+            elif source.is_dir():
+                raise PxaDbError(f"{source} is a directory; use --recursive")
+            else:
+                client.put(source, arguments.remote)
         elif arguments.fs_action == "pull":
-            client.get(arguments.remote, pathlib.Path(arguments.local))
+            if arguments.recursive:
+                count = fs_pull_tree(client, arguments.remote, pathlib.Path(arguments.local))
+                print(f"pulled {count} files")
+            else:
+                client.get(arguments.remote,
+                           fs_pull_destination(arguments.remote, arguments.local))
         elif arguments.fs_action == "rm":
             fs_remove(client, arguments.remote, arguments.timeout)
         elif arguments.fs_action == "rmtree":
-            fs_remove_tree(client, arguments.remote, arguments.timeout)
+            # A large tree takes the device far longer than one short request.
+            fs_remove_tree(client, arguments.remote, max(arguments.timeout, 60.0),
+                           strict=True)
         elif arguments.fs_action == "mkdir":
             fs_mkdir(client, arguments.remote)
         elif arguments.fs_action == "move":
@@ -2085,7 +2124,7 @@ def command_fs(arguments: argparse.Namespace) -> int:
 
 def client_encode_path(path: str) -> str:
     normalized = path.strip("/") or "."
-    if normalized.startswith("../") or "/../" in normalized or normalized == "..":
+    if ".." in normalized.split("/"):
         raise PxaDbError("path must remain inside PXA storage")
     return base64.b64encode(normalized.encode("utf-8")).decode("ascii")
 
@@ -2096,33 +2135,107 @@ def iter_package_files(directory: pathlib.Path) -> Iterable[pathlib.Path]:
             yield path
 
 
-def fs_remove_tree(client: NormalFsClient, path: str, timeout: float) -> None:
+def fs_remove_tree(client: NormalFsClient, path: str, timeout: float, *,
+                   strict: bool = False) -> None:
     """Remove a staged tree. The device command removes it in one transaction;
-    older firmware falls back to a recursive entry-by-entry removal."""
+    older firmware falls back to a recursive entry-by-entry removal.
+
+    Install cleanup is best effort. An explicit user request passes strict so
+    a rejected or incomplete removal is reported instead of looking successful.
+    """
     try:
         client.client.request(f"FSRMTREE {client_encode_path(path)}",
                               timeout=timeout)
         return
     except PxaDbError as error:
         if "unknown_command" not in str(error):
+            if strict:
+                raise
             return
     try:
         entries = client.list(path)
     except Exception:
+        if strict:
+            raise
         return
     for kind, _size, name in entries:
         child = f"{path.rstrip('/')}/{name}"
         if kind == "D":
-            fs_remove_tree(client, child, timeout)
+            fs_remove_tree(client, child, timeout, strict=strict)
         else:
             try:
                 fs_remove(client, child, timeout)
             except Exception:
-                pass
+                if strict:
+                    raise
     try:
         fs_remove(client, path, timeout)
     except Exception:
-        pass
+        if strict:
+            raise
+
+
+def fs_push_tree(client: NormalFsClient, source: pathlib.Path, remote_path: str) -> int:
+    """Copy the contents of a local directory into remote_path."""
+    if not source.is_dir():
+        raise PxaDbError(f"not a directory: {source}")
+    root = remote_path.rstrip("/")
+    entries = sorted(source.rglob("*"))
+    # A link can point outside the tree or back into it; ask for real files.
+    for entry in entries:
+        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+            raise PxaDbError(f"only regular files and directories can be pushed: {entry}")
+    if root:
+        client.mkdir(root)
+    count = 0
+    for entry in entries:
+        relative = entry.relative_to(source).as_posix()
+        remote = f"{root}/{relative}" if root else relative
+        if entry.is_dir():
+            client.mkdir(remote)
+        else:
+            client.put(entry, remote)
+            count += 1
+    return count
+
+
+def safe_local_name(name: str) -> bool:
+    """True if a name reported by the device is one component on this system."""
+    return (name not in {"", ".", ".."} and "\0" not in name and
+            pathlib.PurePath(name).name == name and
+            not (os.name == "nt" and ":" in name))
+
+
+def fs_pull_tree(client: NormalFsClient, remote_path: str, destination: pathlib.Path) -> int:
+    """Copy the contents of remote_path into a local directory."""
+    root = remote_path.rstrip("/")
+    entries = client.list(root or ".")
+    destination.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for kind, _size, name in entries:
+        if not safe_local_name(name):
+            raise PxaDbError(f"device reported an unsafe file name: {name!r}")
+        remote = f"{root}/{name}" if root and root != "." else name
+        if kind == "D":
+            count += fs_pull_tree(client, remote, destination / name)
+        else:
+            print(f"downloading {remote}", file=sys.stderr, flush=True)
+            client.get(remote, destination / name)
+            count += 1
+    return count
+
+
+def fs_pull_destination(remote_path: str, local: str) -> pathlib.Path:
+    """Resolve a pull target before the transfer, like cp does."""
+    destination = pathlib.Path(local)
+    if destination.is_dir():
+        name = remote_path.rstrip("/").rpartition("/")[2]
+        if not safe_local_name(name):
+            raise PxaDbError("name the local file to write")
+        destination /= name
+    if not destination.parent.is_dir():
+        raise PxaDbError(f"local directory does not exist: {destination.parent}")
+    return destination
 
 
 def stream_container_prefix(source: pathlib.Path) -> int:
@@ -2848,10 +2961,75 @@ def command_package_stop(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def wait_for_device(port: str | None, timeout: float, wait_seconds: float,
+                    serial_number: str = "") -> str:
+    """Return INFO once the device answers and its PXA Host finished starting.
+
+    With serial_number, only that device counts and it may come back under a
+    different serial port name.
+    """
+    if port and port.startswith("lan:") and "|" not in port:
+        raise PxaDbError("waiting over Wi-Fi needs the pairing code from --token FILE")
+    connection_errors: tuple[type[BaseException], ...] = (PxaDbError, OSError)
+    if serial is not None:
+        connection_errors += (serial.SerialException,)
+    named_port = bool(port) and port.startswith(("unix:", "tcp:", "lan:"))
+    deadline = time.monotonic() + wait_seconds
+    reason = "no PXADB device answered"
+    while True:
+        try:
+            endpoint = resolve_pxadb_port(port, min(timeout, 0.6))
+            with open_client(endpoint, timeout) as client:
+                found = info_properties(client.device_info).get("serial", "")
+                if serial_number and found != serial_number:
+                    raise PxaDbError(f"{endpoint} is device {found or 'unknown'}")
+                while True:
+                    payload = client.request("INFO")[-1].payload
+                    state = info_properties(payload).get("pxa", "ready")
+                    if state == "unavailable":
+                        raise PxaDbHostUnavailableError(
+                            "the device answered, but its PXA Host could not start")
+                    if state != "starting":
+                        return payload
+                    reason = "the PXA Host is still starting"
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.25)
+        except (PxaDbHostUnavailableError, PxaDbAmbiguousError):
+            raise
+        except connection_errors as error:
+            reason = str(error)
+            if port and serial_number and not named_port:
+                # USB re-enumeration can assign a new name, such as ttyACM1.
+                match = next((device.port for device in discover_devices(0.6)
+                              if info_properties(device.info).get("serial") == serial_number),
+                             None)
+                if match is not None and match != port:
+                    port = match
+                    continue
+        if time.monotonic() >= deadline:
+            raise PxaDbError(f"device was not ready within {wait_seconds:g} s: {reason}")
+        time.sleep(0.25)
+
+
+def command_wait_for_device(arguments: argparse.Namespace) -> int:
+    print(wait_for_device(arguments.port, arguments.timeout, arguments.wait_seconds))
+    return 0
+
+
 def command_reboot(arguments: argparse.Namespace) -> int:
-    with open_client(resolve_pxadb_port(arguments.port, arguments.timeout),
-                     arguments.timeout, arguments.logcat) as client:
+    port = resolve_pxadb_port(arguments.port, arguments.timeout)
+    wait_seconds = arguments.wait
+    if wait_seconds is not None and port.startswith("lan:") and "|" not in port:
+        raise PxaDbError("waiting over Wi-Fi needs the pairing code from --token FILE")
+    with open_client(port, arguments.timeout, arguments.logcat) as client:
+        serial_number = info_properties(client.device_info).get("serial", "")
         client.request("REBOOT")
+    if wait_seconds is not None:
+        # The device restarts shortly after its reply. Do not mistake the old
+        # firmware instance for the restarted one.
+        time.sleep(1.0)
+        print(wait_for_device(port, arguments.timeout, wait_seconds, serial_number))
     return 0
 
 
@@ -3031,21 +3209,28 @@ def png_chunk(kind: bytes, data: bytes) -> bytes:
             struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
 
 
+RGB565_RED = bytes((v & 0xF8) | (v >> 5) for v in range(256))
+RGB565_BLUE = bytes(((v & 0x1F) << 3) | ((v & 0x1F) >> 2) for v in range(256))
+RGB565_GREEN_HIGH = bytes(((v & 7) << 5) | ((v & 7) >> 1) for v in range(256))
+RGB565_GREEN_LOW = bytes((v >> 5) << 2 for v in range(256))
+
+
 def rgb565le_to_png(data: bytes, width: int, height: int, stride: int) -> bytes:
     if width <= 0 or height <= 0 or stride < width * 2 or len(data) < stride * height:
         raise PxaDbError("invalid RGB565 screenshot dimensions")
-    scanlines = bytearray()
+    # Convert whole rows with byte tables. Red depends on the high byte only and
+    # blue on the low byte only; the two green halves occupy separate bits.
+    scanlines = bytearray(height * (1 + width * 3))
     for y in range(height):
-        scanlines.append(0)
         row = data[y * stride:y * stride + width * 2]
-        for x in range(width):
-            value = row[x * 2] | (row[x * 2 + 1] << 8)
-            red = (value >> 11) & 0x1F
-            green = (value >> 5) & 0x3F
-            blue = value & 0x1F
-            scanlines.extend(((red << 3) | (red >> 2),
-                              (green << 2) | (green >> 4),
-                              (blue << 3) | (blue >> 2)))
+        low, high = row[0::2], row[1::2]
+        green = (int.from_bytes(high.translate(RGB565_GREEN_HIGH), "little") |
+                 int.from_bytes(low.translate(RGB565_GREEN_LOW), "little"))
+        start = y * (1 + width * 3) + 1
+        end = start + width * 3
+        scanlines[start:end:3] = high.translate(RGB565_RED)
+        scanlines[start + 1:end:3] = green.to_bytes(width, "little")
+        scanlines[start + 2:end:3] = low.translate(RGB565_BLUE)
     signature = b"\x89PNG\r\n\x1a\n"
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return (signature + png_chunk(b"IHDR", header) +
@@ -3116,6 +3301,12 @@ def command_screenshot(arguments: argparse.Namespace) -> int:
         request += " GRAY4"
     if arguments.after_present:
         request += " AFTER_PRESENT"
+    output = arguments.output
+    if output is None:
+        output = "screenshot.jpg" if arguments.jpeg else "screenshot.png"
+    destination = pathlib.Path(output)
+    if not destination.parent.is_dir():
+        raise PxaDbError(f"output directory does not exist: {destination.parent}")
     attempts = 3
     with open_client(resolve_pxadb_port(arguments.port, arguments.timeout),
                      arguments.timeout, arguments.logcat) as client:
@@ -3132,10 +3323,6 @@ def command_screenshot(arguments: argparse.Namespace) -> int:
                       f"({attempt}/{attempts})", file=sys.stderr, flush=True)
                 # Respect the device's minimum capture interval.
                 time.sleep(0.3)
-    output = arguments.output
-    if output is None:
-        output = "screenshot.jpg" if arguments.jpeg else "screenshot.png"
-    destination = pathlib.Path(output)
     write_screenshot(capture, destination, arguments.raw)
     details = ";".join(
         f"{key}={value}" for key, value in capture.metadata.items()
@@ -3213,6 +3400,13 @@ def command_run(arguments: argparse.Namespace) -> int:
         finally:
             end_control_session(client)
     return 0
+
+
+def positive_seconds(value: str) -> float:
+    seconds = float(value)
+    if not 0 < seconds <= 86400:
+        raise argparse.ArgumentTypeError("use a positive number of seconds")
+    return seconds
 
 
 def add_connection_arguments(parser: argparse.ArgumentParser,
@@ -3328,7 +3522,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     reboot = subcommands.add_parser("reboot", help="restart normal firmware")
     add_connection_arguments(reboot)
+    reboot.add_argument("--wait", type=positive_seconds, nargs="?", const=60.0, metavar="SECONDS",
+                        help="wait until the device is ready again (default 60 seconds)")
     reboot.set_defaults(handler=command_reboot)
+
+    wait = subcommands.add_parser(
+        "wait-for-device", help="wait until a device answers and its PXA Host is ready")
+    add_connection_arguments(wait, allow_logcat=False)
+    wait.add_argument("--wait-seconds", type=positive_seconds, default=60.0,
+                      help="give up after this many seconds (default 60)")
+    wait.set_defaults(handler=command_wait_for_device)
 
     poweroff = subcommands.add_parser(
         "poweroff", help="request a board-supported software power-off"
@@ -3482,11 +3685,15 @@ def build_parser() -> argparse.ArgumentParser:
     add_connection_arguments(fs_push)
     fs_push.add_argument("local")
     fs_push.add_argument("remote")
+    fs_push.add_argument("-r", "--recursive", action="store_true",
+                         help="copy the contents of a local directory into REMOTE")
     fs_push.set_defaults(handler=command_fs)
     fs_pull = fs_commands.add_parser("pull")
     add_connection_arguments(fs_pull)
     fs_pull.add_argument("remote")
-    fs_pull.add_argument("local")
+    fs_pull.add_argument("local", help="local file, or an existing directory to keep the device's file name")
+    fs_pull.add_argument("-r", "--recursive", action="store_true",
+                         help="copy the contents of a device directory into LOCAL")
     fs_pull.set_defaults(handler=command_fs)
     fs_rm = fs_commands.add_parser("rm")
     add_connection_arguments(fs_rm)
