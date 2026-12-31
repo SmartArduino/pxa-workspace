@@ -19,6 +19,24 @@ ignored `local/artifacts/<topic>/<YYYYMMDD-HHMMSS>/`, including Markdown summari
 `docs/` holds maintained architecture, interface and usage documentation and
 release notes. Reports enter version control only at the user's explicit request.
 
+## Host Tests
+
+Tests live beside the code they cover, in `tests/` directories or as `test_*` files in
+`tools/`. Run everything that needs no board, simulator build or firmware build on Linux:
+
+```sh
+tools/run_host_tests.py                 # everything available
+tools/run_host_tests.py pxadb tools/    # only paths containing either text
+tools/run_host_tests.py --list          # show what would run, and why the rest is skipped
+```
+
+New `test_*.py`, `test_*.sh` and `*_test.py` files are found by name. Tests that lack an
+optional tool or library are skipped with the reason; `--strict` turns that into a failure.
+Some tests compile sources from `firmware/managed_components/`. A firmware build creates it;
+without ESP-IDF, `tools/fetch_test_components.py` downloads the locked versions they need.
+GitHub Actions runs the same command for pushes to `master` and for pull requests
+([workflow](../.github/workflows/host-tests.yml), which also lists the packages to install).
+
 ## Shared Host
 
 Use `pxa_embed` for an existing LVGL product and `pxa_product` for a board running the

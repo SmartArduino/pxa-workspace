@@ -18,6 +18,23 @@
 `local/artifacts/<topic>/<YYYYMMDD-HHMMSS>/`。`docs/` 保存长期维护的架构、接口、
 使用说明和正式发布说明；只有用户明确要求时才将某份报告纳入版本控制。
 
+## 主机测试
+
+测试与被测代码放在一起：各组件的 `tests/` 目录，以及 `tools/` 下的 `test_*` 文件。不需要开发板、
+模拟器或固件构建的测试，可在 Linux 上一次跑完：
+
+```sh
+tools/run_host_tests.py                 # 运行全部可用测试
+tools/run_host_tests.py pxadb tools/    # 只运行路径包含任一关键字的测试
+tools/run_host_tests.py --list          # 列出将运行的测试，以及其余测试被跳过的原因
+```
+
+新增的 `test_*.py`、`test_*.sh` 和 `*_test.py` 会按文件名自动发现。缺少可选工具或库的测试会跳过并
+说明原因，`--strict` 则把它算作失败。部分测试要编译 `firmware/managed_components/` 中的源码，
+该目录由固件构建生成；没有 ESP-IDF 时，用 `tools/fetch_test_components.py` 下载所需的锁定版本。
+GitHub Actions 对推送到 `master` 的提交和每个 PR 运行同一条命令，所需软件包见
+[工作流](../../.github/workflows/host-tests.yml)。
+
 ## 共用 Host
 
 已有 LVGL 产品通过 `pxa_embed` 挂载管理页，或只使用应用接口。官方固件和新板通过

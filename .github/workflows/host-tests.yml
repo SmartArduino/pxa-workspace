@@ -1,0 +1,46 @@
+name: Host tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install compilers and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libcjson-dev liblz4-dev libmbedtls-dev libssl-dev
+
+      - name: Install Python packages
+        run: >
+          python -m pip install --disable-pip-version-check
+          cryptography fonttools 'idf-component-manager>=3.1,<4' lz4 numpy pillow pynacl pyserial zstandard
+
+      - name: Download the registry components that tests compile
+        run: python tools/fetch_test_components.py
+
+      - name: Run host tests
+        run: python tools/run_host_tests.py --jobs 4
