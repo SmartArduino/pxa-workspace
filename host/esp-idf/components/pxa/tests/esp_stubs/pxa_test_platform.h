@@ -37,6 +37,7 @@ typedef enum {
 } esp_log_level_t;
 typedef void *esp_http_client_handle_t;
 typedef struct {
+    esp_http_client_handle_t client;
     void *user_data;
     int event_id;
     char *header_key;

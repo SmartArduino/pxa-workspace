@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "pxa_esp_http_exchange.h"
 #include "pxa_esp_wifi_transfer.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -99,9 +100,10 @@ int pxa_esp_store_job_decode(pxa_esp_store_job_t *job,
 static esp_err_t download_event(esp_http_client_event_t *event) {
     download_sink_t *sink = (download_sink_t *)event->user_data;
     size_t length;
-    /* Stop writes immediately. ESP-IDF may keep draining the response even
-     * when an event returns failure; the worker owns close/unlink after perform
-     * returns (or its network timeout), never another task racing this FILE. */
+    if (event->event_id == HTTP_EVENT_ON_DATA) pxa_esp_http_exchange_yield(event);
+    /* Stop writes immediately. The current read may still deliver data after
+     * a failure; download_stopped() ends the exchange right after it. The
+     * worker owns close/unlink, never another task racing this FILE. */
     if (sink->job != NULL && __atomic_load_n(&sink->job->cancelled, __ATOMIC_ACQUIRE)) {
         sink->status = PXA_STATUS_CANCELLED;
         return ESP_FAIL;
@@ -144,8 +146,22 @@ static esp_err_t download_event(esp_http_client_event_t *event) {
 static int cancelled(const pxa_esp_store_job_t *job) {
     return __atomic_load_n(&job->cancelled,__ATOMIC_ACQUIRE);
 }
+static bool download_stopped(void *context) {
+    const download_sink_t *sink=context;
+    return sink->status!=PXA_STATUS_OK || cancelled(sink->job);
+}
+static esp_err_t download_body(esp_http_client_handle_t client,download_sink_t *sink) {
+    pxa_esp_http_exchange_t exchange={.scratch_bytes=4096,.idle_ms=30000,
+        .stopped=download_stopped,.context=sink};
+    exchange.scratch=heap_caps_malloc((size_t)exchange.scratch_bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!exchange.scratch)return ESP_ERR_NO_MEM;
+    esp_err_t error=pxa_esp_http_exchange(client,&exchange);
+    heap_caps_free(exchange.scratch);
+    return error;
+}
+/* The client reports 0 before a response and -1 when the headers never came. */
 static bool transient_http(int code) {
-    return code == 0 || code == 408 || code == 502 || code == 503 || code == 504;
+    return code <= 0 || code == 408 || code == 502 || code == 503 || code == 504;
 }
 static pxa_status_t transport_failure(esp_http_client_handle_t client,esp_err_t error,bool *retry) {
     int tls_error=0,tls_flags=0;
@@ -257,6 +273,7 @@ static __attribute__((noinline)) pxa_status_t download_file_once(pxa_esp_store_j
             snprintf(filename,filename_bytes,".stream-%08lx",(unsigned long)esp_random());
             char *tail=strrchr(path,'/');
             memcpy(tail+1,filename,strlen(filename)+1);
+            errno=0; /* A failure without a system call must not look like a name clash. */
             status=pxa_host_container_stream_begin(path,bytes,expected_digest,&sink.stream);
             if(status==PXA_STATUS_OK)break;
             if(errno!=EEXIST)goto done;
@@ -287,7 +304,7 @@ static __attribute__((noinline)) pxa_status_t download_file_once(pxa_esp_store_j
      * non-Wi-Fi transports simply skip this optional optimization. */
     const bool wifi_lease = client && pxa_esp_wifi_transfer_acquire();
     const int64_t transfer_start = esp_timer_get_time();
-    esp_err_t fetched=client?esp_http_client_perform(client):ESP_FAIL;
+    esp_err_t fetched=client?download_body(client,&sink):ESP_FAIL;
     if (wifi_lease) pxa_esp_wifi_transfer_release();
     ESP_LOGI("PxaStore","Package transfer: bytes=%llu elapsed_ms=%llu feed_ms=%llu",
         (unsigned long long)sink.received,
@@ -297,7 +314,7 @@ static __attribute__((noinline)) pxa_status_t download_file_once(pxa_esp_store_j
     if(cancelled(job)) {status=PXA_STATUS_CANCELLED;goto done;}
     if(client) {
         int code=esp_http_client_get_status_code(client);
-        if(code && code!=200) {*retry=transient_http(code);goto done;}
+        if(code>0 && code!=200) {*retry=transient_http(code);goto done;}
     }
     if(sink.status!=PXA_STATUS_OK) {status=sink.status;goto done;}
     if(!client || fetched!=ESP_OK) {status=transport_failure(client,fetched,retry);goto done;}

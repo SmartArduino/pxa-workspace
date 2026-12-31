@@ -84,6 +84,9 @@ profile_version=$(<"$pxa_system_dir/VERSION")
 for target in ESP32S3 ESP32S31 ESP32P4 UNKNOWN; do
   reuse_flags=()
   if [[ $target == ESP32P4 || $target == ESP32S31 ]]; then reuse_flags=(-DPXA_ESP_HTTP_REUSE=1); fi
+build_and_run http_exchange \
+  "${adapter_includes[@]}" "$tests_dir/pxa_esp_http_exchange_test.c"
+
   build_and_run "net_backend_$target" "${reuse_flags[@]}" "-DCONFIG_IDF_TARGET_$target=1" -DCONFIG_SPIRAM=1 \
     "-DPXA_TEST_PROFILE_VERSION=\"$profile_version\"" "${adapter_includes[@]}" "$tests_dir/pxa_esp_net_backend_test.c" \
     "$component_dir/src/services/pxa_esp_wifi_transfer.c" -pthread \

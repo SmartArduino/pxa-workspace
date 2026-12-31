@@ -14,7 +14,7 @@ static unsigned critical_depth, task_count, notifications;
 static unsigned worker_notifications, worker_pending_notifications, worker_waits;
 static size_t allocation_count, live_allocations;
 static int fail_allocation, fail_queue_send, cancel_in_transport, fail_transport;
-static int skip_platform_transport, fail_profile_header;
+static int skip_platform_transport, fail_profile_header, cancel_in_body;
 static char mock_profile[101];
 static unsigned mock_profile_headers;
 static uint8_t queued[4];
@@ -97,12 +97,19 @@ int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack,
     return 0; // Exercise native socket worker allocation failure and rollback.
 }
 esp_transport_handle_t esp_transport_tcp_init(void) { return NULL; }
-esp_transport_handle_t esp_transport_ssl_init(void) { return NULL; }
+static bool socket_available;
+esp_transport_handle_t esp_transport_ssl_init(void) { return socket_available ? &socket_available : NULL; }
 void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t t,void (*attach)(void)) {(void)t;(void)attach;}
-int esp_transport_connect(esp_transport_handle_t t,const char *h,int p,int ms) {(void)t;(void)h;(void)p;(void)ms;return -1;}
+int esp_transport_connect(esp_transport_handle_t t,const char *h,int p,int ms) {(void)h;(void)p;(void)ms;return t?0:-1;}
 int esp_transport_write(esp_transport_handle_t t,const char *b,int n,int ms) {(void)t;(void)b;(void)n;(void)ms;return -1;}
-int esp_transport_poll_read(esp_transport_handle_t t,int ms) {(void)t;(void)ms;return -1;}
-int esp_transport_read(esp_transport_handle_t t,char *b,int n,int ms) {(void)t;(void)b;(void)n;(void)ms;return -1;}
+int esp_transport_poll_read(esp_transport_handle_t t,int ms) {(void)t;(void)ms;return 1;}
+static const int *socket_reads; /* Results in the terms of esp_transport_read(). */
+int esp_transport_read(esp_transport_handle_t t,char *b,int n,int ms) {
+    int amount=*socket_reads++;
+    (void)t;(void)ms;assert(amount<=n);
+    if(amount>0)memset(b,'x',(size_t)amount);
+    return amount;
+}
 int esp_transport_close(esp_transport_handle_t t) {(void)t;return 0;}
 int esp_transport_destroy(esp_transport_handle_t t) {(void)t;return 0;}
 
@@ -205,7 +212,6 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *n, 
 esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t c, const char *b, int n) {
     (void)c; (void)b; (void)n; return ESP_FAIL;
 }
-esp_err_t esp_http_client_perform(esp_http_client_handle_t c) { (void)c; return ESP_FAIL; }
 int esp_http_client_get_status_code(esp_http_client_handle_t c) { (void)c; return mock_status; }
 void esp_http_client_cleanup(esp_http_client_handle_t c) {
     assert(!critical_depth);
@@ -290,6 +296,15 @@ int esp_http_client_read(esp_http_client_handle_t c, char *s, int n) {
     if ((unsigned)n > mock_size - mock_offset) n = (int)(mock_size - mock_offset);
     for (int i = 0; i < n; ++i) s[i] = (char)((mock_offset + i) & 255);
     mock_offset += n;
+    if (n) {
+        esp_http_client_event_t event = {.client = c, .user_data = mock_client.user_data,
+            .event_id = HTTP_EVENT_ON_DATA, .data = s, .data_len = n};
+        (void)mock_client.event_handler(&event);
+        if (cancel_in_body) {
+            const pxa_esp_net_slot_t *slot = mock_client.user_data;
+            cancel_request(NULL, slot->operation);
+        }
+    }
     return n;
 }
 bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c) {
@@ -392,7 +407,7 @@ static void test_store_profile(pxa_net_backend_t *backend) {
                 pxa_net_response_t response;
                 assert(backend->start(NULL, &request, &operation) == PXA_STATUS_OK);
                 drain_worker();
-                assert(backend->poll(NULL, operation, &response) == PXA_STATUS_UNAVAILABLE);
+                assert(backend->poll(NULL, operation, &response) == PXA_STATUS_LIMIT_EXCEEDED);
             }
             assert(strcmp(mock_profile, official ? expected : "") == 0);
             assert(mock_profile_headers == (unsigned)(official && *expected));
@@ -579,6 +594,62 @@ static void test_stream(pxa_net_backend_t *b) {
 #include "pxa_esp_http_reuse_test.inc"
 #endif
 
+/* Requests of the older network ABIs, without a platform transport. */
+static void test_buffered_request(pxa_net_backend_t *backend) {
+    pxa_net_request_t request = {0};
+    pxa_net_response_t response = {0};
+    uint64_t operation;
+    size_t live = live_allocations;
+    skip_platform_transport = 1; mock_mode = 0; expected_rx_buffer = 512;
+    request.struct_size = sizeof(request); request.abi_minor = 1;
+    request.method = PXA_NET_METHOD_GET; request.timeout_ms = 1000;
+    request.url = (pxa_bytes_t){(const uint8_t *)"https://test.invalid", 20};
+    request.max_response_bytes = 8192;
+    mock_header_waits = 1;
+    assert(backend->start(NULL, &request, &operation) == PXA_STATUS_OK);
+    drain_worker();
+    assert(backend->poll(NULL, operation, &response) == PXA_STATUS_OK);
+    assert(response.status_code == 200 && response.body_length == 8192 && mock_offset == 8192);
+    assert(((pxa_esp_net_slot_t *)response.body_stream)->body[8191] == 255);
+    backend->close_body(NULL, response.body_stream);
+    /* The rest of a rejected or cancelled body is not read. */
+    request.max_response_bytes = 1000;
+    assert(backend->start(NULL, &request, &operation) == PXA_STATUS_OK);
+    drain_worker();
+    assert(backend->poll(NULL, operation, &response) == PXA_STATUS_LIMIT_EXCEEDED);
+    assert(mock_offset == 1024);
+    request.max_response_bytes = 8192;
+    cancel_in_body = 1;
+    assert(backend->start(NULL, &request, &operation) == PXA_STATUS_OK);
+    drain_worker(); cancel_in_body = 0;
+    assert(backend->poll(NULL, operation, &response) == PXA_STATUS_NOT_FOUND);
+    assert(mock_offset == 512 && live_allocations == live);
+    skip_platform_transport = 0;
+}
+
+static int32_t run_socket(const int *reads, unsigned *received) {
+    esp_socket_t *s = checked_calloc(1, sizeof(*s) + 512);
+    uint8_t bytes[256];
+    int32_t amount;
+    assert(s && pxa_socket_stream_init(&s->stream, s->storage, 512));
+    s->references = 2; s->tls = 1; esp_socket_workers = 1;
+    socket_available = true; socket_reads = reads;
+    esp_socket_worker(s);
+    socket_available = false; *received = 0;
+    while ((amount = pxa_socket_stream_io(&s->stream, 1, bytes, sizeof(bytes))) > 0)
+        *received += (unsigned)amount;
+    esp_socket_release(s);
+    return amount;
+}
+static void test_socket_end(void) {
+    unsigned received;
+    const int partial_record[] = {5, ERR_TCP_TRANSPORT_CONNECTION_TIMEOUT, 7,
+                                  ERR_TCP_TRANSPORT_CONNECTION_CLOSED_BY_FIN};
+    const int reset[] = {5, -2};
+    assert(run_socket(partial_record, &received) == 0 && received == 12);
+    assert(run_socket(reset, &received) == PXA_STATUS_IO_ERROR && received == 5);
+}
+
 int main(void) {
     assert(pxa_esp_wifi_transfer_acquire() && wifi_power == WIFI_PS_NONE);
     assert(pxa_esp_wifi_transfer_acquire());
@@ -656,6 +727,8 @@ int main(void) {
     test_http_connection_reuse(&backend);
 #endif
     test_store_profile(&backend);
+    test_buffered_request(&backend);
+    test_socket_end();
     pxa_socket_request_t socket_request = {0};
     socket_request.host = (pxa_bytes_t){(const uint8_t *)"test.invalid", 12};
     socket_request.port = 443; socket_request.tls = 1;

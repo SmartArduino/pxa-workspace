@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 
 #include "pxa/pxa_platform_net.h"
+#include "pxa_esp_http_exchange.h"
 #include "pxa_store_host_profile.h"
 
 static esp_err_t set_store_host_profile(esp_http_client_handle_t client,
@@ -38,6 +39,7 @@ static esp_err_t set_store_host_profile(esp_http_client_handle_t client,
 #define PXA_ESP_NET_CONTENT_TYPE_CAPACITY 97
 #define PXA_ESP_NET_MAX_HEADERS 8
 #define PXA_ESP_NET_WANTED_HEADER_BYTES 520
+#define PXA_ESP_NET_READ_BYTES 512
 #ifndef PXA_ESP_NET_TASK_PRIORITY
 #define PXA_ESP_NET_TASK_PRIORITY 3
 #endif
@@ -251,6 +253,7 @@ static esp_err_t http_event(esp_http_client_event_t *event) {
     }
     {
         size_t body_offset;
+        pxa_esp_http_exchange_yield(event);
         portENTER_CRITICAL(&g_net_lock);
         if (slot->cancelled) {
             portEXIT_CRITICAL(&g_net_lock);
@@ -304,6 +307,36 @@ static int http_tx_buffer_bytes(const pxa_esp_net_slot_t *slot) {
     return (int)(bytes < 512u ? 512u : bytes);
 }
 #include "pxa_esp_http.inc"
+
+static bool http_exchange_stopped(void *context) {
+    const pxa_esp_net_slot_t *slot = (const pxa_esp_net_slot_t *)context;
+    bool stopped;
+    portENTER_CRITICAL(&g_net_lock);
+    stopped = slot->cancelled || slot->result == PXA_STATUS_LIMIT_EXCEEDED;
+    portEXIT_CRITICAL(&g_net_lock);
+    return stopped;
+}
+
+static esp_err_t http_exchange(pxa_esp_net_slot_t *slot,
+                               esp_http_client_handle_t client) {
+    pxa_esp_http_exchange_t exchange = {
+        .request_body = slot->request_body,
+        .request_bytes = slot->request_body_size,
+        .scratch_bytes = PXA_ESP_NET_READ_BYTES,
+        .deadline_us = (int64_t)slot->deadline_us,
+        .idle_ms = slot->timeout_ms,
+        .head = slot->method == PXA_NET_METHOD_HEAD,
+        .stopped = http_exchange_stopped,
+        .context = slot,
+    };
+    esp_err_t error;
+    /* The worker stack has no room to spare next to a TLS handshake. */
+    exchange.scratch = heap_caps_malloc(PXA_ESP_NET_READ_BYTES, MALLOC_CAP_8BIT);
+    if (exchange.scratch == NULL) return ESP_ERR_NO_MEM;
+    error = pxa_esp_http_exchange(client, &exchange);
+    free(exchange.scratch);
+    return error;
+}
 
 static void net_worker(void *context) {
     pxa_esp_net_state_t *net = (pxa_esp_net_state_t *)context;
@@ -418,7 +451,7 @@ static void net_worker(void *context) {
             config.method = esp_method(slot->method);
             config.timeout_ms = (int)slot->timeout_ms;
             config.disable_auto_redirect = true;
-            config.buffer_size = 512;
+            config.buffer_size = PXA_ESP_NET_READ_BYTES;
             config.buffer_size_tx = http_tx_buffer_bytes(slot);
             config.event_handler = http_event;
             config.user_data = slot;
@@ -446,7 +479,7 @@ static void net_worker(void *context) {
                         client, (const char *)slot->request_body,
                         slot->request_body_size);
                 }
-                if (error == ESP_OK) error = esp_http_client_perform(client);
+                if (error == ESP_OK) error = http_exchange(slot, client);
                 status_code = esp_http_client_get_status_code(client);
                 esp_http_client_cleanup(client);
             }

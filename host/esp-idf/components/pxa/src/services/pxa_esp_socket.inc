@@ -60,15 +60,17 @@ static void esp_socket_worker(void *context) {
         goto done;
       if (ready) {
         int n = esp_transport_read(transport, (char *)data, (int)size, 100);
-        if (n < 0)
-          goto done;
-        if (!n) {
-          error = PXA_STATUS_OK;
+        /* 0 is a timeout: TLS can be readable without a complete record. */
+        if (n < 0) {
+          if (n == ERR_TCP_TRANSPORT_CONNECTION_CLOSED_BY_FIN)
+            error = PXA_STATUS_OK;
           goto done;
         }
-        pxa_http_ring_advance(&s->stream.receive, (size_t)n, 1);
-        if (s->notify)
-          s->notify(s->notify_context);
+        if (n > 0) {
+          pxa_http_ring_advance(&s->stream.receive, (size_t)n, 1);
+          if (s->notify)
+            s->notify(s->notify_context);
+        }
       }
     }
     vTaskDelay(pdMS_TO_TICKS(5));

@@ -7,6 +7,7 @@
 #include <fcntl.h>
 
 #define PXA_ESP_HTTP_STEP_BYTES 4096u
+#define PXA_ESP_HTTP_STEP_MS 50
 
 /* Older ESP-IDF clients do not expose the connected socket. */
 extern int esp_http_client_get_socket(esp_http_client_handle_t) __attribute__((weak));
@@ -23,6 +24,7 @@ typedef struct {
     pxa_http_stream_t stream;
     esp_http_client_handle_t client;
     uint64_t declared_length;
+    int64_t read_end_us;
     uint16_t response_status;
     uint8_t phase;
     uint8_t transfer_encoding;
@@ -55,6 +57,11 @@ static esp_err_t stream_http_event(esp_http_client_event_t *event) {
     pxa_esp_http_t *h = http_stream(slot);
     if (pxa_http_stream_state(&h->stream) & PXA_HTTP_STREAM_CLOSED)
         return ESP_FAIL;
+    /* A read waits again after every byte, so a slow sender could keep the
+     * worker for minutes. Past the step time, take only what has arrived. */
+    if (event->event_id == HTTP_EVENT_ON_DATA && h->phase == 3 &&
+        esp_timer_get_time() >= h->read_end_us)
+        pxa_esp_http_exchange_yield(event);
     if (event->event_id != HTTP_EVENT_ON_HEADER || !event->header_key ||
         !event->header_value)
         return ESP_OK;
@@ -261,7 +268,7 @@ static void stream_step(pxa_esp_net_state_t *net, pxa_esp_net_slot_t *slot) {
          * read must also yield so other exchanges and cancellation can run. */
         if (slot->method == PXA_NET_METHOD_GET && !s->upload_bytes &&
             strncasecmp(slot->url, "https://", 8) == 0) stream_bound_tls_read(h->client);
-        (void)esp_http_client_set_timeout_ms(h->client, 50);
+        (void)esp_http_client_set_timeout_ms(h->client, PXA_ESP_HTTP_STEP_MS);
         h->phase = 1;
     } else if (h->phase == 1) {
         available = pxa_http_ring_peek(&s->send, &block, 0);
@@ -293,7 +300,7 @@ static void stream_step(pxa_esp_net_state_t *net, pxa_esp_net_slot_t *slot) {
     } else if (h->phase == 2) {
     fetch_headers:;
         int64_t length = esp_http_client_fetch_headers(h->client);
-        (void)esp_http_client_set_timeout_ms(h->client, 50);
+        (void)esp_http_client_set_timeout_ms(h->client, PXA_ESP_HTTP_STEP_MS);
         amount = esp_http_client_get_status_code(h->client);
         if (amount >= 100 && amount <= 599)
             h->response_status = (uint16_t)amount;
@@ -341,6 +348,8 @@ static void stream_step(pxa_esp_net_state_t *net, pxa_esp_net_slot_t *slot) {
                 available = 1;
             } else if (available > s->max_body_bytes - s->received_bytes)
                 available = (size_t)(s->max_body_bytes - s->received_bytes);
+            h->read_end_us = esp_timer_get_time() + PXA_ESP_HTTP_STEP_MS * 1000;
+            (void)esp_http_client_set_timeout_ms(h->client, PXA_ESP_HTTP_STEP_MS);
             amount = esp_http_client_read(h->client, (char *)block, (int)available);
             if (amount > 0 && (size_t)amount <= available) {
                 if (s->received_bytes == s->max_body_bytes) {

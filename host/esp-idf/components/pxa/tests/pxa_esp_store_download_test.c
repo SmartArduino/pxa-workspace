@@ -24,7 +24,7 @@ static unsigned random_id,completions,deletes,confirmations,installs,transfers,r
 static bool approve=true,short_body,short_metadata,bad_metadata,low_space,reserve_fail,stale_record,cancel_prompt;
 static bool is_metadata,old_server;
 static bool interrupt_metadata_once,interrupt_body_once;
-static bool http_live;
+static bool http_live,transfer_rejected;
 static bool with_resources,reuse_resources,bad_resources,resource_commit_fail;
 static unsigned resource_commits,retained[4];
 static bool resource_request;
@@ -56,12 +56,45 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     assert(!http_live);http_live=true;http=*config;resource_request=strstr(config->url,"/resources/")!=NULL;
     assert(config->disable_auto_redirect);return &http;
 }
+/* Only a package transfer has an event handler. */
+static size_t transfer_offset;
+static unsigned metadata_silences,body_silences;
+static int http_status=200;
 esp_err_t esp_http_client_open(esp_http_client_handle_t c,int n) {
+    http_status=200;
+    if(http.event_handler) {
+        assert(wifi_power==(wifi_available?WIFI_PS_NONE:WIFI_PS_MAX_MODEM));
+        (void)c;assert(!n);++transfers;is_metadata=false;transfer_offset=0;
+        assert(strstr(http.url,"/download?expires="));return ESP_OK;
+    }
     (void)c;(void)n;assert(strstr(http.url,"/install-metadata?expires=") || (old_server && strstr(http.url,"/download?expires=")));++metadata_requests;is_metadata=true;read_offset=0;return ESP_OK;
 }
-int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {(void)c;return (int64_t)metadata_size;}
+int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
+    (void)c;
+    unsigned *silences=is_metadata?&metadata_silences:&body_silences;
+    if(*silences) {--*silences;http_status=-1;return -1;}
+    return (int64_t)(is_metadata?metadata_size:resource_request?resource_size:body_size);
+}
+esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t c,int n) {assert(c==&http && n>=0);return ESP_OK;}
+int esp_http_client_write(esp_http_client_handle_t c,const char *data,int n) {(void)c;(void)data;(void)n;assert(0);return -1;}
+static size_t transfer_size(void) {return (resource_request?resource_size:body_size)-(short_body?1:0);}
+bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c) {(void)c;return !short_body && transfer_offset==transfer_size();}
+static int read_transfer(char *out,int n) {
+    esp_http_client_event_t e={.client=&http,.user_data=http.user_data,.event_id=HTTP_EVENT_ON_DATA};
+    size_t got=transfer_size()-transfer_offset;
+    if(got>(size_t)n)got=(size_t)n;
+    if(!got)return short_body?-1:0;
+    if(interrupt_body_once && transfer_offset) {interrupt_body_once=false;return -1;}
+    e.data=(resource_request?resource_body:body)+transfer_offset;e.data_len=(int)got;
+    memcpy(out,e.data,got);transfer_offset+=got;
+    /* The client ignores this result. The transfer has to stop anyway. */
+    transfer_rejected=http.event_handler(&e)!=ESP_OK;
+    return (int)got;
+}
 int esp_http_client_read(esp_http_client_handle_t c,char *out,int n) {
-    (void)c;assert(is_metadata);
+    (void)c;
+    assert(http_live && !transfer_rejected);
+    if(!is_metadata)return read_transfer(out,n);
     size_t limit=metadata_size-(short_metadata?1:0),got=(size_t)n;
     if(interrupt_metadata_once && read_offset>=17) {
         interrupt_metadata_once=false;
@@ -71,28 +104,12 @@ int esp_http_client_read(esp_http_client_handle_t c,char *out,int n) {
     if(got>17)got=17;
     memcpy(out,(resource_request?resource_body:body)+read_offset,got);read_offset+=got;return (int)got;
 }
-esp_err_t esp_http_client_perform(esp_http_client_handle_t c) {
-    assert(wifi_power==(wifi_available?WIFI_PS_NONE:WIFI_PS_MAX_MODEM));
-    (void)c;++transfers;is_metadata=false;assert(strstr(http.url,"/download?expires="));
-    esp_http_client_event_t e={.user_data=http.user_data,.event_id=HTTP_EVENT_ON_DATA};
-    size_t remaining=(resource_request?resource_size:body_size)-(short_body?1:0),offset=0;
-    while(remaining) {
-        size_t n=remaining>4096?4096:remaining;e.data=(resource_request?resource_body:body)+offset;e.data_len=(int)n;
-        if(http.event_handler(&e)!=ESP_OK)return ESP_FAIL;
-        remaining-=n;offset+=n;
-        if(interrupt_body_once) {
-            interrupt_body_once=false;
-            return ESP_ERR_TIMEOUT;
-        }
-    }
-    return ESP_OK;
-}
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t c,const char *key,const char *value) {(void)c;assert(!strcmp(key,"Range") && !strcmp(value,"bytes=0-16663"));return ESP_OK;}
-int esp_http_client_get_status_code(esp_http_client_handle_t c) {(void)c;return old_server && is_metadata && strstr(http.url,"/install-metadata?")?404:200;}
+int esp_http_client_get_status_code(esp_http_client_handle_t c) {(void)c;return old_server && is_metadata && strstr(http.url,"/install-metadata?")?404:http_status;}
 esp_err_t esp_http_client_get_and_clear_last_tls_error(esp_http_client_handle_t c,int *error,int *flags) {
     (void)c;*error=0;*flags=0;return ESP_OK;
 }
-void esp_http_client_cleanup(esp_http_client_handle_t c) {(void)c;assert(http_live);http_live=false;}
+void esp_http_client_cleanup(esp_http_client_handle_t c) {(void)c;assert(http_live);http_live=false;transfer_rejected=false;}
 pxa_status_t pxa_esp_volumes_retain(uint64_t epoch) {assert(epoch==2 || epoch==3);++retained[epoch];return PXA_STATUS_OK;}
 pxa_status_t pxa_esp_volumes_release(uint64_t epoch) {assert((epoch==2 || epoch==3) && retained[epoch]);--retained[epoch];return PXA_STATUS_OK;}
 pxa_status_t pxa_esp_storage_volume_path(uint64_t epoch,char *out,size_t bytes) {
@@ -110,12 +127,15 @@ pxa_status_t pxa_esp_store_cache_path(uint64_t epoch,const char *name,char *out,
 struct pxa_host_container_stream {char *path;size_t expected,received;uint8_t digest[32];int has_digest,finished;mbedtls_md_context_t hash;};
 static unsigned stream_begins,stream_finishes,stream_closes;
 static bool stream_reject;
+static unsigned stream_failures; /* No memory: fails before it touches a file. */
 pxa_status_t pxa_posix_fs_remove_tree(const char *path) {
     if(!rmdir(path))return PXA_STATUS_OK;
     return errno==ENOENT?PXA_STATUS_NOT_FOUND:PXA_STATUS_IO_ERROR;
 }
 pxa_status_t pxa_host_container_stream_begin(const char *path,uint64_t bytes,const uint8_t *digest,pxa_host_container_stream_t **out) {
-    *out=NULL;assert(!mkdir(path,0700));
+    *out=NULL;
+    if(stream_failures) {++stream_failures;return PXA_STATUS_RESOURCE_LIMIT;}
+    assert(!mkdir(path,0700));
     pxa_host_container_stream_t *s=calloc(1,sizeof(*s));assert(s);
     s->path=strdup(path);s->expected=bytes;s->has_digest=digest!=NULL;if(digest)memcpy(s->digest,digest,32);
     mbedtls_md_init(&s->hash);assert(!mbedtls_md_setup(&s->hash,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),0));
@@ -270,6 +290,14 @@ int main(void) {
     assert(confirmations==approvals_before+1 && installs==installs_before+1);
     value=job(0);short_body=true;pxa_esp_store_worker(&value);short_body=false;
     assert(value.status!=PXA_STATUS_OK && !exists(&value) && stream_finishes==2);
+    /* The connection closes before any header, once for each request. */
+    value=job(0);metadata_silences=body_silences=1;metadata_before=metadata_requests;transfer_before=transfers;
+    pxa_esp_store_worker(&value);
+    assert(value.status==PXA_STATUS_OK && !metadata_silences && !body_silences);
+    assert(metadata_requests==metadata_before+2 && transfers==transfer_before+2);
+    /* An old EEXIST must not turn another failure into eight more attempts. */
+    value=job(0);stream_failures=1;errno=EEXIST;pxa_esp_store_worker(&value);
+    assert(value.status==PXA_STATUS_RESOURCE_LIMIT && stream_failures==2 && !exists(&value));stream_failures=0;
     value=job(0);value.digest[0]^=1;pxa_esp_store_worker(&value);assert(value.status==PXA_STATUS_DENIED && !exists(&value));
     value=job(0);stream_reject=true;transfer_before=transfers;
     pxa_esp_store_worker(&value);stream_reject=false;
