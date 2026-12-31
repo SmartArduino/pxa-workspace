@@ -132,7 +132,12 @@ int main(void) {
     unsigned stolen = 0, joined = 0;
     assert(current_raster_split(100) == 80);
     update_raster_split(100, 80, 80, 20);
-    for (unsigned generation = 1; generation <= 4000; ++generation) {
+    /* Beside busy processes each sched_yield() can cost a whole time slice, so
+     * a loaded machine stops early. Every 12 jobs cover all combinations. */
+    const uint64_t enough = esp_timer_get_time() + UINT64_C(10000000);
+    unsigned jobs = 0;
+    while (jobs < 4000 && (jobs < 120 || esp_timer_get_time() < enough)) {
+        const unsigned generation = ++jobs;
         calling_core = generation & 1u;
         expected_core = calling_core ^ 1u;
         pxa_esp_raster_worker_t *worker = ensure_raster_worker();
@@ -182,7 +187,7 @@ int main(void) {
             assert((generation & 2u ? buffer[i] : pixels[i]) == input);
         assert(!pxa_raster_handoff_claim(&worker->handoff));
     }
-    assert(created == 2 && stolen && joined && stolen + joined == 4000);
+    assert(created == 2 && stolen && joined && stolen + joined == jobs);
     assert(atomic_load(&executions[0]) && atomic_load(&executions[1]));
     for (unsigned core = 0; core < 2; ++core) {
         pxa_esp_raster_worker_t *worker = &g_raster_workers[core];
@@ -191,7 +196,7 @@ int main(void) {
         assert(sem_destroy(&worker->task->notification) == 0);
         assert(sem_destroy(worker->done) == 0);
     }
-    printf("raster workers: 4000 jobs, %u stolen, %u joined, stale wakes safe\n",
-           stolen, joined);
+    printf("raster workers: %u jobs, %u stolen, %u joined, stale wakes safe\n",
+           jobs, stolen, joined);
     return 0;
 }

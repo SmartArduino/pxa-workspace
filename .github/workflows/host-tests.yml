@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             clang cmake ninja-build pkg-config \
-            libcjson-dev liblz4-dev libmbedtls-dev libssl-dev
+            libcjson-dev libfreetype-dev liblz4-dev libmbedtls-dev libsdl2-dev libssl-dev
 
       - name: Install Python packages
         run: >
@@ -43,4 +43,4 @@ jobs:
         run: python tools/fetch_test_components.py
 
       - name: Run host tests
-        run: python tools/run_host_tests.py --jobs 4
+        run: python tools/run_host_tests.py

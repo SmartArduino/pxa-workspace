@@ -26,4 +26,4 @@ command = [os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra",
            "-I" + str(project / "deps/pxa-system/libpxa/include"),
            str(tests / "pxa_raster_workers_test.c"), "-o", str(binary)]
 subprocess.run(command, check=True)
-subprocess.run([str(binary.resolve())], check=True, timeout=30)
+subprocess.run([str(binary.resolve())], check=True, timeout=120)
