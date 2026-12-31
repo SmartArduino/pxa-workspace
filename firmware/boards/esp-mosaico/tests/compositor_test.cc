@@ -1427,6 +1427,17 @@ void TestPremultipliedArgb() {
             &area, reinterpret_cast<uint8_t*>(&pixel));
         assert(pixel == __builtin_bswap16(colors.second));
     }
+    // White over white: a channel must not carry into its neighbour.
+    for (uint32_t alpha = 1; alpha < 256; ++alpha) {
+        std::vector<uint32_t> source(480 * 480, alpha * 0x01010101u);
+        PrepareFrame(source.data(), 480, 480, 1920,
+                      PXA_SURFACE_FORMAT_ARGB8888_PREMULTIPLIED);
+        uint16_t pixel = 0xffff;
+        (void)mosaico_pxa_surface::ComposeFlushArea(
+            &area, reinterpret_cast<uint8_t*>(&pixel));
+        pixel = __builtin_bswap16(pixel);
+        assert((pixel >> 11) >= 30 && ((pixel >> 5) & 63) >= 62 && (pixel & 31) >= 30);
+    }
 }
 
 void TestOverlaysOutsideGame() {

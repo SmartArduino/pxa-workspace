@@ -77,6 +77,10 @@ uint64_t g_last_direct_frame_id = 0;
 const std::atomic<uint32_t>* g_frame_done_us_low = nullptr;
 lv_area_t g_last_present_area = {};
 bool g_has_last_present_area = false;
+/* Four strips around the Surface for each of the two alpha planes. */
+constexpr uint8_t kMaxExposedAreas = 8;
+lv_area_t g_exposed_areas[kMaxExposedAreas] = {};
+uint8_t g_exposed_count = 0;
 
 int64_t g_compose_report_started_us = 0;
 uint32_t g_compose_frames = 0;
@@ -95,6 +99,12 @@ uint32_t g_direct_compose_max_us = 0;
 uint64_t g_direct_wait_total_us = 0;
 uint32_t g_direct_wait_max_us = 0;
 uint32_t g_direct_timeouts = 0;
+
+/* The state that asked for this pass has not been applied yet, and no other
+ * frame may follow: look again instead of sleeping. */
+void RetryPresenter() {
+    if (g_presenter_task != nullptr) xTaskNotifyGive(g_presenter_task);
+}
 
 bool AreasEqual(const lv_area_t& lhs, const lv_area_t& rhs) {
     return lhs.x1 == rhs.x1 && lhs.y1 == rhs.y1 && lhs.x2 == rhs.x2 &&
@@ -297,6 +307,56 @@ void ComposeRgb565(const pxa_esp_surface_frame_t& frame, uint8_t* pixels) {
     }
 }
 
+bool InOpaqueRegion(const pxa_esp_surface_frame_t& frame, int32_t x,
+                    int32_t y) {
+    for (uint8_t index = 0; index < frame.opaque_ui_region_count; ++index) {
+        const auto& rect = frame.opaque_ui_regions[index];
+        if (x >= rect.x && x < static_cast<int32_t>(rect.x) + rect.width &&
+            y >= rect.y && y < static_cast<int32_t>(rect.y) + rect.height)
+            return true;
+    }
+    return false;
+}
+
+/* Source-over for a translucent Surface. LVGL redraws everything below it in
+ * the same refresh, because ComposeFrame reports the area as exposed. */
+void ComposeArgb8888(const pxa_esp_surface_frame_t& frame, uint8_t* pixels) {
+    if (pixels == nullptr || frame.pixels == nullptr || !frame.visible) return;
+    const SurfaceGeometry geometry = ResolveGeometry(
+        frame.width, frame.height, frame.x, frame.y);
+    const int32_t left = std::max<int32_t>(geometry.origin_x, 0);
+    const int32_t right = std::min<int32_t>(
+        geometry.origin_x + geometry.width, KORVO_DISPLAY_WIDTH);
+    const int32_t top = std::max<int32_t>(geometry.origin_y, 0);
+    const int32_t bottom = std::min<int32_t>(
+        geometry.origin_y + geometry.height, KORVO_DISPLAY_HEIGHT);
+    for (int32_t y = top; y < bottom; ++y) {
+        const int32_t source_y = (y - geometry.origin_y) / geometry.scale;
+        const uint8_t* const source =
+            frame.pixels + static_cast<size_t>(source_y) * frame.stride_bytes;
+        auto* const destination = reinterpret_cast<uint16_t*>(pixels) +
+            static_cast<size_t>(y) * KORVO_DISPLAY_WIDTH;
+        for (int32_t x = left; x < right;) {
+            const int32_t offset = x - geometry.origin_x;
+            const int32_t source_x = offset / geometry.scale;
+            const int32_t end = std::min<int32_t>(
+                right, x + geometry.scale - offset % geometry.scale);
+            uint32_t argb;
+            std::memcpy(&argb, source + static_cast<size_t>(source_x) *
+                                            sizeof(argb), sizeof(argb));
+            if ((argb >> 24) == 0 ||
+                (frame.opaque_ui_region_count != 0 &&
+                 InOpaqueRegion(frame, source_x, source_y))) {
+                x = end;
+                continue;
+            }
+            for (; x < end; ++x)
+                destination[x] = pxa_esp_surface_blend_premultiplied_pixel(
+                    destination[x], argb);
+        }
+    }
+}
+
 bool TryPpaScaleToBuffer(const pxa_esp_surface_frame_t& frame,
                          uint8_t* target) {
     if (g_ppa_client == nullptr || target == nullptr ||
@@ -317,6 +377,11 @@ bool TryPpaScaleToBuffer(const pxa_esp_surface_frame_t& frame,
     if (geometry.origin_x < 0 || geometry.origin_y < 0 ||
         geometry.origin_x + geometry.width > KORVO_DISPLAY_WIDTH ||
         geometry.origin_y + geometry.height > KORVO_DISPLAY_HEIGHT)
+        return false;
+    /* SRM invalidates complete output rows, not only its block. Beside a
+     * narrower Surface those rows hold pixels LVGL has just drawn and which
+     * are still in the cache. */
+    if (geometry.origin_x != 0 || geometry.width != KORVO_DISPLAY_WIDTH)
         return false;
     const ppa_srm_oper_config_t config = {
         .in = {.buffer = const_cast<uint8_t*>(frame.pixels),
@@ -649,6 +714,64 @@ uint32_t BlendSystemAlphaPlane(const pxa_esp_surface_frame_t& frame,
         plane.alpha_stride_bytes, plane.x, plane.y, plane.opacity);
 }
 
+void AddExposedArea(int32_t x1, int32_t y1, int32_t x2, int32_t y2) {
+    if (x1 > x2 || y1 > y2 || g_exposed_count >= kMaxExposedAreas) return;
+    g_exposed_areas[g_exposed_count++] = {
+        static_cast<lv_coord_t>(x1), static_cast<lv_coord_t>(y1),
+        static_cast<lv_coord_t>(x2), static_cast<lv_coord_t>(y2)};
+}
+
+/* Record where a translucent plane covers pixels the Surface does not
+ * replace: the four strips around an opaque Surface, or the whole plane. */
+void AddExposedPlane(const pxa_esp_surface_ui_alpha_plane_t& plane,
+                     const lv_area_t& surface, bool surface_covers) {
+    if (!plane.visible || plane.opacity == 0 || plane.pixels == nullptr ||
+        plane.alpha == nullptr)
+        return;
+    const int32_t x1 = std::max<int32_t>(plane.x, 0);
+    const int32_t y1 = std::max<int32_t>(plane.y, 0);
+    const int32_t x2 = std::min<int32_t>(
+        plane.x + static_cast<int32_t>(plane.width), KORVO_DISPLAY_WIDTH) - 1;
+    const int32_t y2 = std::min<int32_t>(
+        plane.y + static_cast<int32_t>(plane.height), KORVO_DISPLAY_HEIGHT) - 1;
+    if (!surface_covers || surface.x1 > x2 || surface.x2 < x1 ||
+        surface.y1 > y2 || surface.y2 < y1) {
+        AddExposedArea(x1, y1, x2, y2);
+        return;
+    }
+    const int32_t middle_y1 = std::max<int32_t>(y1, surface.y1);
+    const int32_t middle_y2 = std::min<int32_t>(y2, surface.y2);
+    AddExposedArea(x1, y1, x2, surface.y1 - 1);
+    AddExposedArea(x1, surface.y2 + 1, x2, y2);
+    AddExposedArea(x1, middle_y1, std::min<int32_t>(x2, surface.x1 - 1),
+                   middle_y2);
+    AddExposedArea(std::max<int32_t>(x1, surface.x2 + 1), middle_y1, x2,
+                   middle_y2);
+}
+
+void RecordExposedAreas(const pxa_esp_surface_frame_t& frame) {
+    const SurfaceGeometry geometry = ResolveGeometry(
+        frame.width, frame.height, frame.x, frame.y);
+    const lv_area_t surface = {
+        static_cast<lv_coord_t>(std::max<int32_t>(geometry.origin_x, 0)),
+        static_cast<lv_coord_t>(std::max<int32_t>(geometry.origin_y, 0)),
+        static_cast<lv_coord_t>(std::min<int32_t>(
+            geometry.origin_x + geometry.width, KORVO_DISPLAY_WIDTH) - 1),
+        static_cast<lv_coord_t>(std::min<int32_t>(
+            geometry.origin_y + geometry.height, KORVO_DISPLAY_HEIGHT) - 1)};
+    const bool visible = surface.x1 <= surface.x2 && surface.y1 <= surface.y2;
+    const bool translucent =
+        frame.format == PXA_SURFACE_FORMAT_ARGB8888_PREMULTIPLIED;
+    if (translucent)
+        AddExposedArea(surface.x1, surface.y1, surface.x2, surface.y2);
+    /* An opaque UI region keeps the LVGL pixels inside the Surface. */
+    const bool covers =
+        visible && !translucent && frame.opaque_ui_region_count == 0;
+    if (!frame.suppress_guest_alpha)
+        AddExposedPlane(frame.ui_alpha_plane, surface, covers);
+    AddExposedPlane(frame.system_alpha_plane, surface, covers);
+}
+
 void ComposeFullFrame(const pxa_esp_surface_frame_t& frame, uint8_t* target) {
     if (!TryPpaScaleToBuffer(frame, target)) ComposeRgb565(frame, target);
     if (!frame.suppress_guest_alpha && !TryPpaBlendUi(frame, target))
@@ -821,12 +944,15 @@ bool EnterDirectScanout() {
 
 void ExitDirectScanout() {
     if (!g_direct_active) return;
-    if (!lvgl_port_lock(kLockTimeoutMs)) return;
+    if (!lvgl_port_lock(kLockTimeoutMs)) {
+        RetryPresenter();
+        return;
+    }
     uint32_t wait_us = 0;
     if (!CompletePendingDirectSubmission(&wait_us)) {
         lvgl_port_unlock();
         ESP_LOGW(kTag, "Keeping direct scanout after completion timeout");
-        if (g_presenter_task != nullptr) xTaskNotifyGive(g_presenter_task);
+        RetryPresenter();
         return;
     }
     if (g_transition_callback != nullptr && g_direct_has_displayed_buffer) {
@@ -846,7 +972,10 @@ void ExitDirectScanout() {
 }
 
 void InvalidatePresentArea() {
-    if (!lvgl_port_lock(kLockTimeoutMs)) return;
+    if (!lvgl_port_lock(kLockTimeoutMs)) {
+        RetryPresenter();
+        return;
+    }
     lv_obj_t* screen = lv_display_get_screen_active(g_display);
     lv_area_t area;
     if (screen != nullptr && ResolvePresentArea(&area)) {
@@ -1075,8 +1204,15 @@ bool SnapshotDisplayedFrame(uint16_t* pixels, size_t pixel_count,
     return true;
 }
 
+size_t ExposedAreas(const lv_area_t** areas) {
+    if (areas != nullptr) *areas = g_exposed_areas;
+    return g_exposed_count;
+}
+
 ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
     if (pixels == nullptr || g_direct_active) return {};
+    /* This refresh has redrawn the areas of the previous composition. */
+    g_exposed_count = 0;
     pxa_esp_surface_frame_t frame;
     if (!pxa_esp_surface_acquire_latest_for_composition(&frame)) return {};
     const int64_t started_us = esp_timer_get_time();
@@ -1084,11 +1220,15 @@ ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
     bool ui_used_ppa = false;
     uint32_t ui_pixels = 0;
     uint32_t ui_duration_us = 0;
-    if (frame.format == PXA_SURFACE_FORMAT_RGB565 && frame.visible) {
+    const bool translucent =
+        frame.format == PXA_SURFACE_FORMAT_ARGB8888_PREMULTIPLIED;
+    const bool drawable = frame.visible &&
+        (frame.format == PXA_SURFACE_FORMAT_RGB565 || translucent);
+    if (drawable) {
         // Letterboxed movies own complete rows. Leave the LVGL top/bottom
         // bars intact and never draw across a trusted opaque rectangle.
         const auto geom = ResolveGeometry(frame.width, frame.height, frame.x, frame.y);
-        if (frame.native_draw && !frame.opaque_ui_region_count &&
+        if (!translucent && frame.native_draw && !frame.opaque_ui_region_count &&
             geom.scale == 1 && geom.origin_x == 0 && frame.width == KORVO_DISPLAY_WIDTH &&
             geom.origin_y >= 0 && geom.origin_y + frame.height <= KORVO_DISPLAY_HEIGHT) {
             const size_t stride = KORVO_DISPLAY_WIDTH * sizeof(uint16_t);
@@ -1103,8 +1243,10 @@ ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
                 return {};
             }
             used_ppa = TryPpaScaleToBuffer(frame, pixels);
-            if (!used_ppa) ComposeRgb565(frame, pixels);
+            if (translucent) ComposeArgb8888(frame, pixels);
+            else if (!used_ppa) ComposeRgb565(frame, pixels);
         }
+        RecordExposedAreas(frame);
         const int64_t ui_started_us = esp_timer_get_time();
         if (!frame.suppress_guest_alpha) {
             ui_used_ppa = TryPpaBlendUi(frame, pixels);
@@ -1119,7 +1261,7 @@ ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
     }
     const uint32_t duration_us =
         static_cast<uint32_t>(esp_timer_get_time() - started_us);
-    if (frame.format == PXA_SURFACE_FORMAT_RGB565 && frame.visible) {
+    if (drawable) {
         const int64_t now_us = esp_timer_get_time();
         if (g_compose_report_started_us == 0)
             g_compose_report_started_us = now_us;
@@ -1166,8 +1308,7 @@ ComposedFrameInfo ComposeFrame(uint8_t* pixels) {
         }
     }
     const ComposedFrameInfo result{frame.frame_id, frame.input_timestamp_us,
-                                   frame.raster_ready_tick_us,
-                                   frame.format == PXA_SURFACE_FORMAT_RGB565 && frame.visible};
+                                   frame.raster_ready_tick_us, drawable};
     pxa_esp_surface_release_frame(frame.lease);
     return result;
 }

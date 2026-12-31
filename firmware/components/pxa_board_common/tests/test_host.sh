@@ -21,3 +21,11 @@ core="$project_dir/deps/pxa-system/system/core"
     -I"$project_dir/host/esp-idf/components/pxa/include" \
     "$tests_dir/lvgl_surface_test.cc" -o "$test_build/lvgl_surface_test"
 "$test_build/lvgl_surface_test"
+
+"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -ffunction-sections -Wl,--gc-sections \
+    -I"$tests_dir/../include" -I"$project_dir/host/esp-idf/components/pxa/include" \
+    -I"$project_dir/deps/pxa-system/libpxa/include" \
+    "$tests_dir/premultiplied_blend_test.cc" -o "$test_build/premultiplied_blend_test"
+"$test_build/premultiplied_blend_test"

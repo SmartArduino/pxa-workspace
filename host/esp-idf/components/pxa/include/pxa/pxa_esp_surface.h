@@ -51,6 +51,29 @@ static inline uint16_t pxa_esp_surface_blend_alpha_pixel(
     return (uint16_t)((red << 11) | (green << 5) | blue);
 }
 
+/* Source-over for one PXA_SURFACE_FORMAT_ARGB8888_PREMULTIPLIED pixel. The
+ * source is truncated to RGB565 and the retained destination is rounded, so
+ * their sum can be one more than a channel holds: it must not carry into the
+ * next one. The clamp also covers colors that exceed their own alpha. */
+static inline uint16_t pxa_esp_surface_blend_premultiplied_pixel(
+    uint16_t destination, uint32_t argb) {
+    const uint32_t alpha = argb >> 24;
+    const uint32_t foreground = ((argb >> 8) & 0xf800u) |
+        ((argb >> 5) & 0x07e0u) | ((argb >> 3) & 0x001fu);
+    if (alpha == 0) return destination;
+    if (alpha == 255) return (uint16_t)foreground;
+    const uint32_t inverse = 255u - alpha;
+    const uint32_t red = (foreground >> 11) +
+        (((destination >> 11) * inverse + 128u) >> 8);
+    const uint32_t green = ((foreground >> 5) & 0x3fu) +
+        ((((destination >> 5) & 0x3fu) * inverse + 128u) >> 8);
+    const uint32_t blue = (foreground & 0x1fu) +
+        (((destination & 0x1fu) * inverse + 128u) >> 8);
+    return (uint16_t)(((red < 31u ? red : 31u) << 11) |
+                      ((green < 63u ? green : 63u) << 5) |
+                      (blue < 31u ? blue : 31u));
+}
+
 /* A provider is called after a Surface frame lease is acquired. Its plane must
  * remain immutable until pxa_esp_surface_release_frame() for that lease. */
 typedef bool (*pxa_esp_surface_ui_alpha_provider_fn)(

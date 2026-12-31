@@ -841,6 +841,17 @@ void Esp32S31Korvo1Hardware::OnDisplayEvent(lv_event_t* event) {
             if (lv_obj_t* screen = lv_display_get_screen_active(hardware->display_))
                 lv_obj_invalidate_area(screen, &kPerformanceOverlay);
         }
+        const lv_area_t* exposed = nullptr;
+        if (const size_t count = korvo_pxa_surface::ExposedAreas(&exposed)) {
+            // LVGL applies pending layouts right after this event. Do it now,
+            // to know whether this refresh is going to compose a frame.
+            lv_obj_update_layout(lv_display_get_screen_active(hardware->display_));
+            lv_obj_update_layout(lv_display_get_layer_top(hardware->display_));
+            lv_obj_update_layout(lv_display_get_layer_sys(hardware->display_));
+            if (hardware->display_->inv_p != 0)
+                for (size_t i = 0; i < count; ++i)
+                    (void)lv_inv_area(hardware->display_, &exposed[i]);
+        }
     } else if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
         hardware->PrepareFrame();
         hardware->render_started_us_ = esp_timer_get_time();
@@ -891,7 +902,6 @@ void Esp32S31Korvo1Hardware::AlignAfterDirectScanout(
         displayed_buffer == nullptr)
         return;
 
-    lv_draw_buf_t* const active = lv_display_get_buf_active(display_);
     lv_draw_buf_t* next = nullptr;
     for (auto& draw_buffer : draw_buffers_) {
         if (draw_buffer.data == next_buffer) {
@@ -899,14 +909,14 @@ void Esp32S31Korvo1Hardware::AlignAfterDirectScanout(
             break;
         }
     }
-    if (active == nullptr || next == nullptr) {
+    if (next == nullptr) {
         ESP_LOGE(kTag, "Cannot align LVGL after direct scanout");
         return;
     }
-    if (active != next) {
-        std::swap(active->data, next->data);
-        std::swap(active->unaligned_data, next->unaligned_data);
-    }
+    // Select the buffer. Exchanging the pixels of two of the three buffers
+    // would reverse their order, and a later frame could then be drawn into
+    // the one the panel is still reading.
+    display_->buf_act = next;
     latest_frame_buffer_ = displayed_buffer;
     frame_switch_pending_ = false;
     pending_composed_frame_id_ = 0;

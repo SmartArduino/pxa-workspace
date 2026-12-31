@@ -23,6 +23,9 @@
 
 static const char *TAG = "WatcherTouch";
 
+/* A report has at most 64 bytes, so a few 32-byte reads empty it. */
+#define HDP_REMAIN_MAX_PASSES 8
+
 // State the stock driver keeps local to a single read call, which makes the
 // lift indistinguishable from a "no new report" sample. Persist it and expose
 // it so the board can hold a press through empty samples and only release on
@@ -382,7 +385,7 @@ static esp_err_t read_tp_status_length(esp_lcd_touch_handle_t tp, tp_status_t *t
 
 static esp_err_t read_tp_hdp(esp_lcd_touch_handle_t tp, tp_status_t *tp_status, tp_touch_t *touch)
 {
-    uint8_t sample_data[4 + (10 * 6)]; // 4 Bytes Header + 10 Finger * 6 Bytes
+    uint8_t sample_data[4 + (10 * 6)] = {0}; // 4 Bytes Header + 10 Finger * 6 Bytes
     uint8_t i, offset;
     uint8_t check_id;
 
@@ -480,12 +483,22 @@ static esp_err_t Read_HDP_REMAIN_DATA(esp_lcd_touch_handle_t tp, tp_hdp_status_t
 {
     uint8_t sample_data[32];
 
+    /* The length comes from the controller, and a disturbed bus can return
+     * anything. What does not fit is reported again by the next status. */
+    size_t read_len = tp_hdp_status->next_packet_len;
+    if (read_len == 0) {
+        return ESP_OK;
+    }
+    if (read_len > sizeof(sample_data)) {
+        read_len = sizeof(sample_data);
+    }
+
     sample_data[0] = 0x00;
     sample_data[1] = 0x03;
 
     i2c_write(&sample_data[0], 2);
     esp_rom_delay_us(200);
-    i2c_read(&sample_data[0], tp_hdp_status->next_packet_len);
+    i2c_read(&sample_data[0], read_len);
     esp_rom_delay_us(200);
     return ESP_OK;
 }
@@ -545,17 +558,23 @@ static esp_err_t tp_read_data(esp_lcd_touch_handle_t tp, tp_touch_t *touch)
         /* Read HDP */
         ESP_RETURN_ON_ERROR(read_tp_hdp(tp, &tp_status, touch), TAG, "Read hdp failed");
 
-hdp_done_check:
-        /* Read HDP Status */
-        ESP_RETURN_ON_ERROR(read_tp_hdp_status(tp, &tp_hdp_status), TAG, "Read hdp status failed");
+        for (int pass = 0;; ++pass) {
+            /* Read HDP Status */
+            ESP_RETURN_ON_ERROR(read_tp_hdp_status(tp, &tp_hdp_status), TAG, "Read hdp status failed");
 
-        if (tp_hdp_status.status == 0x82) {
-            /* Clear INT */
-            ESP_RETURN_ON_ERROR(write_tp_clear_int_cmd(tp), TAG, "Write clear int cmd failed");
-        } else if (tp_hdp_status.status == 0x00) {
+            if (tp_hdp_status.status == 0x82 ||
+                (tp_hdp_status.status == 0x00 && pass == HDP_REMAIN_MAX_PASSES)) {
+                /* Clear INT. A controller which never finishes the report is
+                 * acknowledged as well, so the UI task can continue and the
+                 * next interrupt starts a new report. */
+                ESP_RETURN_ON_ERROR(write_tp_clear_int_cmd(tp), TAG, "Write clear int cmd failed");
+                break;
+            }
+            if (tp_hdp_status.status != 0x00) {
+                break;
+            }
             /* Read HDP Remain Data */
             ESP_RETURN_ON_ERROR(Read_HDP_REMAIN_DATA(tp, &tp_hdp_status), TAG, "Read hdp remain data failed");
-            goto hdp_done_check;
         }
     } else if (tp_status.status_high.cpu_run && tp_status.status_low.aux) {
         ESP_RETURN_ON_ERROR(write_tp_clear_int_cmd(tp), TAG, "Write clear int cmd failed");

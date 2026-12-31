@@ -24,4 +24,15 @@ trap 'rm -rf -- "$test_build"' EXIT
     -o "$test_build/navigation_key_test"
 "$test_build/navigation_key_test"
 
+project_dir=$(cd "$tests_dir/../../../.." && pwd)
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -Wno-missing-field-initializers \
+    -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+    -ffunction-sections -Wl,--gc-sections \
+    -I"$tests_dir/surface_stubs" -I"$tests_dir/../include" \
+    -I"$project_dir/firmware/components/pxa_board_common/include" \
+    -I"$project_dir/host/esp-idf/components/pxa/include" \
+    -I"$project_dir/deps/pxa-system/libpxa/include" \
+    "$tests_dir/pxa_surface_test.cc" -o "$test_build/pxa_surface_test"
+"$test_build/pxa_surface_test"
+
 python3 "$tests_dir/test_ui_linker_layout.py"

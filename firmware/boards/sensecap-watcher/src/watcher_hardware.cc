@@ -1448,7 +1448,12 @@ void SensecapWatcherHardware::AdjustVolume(int delta) {
     if (pxa_host_captures_volume_keys()) {
         const pxa_host_key_t key =
             delta > 0 ? PXA_HOST_KEY_VOLUME_UP : PXA_HOST_KEY_VOLUME_DOWN;
-        if (pxa_host_post_key(key)) return;
+        if (pxa_host_post_key(key)) {
+            // One detent is a complete press: the knob has no release of its own.
+            (void)pxa_host_post_key(delta > 0 ? PXA_HOST_KEY_VOLUME_UP_RELEASED
+                                              : PXA_HOST_KEY_VOLUME_DOWN_RELEASED);
+            return;
+        }
     }
     const int target = std::min(100, std::max(0, audio_.volume() + delta));
     SetVolume(static_cast<uint8_t>(target));

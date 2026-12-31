@@ -399,7 +399,10 @@ static void BlendArgbRow(const uint8_t* source, uint16_t* output,
                     const uint32_t green = ((color >> 5) & 63u) +
                         ((((bg >> 5) & 63u) * inverse + 128u) >> 8);
                     const uint32_t blue = (color & 31u) + (((bg & 31u) * inverse + 128u) >> 8);
-                    output[i] = PixelOrder565<Panel>((red << 11) | (green << 5) | blue);
+                    // Rounding can add up to one more than the channel holds.
+                    output[i] = PixelOrder565<Panel>(
+                        (std::min<uint32_t>(red, 31u) << 11) |
+                        (std::min<uint32_t>(green, 63u) << 5) | std::min<uint32_t>(blue, 31u));
                 }
             }
         }

@@ -89,34 +89,6 @@ void SwapRgb565Pixels(const uint8_t* source, uint16_t* destination, size_t count
     }
 }
 
-// Mirrors the pai-touch tile worker: the trusted alpha overlay carries
-// premultiplied RGB565 plus an A8 coverage plane.
-uint16_t BlendSerializedAlpha(uint16_t destination, uint32_t argb) {
-    const uint8_t alpha = static_cast<uint8_t>(argb >> 24);
-    if (alpha == 0) return destination;
-    const uint16_t source = static_cast<uint16_t>(
-        ((argb >> 8) & 0xf800u) | ((argb >> 5) & 0x07e0u) |
-        ((argb >> 3) & 0x001fu));
-    if (alpha == 255) return source;
-    // Use independent 16-bit lanes for red and blue before multiplying:
-    // red's discarded fractional bits must not leak into blue.
-    const uint32_t inverse = 255u - alpha;
-    const uint32_t red_blue_lanes = (destination >> 11) |
-        (static_cast<uint32_t>(destination & 0x001fu) << 16);
-    const uint32_t retained_red_blue_lanes = red_blue_lanes * inverse;
-    const uint16_t retained_red = static_cast<uint16_t>(
-        ((retained_red_blue_lanes + 128u) >> 8) & 0x001fu);
-    const uint16_t retained_blue = static_cast<uint16_t>(
-        ((retained_red_blue_lanes >> 16) + 128u) >> 8) & 0x001fu;
-    const uint16_t retained_green = static_cast<uint16_t>(
-        ((static_cast<uint32_t>(destination & 0x07e0u) * inverse +
-          (128u << 5)) >> 8) >> 5);
-    return static_cast<uint16_t>(
-        (((source >> 11) + retained_red) << 11) |
-        ((((source >> 5) & 0x003fu) + retained_green) << 5) |
-        ((source & 0x001fu) + retained_blue));
-}
-
 // A Surface smaller than the panel is presented at the largest exact 1x/2x/4x
 // factor that fits and is centered unless the Guest placed it explicitly; the
 // panel's safe area is the inscribed square of the round display, so a
@@ -385,7 +357,7 @@ void CompositePixels(const pxa_esp_surface_frame_t& frame,
                     } else {
                         uint32_t argb;
                         std::memcpy(&argb, pixel, sizeof(argb));
-                        value = BlendSerializedAlpha(value, argb);
+                        value = pxa_esp_surface_blend_premultiplied_pixel(value, argb);
                     }
                 }
             }

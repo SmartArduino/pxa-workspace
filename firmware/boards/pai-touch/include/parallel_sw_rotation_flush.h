@@ -741,34 +741,6 @@ private:
     }
 
 #if CONFIG_PXA_ENABLED
-    static uint16_t BlendArgb8888Premultiplied(uint16_t destination,
-                                                uint32_t argb) {
-        const uint8_t alpha = static_cast<uint8_t>(argb >> 24);
-        if (alpha == 0) return destination;
-        const uint16_t source = static_cast<uint16_t>(
-            ((argb >> 8) & 0xf800u) | ((argb >> 5) & 0x07e0u) |
-            ((argb >> 3) & 0x001fu));
-        if (alpha == 255) return source;
-        const uint16_t inverse = static_cast<uint16_t>(255u - alpha);
-        /* Use independent 16-bit lanes for red and blue before multiplying.
-         * Their RGB565 bit positions cannot be multiplied together directly:
-         * red's discarded fractional bits would otherwise leak into blue. */
-        const uint32_t red_blue_lanes = (destination >> 11) |
-            (static_cast<uint32_t>(destination & 0x001fu) << 16);
-        const uint32_t retained_red_blue_lanes = red_blue_lanes * inverse;
-        const uint16_t retained_red = static_cast<uint16_t>(
-            ((retained_red_blue_lanes + 128u) >> 8) & 0x001fu);
-        const uint16_t retained_blue = static_cast<uint16_t>(
-            ((retained_red_blue_lanes >> 16) + 128u) >> 8) & 0x001fu;
-        const uint16_t retained_green = static_cast<uint16_t>(
-            ((static_cast<uint32_t>(destination & 0x07e0u) * inverse +
-              (128u << 5)) >> 8) >> 5);
-        return static_cast<uint16_t>(
-            (((source >> 11) + retained_red) << 11) |
-            ((((source >> 5) & 0x003fu) + retained_green) << 5) |
-            ((source & 0x001fu) + retained_blue));
-    }
-
     static uint16_t BlendSurfacePixel(uint16_t destination,
                                       const uint8_t* pixel,
                                       uint16_t format) {
@@ -777,7 +749,7 @@ private:
         }
         uint32_t argb;
         __builtin_memcpy(&argb, pixel, sizeof(argb));
-        return BlendArgb8888Premultiplied(destination, argb);
+        return pxa_esp_surface_blend_premultiplied_pixel(destination, argb);
     }
 
     static uint8_t SurfaceCompositionScale(
@@ -897,8 +869,8 @@ private:
                                     static_cast<size_t>(x - surface->x) /
                                         surface_scale;
                                 tile_row[x - x0] = __builtin_bswap16(
-                                    BlendArgb8888Premultiplied(*pixel++,
-                                                               *argb));
+                                    pxa_esp_surface_blend_premultiplied_pixel(
+                                        *pixel++, *argb));
                             }
                         }
                     } else {
@@ -1325,6 +1297,12 @@ private:
         // newest logical frame instead of growing latency.
         if (xQueueReceive(context->ready_queue, buffer_index, 0) == pdTRUE) {
             ++context->dropped_queued_frames;
+            return true;
+        }
+
+        // The transmitter can move on between the two checks: it takes the
+        // queued buffer and releases the one it has just sent.
+        if (xQueueReceive(context->free_queue, buffer_index, 0) == pdTRUE) {
             return true;
         }
 

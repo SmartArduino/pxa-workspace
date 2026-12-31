@@ -5,19 +5,6 @@
 #include <pxa/pxa_surface_transform.h>
 #include <pxa_board_common/surface_rgb565_rows.h>
 namespace epdiy_v7 {
-inline uint16_t BlendArgb(uint16_t background, uint32_t argb) {
-    const unsigned alpha = argb >> 24;
-    if (!alpha) return background;
-    const uint16_t foreground = ((argb >> 8) & 0xf800) |
-        ((argb >> 5) & 0x07e0) | ((argb >> 3) & 0x001f);
-    if (alpha == 255) return foreground;
-    const unsigned inverse = 255 - alpha;
-    const unsigned red = (foreground >> 11) + (((background >> 11) * inverse + 128) >> 8);
-    const unsigned green = ((foreground >> 5) & 63) + ((((background >> 5) & 63) * inverse + 128) >> 8);
-    const unsigned blue = (foreground & 31) + (((background & 31) * inverse + 128) >> 8);
-    return (red << 11) | (green << 5) | blue;
-}
-
 inline uint16_t BlendPlane(uint16_t background,
                            const pxa_esp_surface_ui_alpha_plane_t& plane, int x, int y) {
     if (!plane.visible || !plane.opacity || !plane.pixels || !plane.alpha ||
@@ -65,7 +52,7 @@ void Compose(const pxa_esp_surface_frame_t& frame, uint16_t* pixels,
                     else {
                         uint32_t argb;
                         std::memcpy(&argb, source, sizeof(argb));
-                        value = BlendArgb(value, argb);
+                        value = pxa_esp_surface_blend_premultiplied_pixel(value, argb);
                     }
                 }
             }

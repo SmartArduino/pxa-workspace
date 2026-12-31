@@ -35,6 +35,10 @@ struct ComposedFrameInfo {
     bool modified_pixels = false;
 };
 ComposedFrameInfo ComposeFrame(uint8_t* pixels);
+/* Areas where the last composition blended over pixels that only LVGL draws.
+ * LVGL has to redraw them in the next refresh, or they are blended again over
+ * their own result and get darker with every frame. Hold the LVGL lock. */
+size_t ExposedAreas(const lv_area_t** areas);
 bool DirectScanoutActive();
 
 /* Copies the newest completed panel frame as RGB565LE rows. While direct

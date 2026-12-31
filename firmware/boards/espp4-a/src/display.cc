@@ -325,12 +325,11 @@ bool Board::PresentOpaqueSurface() {
     // completed display DMA reach the next scan before decoding resumes.
     // Both the DMA copy and the latch wait block without consuming the CPU.
     constexpr UBaseType_t presentation_priority = 6;
-    const auto previous_priority = uxTaskPriorityGet(nullptr);
+    static_assert(kUiTaskPriority < presentation_priority);
     const bool direct_rotation = rotation && direct_picture;
     const bool native_candidate = frame.native_draw && !perf_overlay && direct_picture;
     const bool dma_path = native_candidate || !rotation || (direct_rotation && rotation_engine_.HardwareActive());
-    const bool expedite = dma_path && buffered_surface &&
-        previous_priority < presentation_priority;
+    const bool expedite = dma_path && buffered_surface;
     if (expedite) vTaskPrioritySet(nullptr, presentation_priority);
     bool native = false;
     if (native_candidate) {
@@ -344,7 +343,7 @@ bool Board::PresentOpaqueSurface() {
     }
     if (!native && !frame.pixels && !pxa_esp_surface_materialize_frame(&frame)) {
         pxa_esp_surface_release_frame(frame.lease);
-        if (expedite) vTaskPrioritySet(nullptr,previous_priority);
+        if (expedite) vTaskPrioritySet(nullptr, kUiTaskPriority);
         return false;
     }
     if (!native && !direct_rotation) espp4_a::Compose(frame, output, 0, 0, width, height, width, width, height);
@@ -386,7 +385,7 @@ bool Board::PresentOpaqueSurface() {
         lv_display_set_buffers(display_, frames_[next ^ 1u], frames_[next], FrameBytes(),
             LV_DISPLAY_RENDER_MODE_FULL);
     }
-    if (expedite) vTaskPrioritySet(nullptr, previous_priority);
+    if (expedite) vTaskPrioritySet(nullptr, kUiTaskPriority);
     return true;
 }
 

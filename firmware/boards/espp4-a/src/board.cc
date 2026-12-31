@@ -110,7 +110,7 @@ bool Board::StartTasks() {
     if (xTaskCreatePinnedToCore([](void* c) { static_cast<Board*>(c)->Loop(); },
         // Nested native-widget redraws (for example Sibo's learning pages)
         // exceed 9 KiB in LVGL's style/event traversal.
-        "espp4_ui", 16384, this, 4, &ui_task_, 0) != pdPASS) return false;
+        "espp4_ui", 16384, this, kUiTaskPriority, &ui_task_, 0) != pdPASS) return false;
     if (raster_task_) {
         pxa_esp_surface_set_raster_ready_callback([](void* context) {
             xTaskNotifyGive(static_cast<Board*>(context)->raster_task_);

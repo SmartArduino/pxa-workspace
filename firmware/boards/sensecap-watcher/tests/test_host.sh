@@ -32,3 +32,10 @@ trap 'rm -rf -- "$build_dir"' EXIT
   -o "$build_dir/sensors_test"
 "$build_dir/sensors_test"
 "$build_dir/sensors_test" missing
+"${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-label \
+  -Wno-unused-but-set-variable \
+  -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+  -I"$tests_dir/touch_stubs" -I"$tests_dir/../include" \
+  "$tests_dir/spd2010_touch_test.c" "$tests_dir/../src/watcher_spd2010_touch.c" \
+  -o "$build_dir/spd2010_touch_test"
+"$build_dir/spd2010_touch_test"

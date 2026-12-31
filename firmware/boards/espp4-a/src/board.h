@@ -30,6 +30,9 @@ namespace espp4_a {
 
 inline constexpr auto& kTag = Carrier::kTag;
 inline constexpr auto kSystemKey = gpio_num_t(PXA_ESPP4_SYSTEM_KEY_GPIO);
+// Presentation raises the UI task for one frame. Its current priority can be
+// one it inherited through the display mutex, so restore this value instead.
+inline constexpr UBaseType_t kUiTaskPriority = 4;
 
 // One DRAM-resident instance owns the ISR, the UI task and the backing buffers.
 // Only the pxa_board_port_t descriptor is exported to the product.

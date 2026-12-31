@@ -362,9 +362,10 @@ int main() {
                 const auto c = colors[sy * 248 + sx]; const unsigned a = c >> 24;
                 const uint16_t f = ((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 31);
                 if (a == 255) bg = f;
-                else if (a) bg = uint16_t(((f>>11) + (((bg>>11)*(255-a)+128)>>8)) << 11) |
-                    uint16_t((((f>>5)&63) + ((((bg>>5)&63)*(255-a)+128)>>8)) << 5) |
-                    uint16_t((f&31) + (((bg&31)*(255-a)+128)>>8));
+                // Each channel saturates instead of carrying into the next one.
+                else if (a) bg = uint16_t(std::min(31u, (f>>11) + (((bg>>11)*(255-a)+128)>>8)) << 11) |
+                    uint16_t(std::min(63u, ((f>>5)&63) + ((((bg>>5)&63)*(255-a)+128)>>8)) << 5) |
+                    uint16_t(std::min(31u, (f&31) + (((bg&31)*(255-a)+128)>>8)));
             }
             if (x>=2 && x<9 && y>=3 && y<8) {
                 const size_t at = (y-3)*7 + x-2;
