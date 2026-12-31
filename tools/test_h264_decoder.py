@@ -133,14 +133,22 @@ include("${codecs}/CMakeLists.txt")
                 self.assertNotIn("PXA_GAMEKIT_BOX420_360=1", enabled)
                 self.assertIn("--wrap=esp_pthread_set_cfg", enabled)
 
-    def test_rtc_protection_is_independent_of_parser_and_s31_only(self):
+    def test_rtc_protection_is_independent_of_parser(self):
         rtc = self.policy("future-s31", rtc=True, internal=False)
         self.assertIn("src/video_thread_stack.c", rtc)
         self.assertIn("--wrap=esp_pthread_set_cfg", rtc)
         self.assertNotIn("--wrap=esp_pthread_set_cfg", self.policy("future-s31"))
-        p4 = self.policy("espp4-a", rtc=True, internal=True, chip="esp32p4")
-        self.assertNotIn("--wrap=esp_pthread_set_cfg", p4)
-        self.assertNotIn("PXA_S31_H264_INTERNAL_STACK=1", p4)
+
+    def test_p4_boards_opt_in_to_the_thread_stack_policy(self):
+        # ESPP4-A places decoder threads itself. Other P4 boards keep the
+        # vendor defaults, and the S31 switch never applies to P4.
+        espp4 = self.policy("espp4-a", rtc=True, internal=True, chip="esp32p4")
+        self.assertIn("src/video_thread_stack.c", espp4)
+        self.assertIn("--wrap=esp_pthread_set_cfg", espp4)
+        other = self.policy("m5stack-tab5", rtc=True, internal=True, chip="esp32p4")
+        self.assertNotIn("--wrap=esp_pthread_set_cfg", other)
+        for output in (espp4, other):
+            self.assertNotIn("PXA_S31_H264_INTERNAL_STACK=1", output)
 
 
 if __name__ == "__main__":

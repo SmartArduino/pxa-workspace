@@ -33,6 +33,19 @@ class DeviceLaunchTest(unittest.TestCase):
         self.assertIs(self.developer.runner, runner)
         self.assertIs(self.developer.logcat, logcat)
 
+    def test_change_during_the_first_build_is_deployed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = pathlib.Path(directory, "app/main.cc")
+            source.parent.mkdir()
+            source.write_text("old")
+            self.developer.app_dir = source.parent
+            self.developer.args.interval = self.developer.args.debounce = 0.0
+            before = dev.watched_files(source.parent)
+            source.write_text("edited while the first build was running")
+            with mock.patch.object(self.developer, "deploy", side_effect=KeyboardInterrupt) as deploy:
+                self.developer.watch(before)
+            deploy.assert_called_once_with()
+
     def test_reads_identity_from_signed_package(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

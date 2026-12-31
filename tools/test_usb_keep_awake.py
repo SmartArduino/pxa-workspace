@@ -117,11 +117,15 @@ class FirmwareRoutingTest(unittest.TestCase):
                                   'baud=os.environ.get("ESPBAUD")))+"\\n")\n')
                 script.chmod(0o755)
             previous_board = None
-            for board, action, expected_guard in [('esp-mosaico', 'app-flash', '1'),
-                                                   ('esp-mosaico', 'build', None),
-                                                   ('pai-touch', 'flash', None),
-                                                   ('esp-mosaico', 'monitor', None)]:
-                with self.subTest(board=board, action=action):
+            separate = ['--port', '/dev/pxa-test-no-device', '--baud', '921600']
+            joined = ['--port=/dev/pxa-test-no-device', '--baud=921600']
+            for board, action, expected_guard, connection in [
+                    ('esp-mosaico', 'app-flash', '1', separate),
+                    ('esp-mosaico', 'app-flash', '1', joined),
+                    ('esp-mosaico', 'build', None, separate),
+                    ('pai-touch', 'flash', None, separate),
+                    ('esp-mosaico', 'monitor', None, separate)]:
+                with self.subTest(board=board, action=action, connection=connection):
                     record.unlink(missing_ok=True)
                     env = {**os.environ, 'PATH': str(root)+os.pathsep+os.environ['PATH'],
                            'IDF_PY': str(root/'fake-idf'), 'PXA_TEST_RECORD': str(record)}
@@ -129,7 +133,7 @@ class FirmwareRoutingTest(unittest.TestCase):
                     env.pop('ESPBAUD', None)
                     literal = '-DNOTE=literal space $()'
                     subprocess.run([str(workspace/'tools/firmware.sh'), board, action,
-                                    '--port', '/dev/pxa-test-no-device', '--baud', '921600', literal],
+                                    *connection, literal],
                                    env=env, check=True)
                     calls = [json.loads(v) for v in record.read_text().splitlines()]
                     expected_tools = ['fake-idf']

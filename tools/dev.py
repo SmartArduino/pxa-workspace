@@ -295,9 +295,9 @@ class Developer:
         stop_process(self.runner, "simulator", self.log)
         stop_process(self.logcat, "logcat", self.log)
 
-    def watch(self) -> None:
+    def watch(self, snapshot: dict[pathlib.Path, tuple[int, int]]) -> None:
+        """Redeploy after changes since snapshot, taken before the last build read the sources."""
         interval = self.args.interval
-        snapshot = watched_files(self.app_dir)
         self.log.write(f"[dev] watching {self.app_dir} (interval {interval:g}s)\n")
         pending_at: float | None = None
         try:
@@ -377,9 +377,10 @@ def main() -> int:
         try:
             if args.mode == "sim":
                 developer.start_simulator_service()
+            snapshot = watched_files(developer.app_dir)
             developer.deploy()
             if args.watch:
-                developer.watch()
+                developer.watch(snapshot)
             elif args.mode == "sim":
                 log.write("[dev] simulator is running; press Ctrl-C to stop\n")
                 try:

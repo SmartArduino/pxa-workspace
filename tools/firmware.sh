@@ -77,6 +77,11 @@ while [[ $# -gt 0 ]]; do
       if [[ "$1" == --port || "$1" == -p ]]; then flash_port="$2"; fi
       shift 2
       ;;
+    --port=*|--baud=*)
+      global_args+=("${1%%=*}" "${1#*=}")
+      if [[ "$1" == --port=* ]]; then flash_port="${1#*=}"; fi
+      shift
+      ;;
     *)
       action_args+=("$1")
       shift
