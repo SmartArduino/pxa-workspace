@@ -281,7 +281,12 @@ inline int esp_wifi_sta_get_ap_info(wifi_ap_record_t* out) {
     *out = current;
     return ESP_OK;
 }
-inline int esp_wifi_scan_start(void*, bool) {
+struct wifi_scan_config_t {
+    uint8_t *ssid, *bssid, channel;
+    bool show_hidden;
+};
+inline int esp_wifi_scan_start(const wifi_scan_config_t* config, bool) {
+    assert(config && config->show_hidden && !config->ssid && !config->bssid && !config->channel);
     ++scans;
     return scan_error;
 }

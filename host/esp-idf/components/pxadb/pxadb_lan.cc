@@ -2,6 +2,7 @@
 #include "pxadb_lan.h"
 #include "pxadb/pxadb_service.h"
 
+#include <esp_log.h>
 #include <esp_netif.h>
 #include <esp_random.h>
 #include <esp_srp.h>
@@ -208,6 +209,17 @@ bool PrepareTls() {
     return true;
 }
 
+// The listener serves one computer. One that sleeps or leaves the network
+// sends no FIN, and would keep every other computer out.
+void KeepAlive(int fd) {
+    const int on = 1, idle_s = 10, interval_s = 5, probes = 3;
+    if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle_s, sizeof(idle_s)) != 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval_s, sizeof(interval_s)) != 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes)) != 0)
+        ESP_LOGW("pxadb", "Cannot watch the LAN connection");
+}
+
 bool ContinueHandshake(int64_t now) {
     if (peer.fd < 0) {
         if (mbedtls_net_accept(&listener, &peer, nullptr, 0, nullptr) != 0) return false;
@@ -215,6 +227,7 @@ bool ContinueHandshake(int64_t now) {
             ClosePeer();
             return false;
         }
+        KeepAlive(peer.fd);
         handshake_deadline = now + kHandshakeTimeoutUs;
     }
     if (now >= handshake_deadline) return RejectPairing();
@@ -312,6 +325,11 @@ int ReadLan(uint8_t* destination, size_t size) {
     ClosePeer();
     disconnected = false;
     return -2;
+}
+
+void DropLan() {
+    std::lock_guard guard(mutex);
+    if (authenticated) ClosePeer();
 }
 
 int WriteLan(const uint8_t* source, size_t size) {

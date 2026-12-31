@@ -99,7 +99,8 @@ int xQueueReceive(void* p,LogRecord* record,unsigned) {
 void xQueueReset(void* p) {auto& q=*static_cast<Queue*>(p);std::lock_guard guard(q.lock);q.rows.clear();}
 std::deque<uint8_t> incoming[kSessionCount];
 std::string outgoing[kSessionCount];
-bool lan_disconnected=false;
+bool lan_disconnected=false,lan_stuck=false;
+void DropLan() {lan_disconnected=true;}
 int TransportRead(Transport transport,uint8_t* bytes,size_t capacity,uint32_t) {
     if(transport==Transport::kLan && lan_disconnected) {
         lan_disconnected=false;
@@ -110,6 +111,7 @@ int TransportRead(Transport transport,uint8_t* bytes,size_t capacity,uint32_t) {
     return int(count);
 }
 int TransportWrite(Transport transport,const uint8_t* bytes,size_t count) {
+    if(transport==Transport::kLan && lan_stuck) {now_us+=1000000;return 0;}
     // Deliberate partial writes exercise the production bounded frame loop.
     count=std::min<size_t>(count,13);outgoing[unsigned(transport)].append(reinterpret_cast<const char*>(bytes),count);
     return int(count);
@@ -294,6 +296,10 @@ int main() {
     lan_disconnected=true;PollControlSession(s_sessions[2]);
     assert(!s_sessions[2].active&&!s_sessions[2].upload.file&&s_mutation_owner==kNoSession);
     assert(s_sessions[0].active);
+    // The computer stops reading in the middle of a frame.
+    request(2,98,"HELLO");lan_stuck=true;feed(2,"PXADB1 99 PING\n");
+    assert(lan_disconnected && !has(2,99,"OK"));lan_stuck=false;
+    PollControlSession(s_sessions[2]);assert(!s_sessions[2].active&&s_sessions[0].active);
     assert(!reboots);
     puts("PXADB dual sessions: real parser/dispatcher, fragmented/bulk input, transfer fencing, independent unlock/logs, delayed ACK routing and reconnect generations passed");
 }

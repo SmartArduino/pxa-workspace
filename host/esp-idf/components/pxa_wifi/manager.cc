@@ -73,6 +73,7 @@ struct Radio {
     uint32_t sequence = 0, pending = 0, completed = 0;
     bool scanning = false, scan_needed = false;
     size_t next_candidate = directed_join;
+    bool hidden_seen = false; // The last scan had an access point without a name.
     bool resume_candidates = false;
     char skip[33]{};
 
@@ -515,7 +516,9 @@ void Radio::StartScan() {
             ++sequence;
         pending = sequence;
     }
-    if (esp_wifi_scan_start(nullptr, false) != ESP_OK) {
+    wifi_scan_config_t scan{};
+    scan.show_hidden = true;
+    if (esp_wifi_scan_start(&scan, false) != ESP_OK) {
         FinishScan(false);
         return;
     }
@@ -542,10 +545,13 @@ void Radio::FinishScan(bool success) {
         result.reset(new (std::nothrow) Scan);
     if (result) {
         result->observed_at_us = esp_timer_get_time();
+        hidden_seen = false;
         for (size_t i = 0; i < count; ++i) {
             const auto& ap = rows[i];
-            if (!ap.ssid[0])
+            if (!ap.ssid[0]) {
+                hidden_seen = true;
                 continue;
+            }
             auto& item = result->rows[result->count++];
             memcpy(item.ssid, ap.ssid, 32);
             item.ssid[32] = 0;
@@ -583,7 +589,10 @@ void Radio::Next() {
             size_t first = 0;
             while (first < list.count && strcmp(list.rows[first].ssid, name))
                 ++first;
-            if (first == list.count || (index && first != index - 1))
+            // A hidden network never appears by name, so the preferred one
+            // gets a directed join whenever an unnamed access point is near.
+            const bool maybe_hidden = !index && first == list.count && hidden_seen;
+            if (!maybe_hidden && (first == list.count || (index && first != index - 1)))
                 continue;
             if (!profiles.Lookup(name, target))
                 continue;

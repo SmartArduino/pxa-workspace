@@ -42,6 +42,7 @@ static bool fail_store;
 static bool rename_while_visible;
 static bool defer_connection;
 static TickType_t now;
+static void (*during_wait)(void);
 static uint8_t linked_peer[6];
 static uint8_t linked_type;
 TickType_t xTaskGetTickCount(void) { return now; }
@@ -54,6 +55,13 @@ uint32_t ulTaskNotifyTake(int clear, TickType_t ticks)
         rename_while_visible = false;
         now += pdMS_TO_TICKS(500);
         assert(pxa_bluetooth_provider()->set_name(NULL, "游戏机") == PXSYS_STATUS_OK);
+        return 1;
+    }
+    if (during_wait) {
+        void (*step)(void) = during_wait;
+        during_wait = NULL;
+        now += pdMS_TO_TICKS(1000);
+        step();
         return 1;
     }
     now += ticks;
@@ -95,10 +103,24 @@ esp_err_t pxa_bt_radio_connect(const uint8_t address[6], uint8_t type, bool back
     if (!defer_connection) pxa_bt_radio_link_changed(address, type, true, ESP_OK);
     return ESP_OK;
 }
+static bool fail_disconnect, silent_disconnect;
+static unsigned disconnects;
 esp_err_t pxa_bt_radio_disconnect(void)
 {
+    ++disconnects;
+    if (fail_disconnect) {
+        fail_disconnect = false;
+        return ESP_FAIL;
+    }
+    if (silent_disconnect) return ESP_OK;
     pxa_bt_radio_link_changed(linked_peer, linked_type, false, ESP_OK);
     return ESP_OK;
+}
+static uint32_t reconnection_scan;
+static void scan_during_reconnection(void)
+{
+    assert(pxa_bluetooth_provider()->scan_start(NULL, PXSYS_BT_LE, &reconnection_scan) == PXSYS_STATUS_OK);
+    assert(reconnection_scan && !active);
 }
 static void run_worker(void)
 {
@@ -271,6 +293,57 @@ int main(void)
     assert(bt->read_identity(NULL, &identity) == PXSYS_STATUS_OK);
     assert(identity.link_state == PXSYS_BT_LINK_IDLE && identity.last_error == PXSYS_STATUS_TIMEOUT);
     bt->scan_stop(NULL, token);
+
+    /* The saved gamepad is switched off. Looking for another device must not
+     * have to wait for the attempts to reach it. */
+    memcpy(saved_preferences.address, a, 6);
+    saved_preferences.has_peer = saved_preferences.enabled = 1;
+    pxa_bluetooth_suspend();
+    run_worker();
+    pxa_bluetooth_restore();
+    run_worker();
+    pxa_bluetooth_poll();
+    during_wait = scan_during_reconnection;
+    run_worker();
+    assert(!during_wait && last_background && active && active == reconnection_scan);
+    assert(saved_preferences.has_peer);
+    assert(bt->connect(NULL, weak, 1) == PXSYS_STATUS_NOT_FOUND);
+    pxa_bt_radio_scan_done(active, ESP_OK);
+    active = 0;
+    now += pdMS_TO_TICKS(29000);
+    pxa_bluetooth_poll();
+    assert(!pending); /* Time to pick a result. */
+    bt->scan_stop(NULL, reconnection_scan);
+    now += pdMS_TO_TICKS(2000);
+    /* Before the worker runs, the attempt is only a queue entry. */
+    pxa_bluetooth_poll();
+    unsigned drops = disconnects;
+    assert(pending && bt->scan_start(NULL, PXSYS_BT_LE, &token) == PXSYS_STATUS_OK);
+    run_worker();
+    assert(active == token && disconnects == drops);
+    pxa_bt_radio_scan_done(active, ESP_OK);
+    active = 0;
+    bt->scan_stop(NULL, token);
+    /* A radio that cannot stop the attempt rejects the scan. */
+    now += pdMS_TO_TICKS(2000);
+    pxa_bluetooth_poll();
+    fail_disconnect = true;
+    during_wait = scan_during_reconnection;
+    run_worker();
+    assert(!active && !fail_disconnect);
+    bt->read(NULL, 0, &snap, rows, 1);
+    assert(!snap.scanning && !snap.session && snap.last_error == PXSYS_STATUS_UNAVAILABLE);
+    bt->scan_stop(NULL, reconnection_scan);
+    /* No answer at all ends the wait too. */
+    now += pdMS_TO_TICKS(16000);
+    pxa_bluetooth_poll();
+    silent_disconnect = true;
+    during_wait = scan_during_reconnection;
+    run_worker();
+    silent_disconnect = false;
+    bt->read(NULL, 0, &snap, rows, 1);
+    assert(!active && !snap.scanning && snap.last_error == PXSYS_STATUS_TIMEOUT);
+    bt->scan_stop(NULL, reconnection_scan);
     puts("Cold start, allocation failure, early cancel, bounded results, duplicate suppression, scoped paging, stale callbacks and power-off passed.");
     puts("Stored names, live rename rollback, visibility expiry, BLE connect, disconnect and timeout passed.");
 }

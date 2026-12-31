@@ -9,7 +9,7 @@ import tempfile
 def main():
     tests = Path(__file__).resolve().parent
     component = tests.parent
-    repo = component.parents[2]
+    repo = component.parents[3]
     with tempfile.TemporaryDirectory(prefix="pxa-wifi-test-") as tmp:
         root = Path(tmp)
         for name in ("esp_wifi", "esp_wifi_default", "esp_event", "esp_log", "esp_netif",

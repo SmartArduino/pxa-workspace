@@ -32,6 +32,9 @@
 #if CONFIG_PXADB_ENABLED && (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32S31 || CONFIG_IDF_TARGET_ESP32P4)
 
 #include "pxadb_transport.h"
+#if CONFIG_PXADB_LAN
+#include "pxadb_lan.h"
+#endif
 #include <esp_app_desc.h>
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
@@ -353,6 +356,11 @@ bool WriteAll(Session& session, const void* data, size_t length, uint32_t genera
         if ((written < 0 && session.transport == Transport::kLan) ||
             esp_timer_get_time() >= deadline_us) {
             success = false;
+#if CONFIG_PXADB_LAN
+            /* The computer waits for the rest of this frame. It would take
+             * the next one for it, so the connection is of no more use. */
+            if (session.transport == Transport::kLan) DropLan();
+#endif
             break;
         }
         vTaskDelay(1);

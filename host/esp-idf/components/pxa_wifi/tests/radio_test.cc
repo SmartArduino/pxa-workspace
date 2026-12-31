@@ -421,6 +421,22 @@ int main(int argc, char**) {
     expire();
     lost();
     assert(scans == start_scans + 1 && delay == 10000000);
+    // A hidden preferred network is back in range: no scan row has its name.
+    visible = {network("unknown", -45, 1), network("", -50, 2), network("first", -65, 3)};
+    expire();
+    done();
+    assert(selected() == "portal");
+    lost();
+    lost();
+    assert(selected() == "first"); // Not that one after all: use a visible network.
+    lost();
+    lost();
+    // Without an unnamed access point nearby, it is not worth an attempt.
+    visible.erase(visible.begin() + 1);
+    expire();
+    done();
+    assert(selected() == "first");
+    lost();
     full = true;
     wifi.StopStation();
     full = false;
