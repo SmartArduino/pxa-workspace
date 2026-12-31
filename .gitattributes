@@ -1,2 +1,5 @@
+# Shell scripts and the license hashes checked by firmware builds need LF, also
+# where Git for Windows converts line endings by default.
+* text=auto eol=lf
 # Hardware reference PDFs must be preserved byte-for-byte.
 *.pdf binary
