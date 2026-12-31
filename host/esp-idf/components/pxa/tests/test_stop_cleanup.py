@@ -193,6 +193,15 @@ int main() {
     reset(true);expected_reason=PXA_STOP_REPLACED;defer_storage=true;
     Job job={};job.instance_id=42;job.self_update=job.commit_waiting=1;g_store_install=&job;
     stop_active(expected_reason);assert(worker_notifications==1 && job.cancelled);
+    /* A guest that faults while it is replaced must not lose the next launch. */
+    for(auto reason : {PXA_STOP_NORMAL,PXA_STOP_FAULT}) {
+        reset(true);expected_reason=reason;g_host.graceful_stop_active=1;
+        strcpy(g_host.deferred_launch_identity,"publisher:next");
+        stop_active(reason);
+        const bool kept=reason==PXA_STOP_FAULT;
+        assert(g_host.graceful_stop_active==kept);
+        assert(!strcmp(g_host.deferred_launch_identity,kept ? "publisher:next" : ""));
+    }
     puts("Activation stop: notification follows guest/service/storage/arena retirement; callback reentry, inactive repeat and deferred storage passed");
 }
 '''

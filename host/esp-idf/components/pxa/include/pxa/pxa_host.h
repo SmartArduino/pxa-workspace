@@ -411,13 +411,14 @@ void pxa_host_set_runtime_event_callback(pxa_host_runtime_event_fn callback,
  * request and marshal it to the application-system owner thread. */
 void pxa_host_set_system_request_callback(pxa_host_system_request_fn callback,
                                           void *context);
-/* Thread-safe completion; payload is copied before this function returns. */
-bool pxa_host_complete_system_request(const char *app_id, uint32_t component,
+/* Thread-safe completion; payload is copied before this function returns.
+ * caller is the one the request callback received. */
+bool pxa_host_complete_system_request(const pxa_host_system_caller_t *caller,
                                       pxa_request_token_t request_token, int32_t status,
                                       const void *payload,
                                       size_t payload_size);
 /* Thread-safe unsolicited event delivery; payload is copied. */
-bool pxa_host_post_system_event(const char *app_id, uint32_t component,
+bool pxa_host_post_system_event(const pxa_host_system_caller_t *caller,
                                 uint16_t opcode, pxa_request_token_t request_token,
                                 const void *payload,
                                 size_t payload_size);

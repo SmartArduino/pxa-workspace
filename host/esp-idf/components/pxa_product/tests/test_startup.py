@@ -123,18 +123,20 @@ bool pxa_host_initialize() {
     }
     return true;
 }
-void ShowStartupRecovery(const pxa_board_port_t*) {}
+unsigned recoveries;
+void ShowStartupRecovery(const pxa_board_port_t*) { assert(!lock_depth); ++recoveries; }
 void LoadUserPreferences() {}
 void ShowInitialFrame(void*) { assert(shell_calls==1 && !lock_depth); ++initial_frames; }
 bool ConfigureDiagnostics(void*) { assert(initial_frames==1); return true; }
 bool lvgl_port_lock(unsigned) { return true; }
 void lvgl_port_unlock() {}
+bool system_success=true;
 bool CreateSystem(const pxa_board_port_t*,const pxa_product_profile_t*,
                   const pxsys_display_profile_t& input) {
     ++shell_calls; assert(host_calls==1 && profile_reads==1);
     assert(panel.dpi==(requested_dpi?requested_dpi:160));
     assert(input.density_dpi==panel.dpi && input.width==480 && input.height==480);
-    g_system=&panel; return true;
+    g_system=&panel; return system_success;
 }
 // The baseline signature is accepted so the same test can prove old order fails.
 bool CreateSystem(const pxa_board_port_t*,const pxa_product_profile_t*) {
@@ -154,7 +156,7 @@ esp_err_t Start() { ++pxadb_starts; return ESP_OK; }
 void Stop() {}
 }
 bool pxa_host_start_runtime() { assert(shell_calls==1 && initial_frames==1); return true; }
-extern "C" void pxa_product_stop() { g_system=nullptr; }
+extern "C" void pxa_product_stop() { assert(lock_depth); g_system=nullptr; }
 // STARTUP
 int main() {
     pxa_esp_system_overlay_bind();
@@ -186,7 +188,11 @@ int main() {
     assert(!pxa_product_start(&product, &board) && host_calls==0 && shell_calls==0);
     display_available=true; host_success=false; host_calls=shell_calls=0;
     assert(!pxa_product_start(&product, &board) && host_calls==1 && shell_calls==0);
-    host_success=true; clock_success=false; host_calls=shell_calls=0;
+    assert(recoveries==1);
+    host_success=true; system_success=false; host_calls=shell_calls=profile_reads=initial_frames=0;
+    assert(!pxa_product_start(&product, &board) && shell_calls==1 && recoveries==2);
+    assert(!g_system && !initial_frames && !lock_depth);
+    system_success=true; clock_success=false; host_calls=shell_calls=0;
     assert(!pxa_product_start(&product, &board) && host_calls==0 && shell_calls==0);
     clock_success=true; initialized=mounted=clock_ready=false;
     host_calls=shell_calls=profile_reads=initialize_calls=mounted_calls=initial_frames=0;

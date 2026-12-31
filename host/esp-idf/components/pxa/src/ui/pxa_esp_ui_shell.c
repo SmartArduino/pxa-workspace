@@ -261,10 +261,11 @@ static lv_obj_t *create_dialog(const char *title, const char *body,
 
 static void permission_response(lv_event_t *event) {
     const bool granted = (uintptr_t)lv_event_get_user_data(event) != 0;
-    const uint32_t prompt_id = g_permission_prompt_id;
+    /* Keep the dialog when the answer could not be queued, so it can be given
+     * again. The guest request would otherwise wait until the app stops. */
+    if (!pxa_esp_host_respond_permission(g_permission_prompt_id, granted)) return;
     close_dialog(&g_permission_dialog);
     g_permission_prompt_id = 0;
-    (void)pxa_esp_host_respond_permission(prompt_id, granted);
 }
 
 static void show_permission(void *context) {

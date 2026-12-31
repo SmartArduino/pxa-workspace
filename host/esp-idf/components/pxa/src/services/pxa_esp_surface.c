@@ -524,6 +524,8 @@ static void update_raster_split(uint16_t height, uint16_t split,
     /* Balance estimated per-row work without chasing single-frame spikes. */
     main_cost = ((uint64_t)main_us << 10u) / split;
     worker_cost = ((uint64_t)worker_us << 10u) / (height - split);
+    /* Nearly empty rows of a very tall target can both round down to zero. */
+    if (main_cost + worker_cost == 0) return;
     target = (uint16_t)(((uint64_t)height * worker_cost) /
                         (main_cost + worker_cost));
     if (target < min_split) target = min_split;

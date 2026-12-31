@@ -115,11 +115,20 @@ static int fixture_rename(const char* source, const char* destination) {
     return rename(source, destination);
 }
 
+// A case-insensitive card finds "Case.jpg" when only "case.jpg" exists.
+static int fixture_stat(const char* path, struct stat* info) {
+    if (path == card + "/Case.jpg" && stat(path, info) != 0)
+        return stat((card + "/case.jpg").c_str(), info);
+    return stat(path, info);
+}
+
+#define stat(path, info) fixture_stat(path, info)
 #define opendir fixture_open
 #define readdir fixture_read
 #define closedir fixture_close
 #define rename fixture_rename
 // PRODUCTION
+#undef stat
 #undef opendir
 #undef readdir
 #undef closedir
@@ -171,6 +180,12 @@ int main() {
     assert(!ManageFile(nullptr, "/sdcard/Pictures", "/sdcard/pictures/nested",
                        PXSYS_REFERENCE_FILE_ACTION_COPY));
 
+    write_file(card + "/case.jpg");
+    assert(!ManageFile(nullptr, "/sdcard/case.jpg", "/sdcard/Case.jpg", PXSYS_REFERENCE_FILE_ACTION_COPY));
+    assert(!ManageFile(nullptr, "/sdcard/case.jpg", "/sdcard/case.jpg", PXSYS_REFERENCE_FILE_ACTION_RENAME));
+    assert(!ManageFile(nullptr, "/sdcard/case.jpg", "/sdcard/photo.jpg", PXSYS_REFERENCE_FILE_ACTION_RENAME));
+    assert(ManageFile(nullptr, "/sdcard/case.jpg", "/sdcard/Case.jpg", PXSYS_REFERENCE_FILE_ACTION_RENAME));
+    assert(access((card + "/case.jpg").c_str(), F_OK) != 0);
     write_file(card + "/game.pxa");
     assert(RequestFileInstall(nullptr, "/sdcard/game.pxa") &&
            package_path == card + "/game.pxa");

@@ -484,7 +484,7 @@ static void release_ui_fonts(void) {
 }
 
 typedef struct {
-    char app_id[PXA_HOST_PACKAGE_ID_MAX];
+    char identity_key[PXA_HOST_PACKAGE_ID_MAX];
     pxa_component_t component;
     pxa_request_token_t request_token;
     pxa_status_t status;
@@ -493,7 +493,7 @@ typedef struct {
 } pxa_host_system_response_t;
 
 typedef struct {
-    char app_id[PXA_HOST_PACKAGE_ID_MAX];
+    char identity_key[PXA_HOST_PACKAGE_ID_MAX];
     pxa_component_t component;
     pxa_request_token_t request_token;
     uint16_t opcode;
@@ -601,7 +601,7 @@ static void complete_system_request(pxa_host_system_response_t *response) {
     pxa_status_t status;
     if (response == NULL) return;
     if (g_host.activation.runtime != NULL &&
-        strcmp(g_host.activation.active_identity, response->app_id) == 0 &&
+        strcmp(g_host.activation.active_identity, response->identity_key) == 0 &&
         pxa_request_is_active(g_host.activation.runtime, response->component,
                               response->request_token)) {
         status = pxa_request_complete(
@@ -658,7 +658,7 @@ static void post_system_event(pxa_host_system_event_t *event) {
     pxa_component_t component;
     if (event == NULL) return;
     if (g_host.activation.runtime != NULL &&
-        strcmp(g_host.activation.active_identity, event->app_id) == 0) {
+        strcmp(g_host.activation.active_identity, event->identity_key) == 0) {
         component = event->component == PXA_COMPONENT_INVALID
                         ? g_host.activation.active_component
                         : event->component;
@@ -1594,6 +1594,7 @@ static pxa_status_t request_runtime_permission_prompt(
         app_identity.size == 0 ||
         memcmp(app_identity.data, g_host.activation.active_identity, app_identity.size) != 0 ||
         (g_host.activation.permission_prompt.prompt_id != 0 ||
+         g_store_uninstall.prompt_id != 0 ||
          (g_store_install != NULL && g_store_install->prompt_id != 0))) {
         return PXA_STATUS_BUSY;
     }
@@ -3432,8 +3433,13 @@ static void stop_active(pxa_stop_reason_t reason) {
     if (g_host.engine != NULL) (void)esp_timer_stop(g_host.maintenance_timer);
     pxa_esp_ime_suspend();
     pxa_esp_ime_stop();
-    g_host.graceful_stop_active = 0;
-    g_host.deferred_launch_identity[0] = '\0';
+    /* A guest can fault while it is being replaced or shut down. Keep that
+     * request, so advance_graceful_stop() still finishes it: otherwise the
+     * next app never starts, or the shutdown never completes. */
+    if (reason != PXA_STOP_FAULT) {
+        g_host.graceful_stop_active = 0;
+        g_host.deferred_launch_identity[0] = '\0';
+    }
     public_state_snapshot(&public_state);
     snprintf(stopped_identity, sizeof(stopped_identity), "%s",
              g_host.activation.active_identity);
@@ -5434,7 +5440,8 @@ static void run(void) {
                 /* Native editors can hold an IME verification lease without
                  * a foreground App. Cancel it before package launch lookups. */
                 pxa_esp_ime_suspend(); pxa_esp_ime_stop();
-                if (g_host.activation.active_identity[0] != '\0') {
+                if (g_host.activation.active_identity[0] != '\0' ||
+                    g_host.graceful_stop_active) {
                     if (g_host.deferred_launch_identity[0] != '\0' &&
                         strcmp(g_host.deferred_launch_identity,
                                command.payload.identity.identity) != 0)
@@ -5670,8 +5677,6 @@ static int start_runtime_thread(void) {
     return 1;
 }
 
-static void schedule_runtime_retry(void);
-
 static int start_runtime_services(void) {
     if (!g_host.initialized || g_host.queue == NULL) return 0;
     portENTER_CRITICAL(&g_process_state_lock);
@@ -5690,7 +5695,6 @@ static int start_runtime_services(void) {
         portENTER_CRITICAL(&g_process_state_lock);
         g_host.runtime_starting = 0;
         portEXIT_CRITICAL(&g_process_state_lock);
-        schedule_runtime_retry();
         return 0;
     }
     portENTER_CRITICAL(&g_process_state_lock);
@@ -5753,6 +5757,13 @@ static void schedule_runtime_retry(void) {
     (void)esp_timer_start_once(
         s_runtime_retry_timer,
         (uint64_t)PXA_ESP_HOST_RUNTIME_RETRY_MS * UINT64_C(1000));
+}
+
+/* A failed start is retried in the background, a bounded number of times. */
+static int start_runtime_services_or_retry(void) {
+    if (start_runtime_services()) return 1;
+    if (g_host.initialized && g_host.queue != NULL) schedule_runtime_retry();
+    return 0;
 }
 
 /* --- engine prepare_start: bind host-owned UI services ------------------- */
@@ -5892,7 +5903,7 @@ static void rollback_host_initialization(void) {
     }
     pxa_esp_audio_deinitialize();
     if (g_host.queue != NULL) {
-        vQueueDelete(g_host.queue);
+        vQueueDeleteWithCaps(g_host.queue);
         g_host.queue = NULL;
     }
     pxa_esp_ui_assets_clear();
@@ -6095,7 +6106,7 @@ failed:
 }
 
 bool pxa_esp_host_start_runtime(void) {
-    return start_runtime_services() != 0;
+    return start_runtime_services_or_retry() != 0;
 }
 
 void pxa_esp_host_guest_timers(bool *maintenance, bool *watchdog) {
@@ -6165,7 +6176,7 @@ bool pxa_esp_host_install_package_file(const char *source_path) {
 bool pxa_esp_host_launch(const char *identity) {
     pxa_esp_host_command_t command;
     if (!g_host.initialized || identity == NULL) return false;
-    if (!start_runtime_services()) {
+    if (!start_runtime_services_or_retry()) {
         ESP_LOGE(PXA_ESP_HOST_TAG,
                  "Unable to start runtime for Package %s", identity);
         launch_notice("应用运行环境启动失败", "Unable to start the app runtime");
@@ -6425,27 +6436,27 @@ void pxa_esp_host_set_window_changed_callback(
     portEXIT_CRITICAL(&g_window_changed_lock);
 }
 
-bool pxa_esp_host_complete_system_request(const char *app_id,
+bool pxa_esp_host_complete_system_request(const char *identity_key,
                                           uint32_t component,
                                           pxa_request_token_t request_token, int32_t status,
                                           const void *payload,
                                           size_t payload_size) {
     pxa_host_system_response_t *response;
     pxa_esp_host_command_t command;
-    size_t app_id_size;
-    if (!g_host.initialized || app_id == NULL || component == 0 ||
+    size_t identity_size;
+    if (!g_host.initialized || identity_key == NULL || component == 0 ||
         request_token == 0 || (payload == NULL && payload_size != 0) ||
         payload_size > PXA_MAX_CONTROL_MESSAGE - 16u ||
         payload_size > SIZE_MAX - sizeof(*response)) {
         return false;
     }
-    app_id_size = strlen(app_id);
-    if (app_id_size == 0 || app_id_size >= sizeof(response->app_id))
+    identity_size = strlen(identity_key);
+    if (identity_size == 0 || identity_size >= sizeof(response->identity_key))
         return false;
     response = malloc(sizeof(*response) + payload_size);
     if (response == NULL) return false;
     memset(response, 0, sizeof(*response));
-    memcpy(response->app_id, app_id, app_id_size + 1u);
+    memcpy(response->identity_key, identity_key, identity_size + 1u);
     response->component = (pxa_component_t)component;
     response->request_token = request_token;
     response->status = pxa_status_is_known((pxa_status_t)status)
@@ -6463,26 +6474,26 @@ bool pxa_esp_host_complete_system_request(const char *app_id,
     return true;
 }
 
-bool pxa_esp_host_post_system_event(const char *app_id, uint32_t component,
+bool pxa_esp_host_post_system_event(const char *identity_key, uint32_t component,
                                     uint16_t opcode, pxa_request_token_t request_token,
                                     const void *payload,
                                     size_t payload_size) {
     pxa_host_system_event_t *event;
     pxa_esp_host_command_t command;
-    size_t app_id_size;
-    if (!g_host.initialized || app_id == NULL || component == 0 ||
+    size_t identity_size;
+    if (!g_host.initialized || identity_key == NULL || component == 0 ||
         opcode < UINT16_C(0x8000) || (payload == NULL && payload_size != 0) ||
         payload_size > PXA_MAX_CONTROL_MESSAGE - 12u ||
         payload_size > SIZE_MAX - sizeof(*event)) {
         return false;
     }
-    app_id_size = strlen(app_id);
-    if (app_id_size == 0 || app_id_size >= sizeof(event->app_id))
+    identity_size = strlen(identity_key);
+    if (identity_size == 0 || identity_size >= sizeof(event->identity_key))
         return false;
     event = malloc(sizeof(*event) + payload_size);
     if (event == NULL) return false;
     memset(event, 0, sizeof(*event));
-    memcpy(event->app_id, app_id, app_id_size + 1u);
+    memcpy(event->identity_key, identity_key, identity_size + 1u);
     event->component = (pxa_component_t)component;
     event->request_token = request_token;
     event->opcode = opcode;
@@ -6512,12 +6523,12 @@ bool pxa_esp_host_post_app_system_event(const char *identity_key,
         return false;
     }
     identity_size = strlen(identity_key);
-    if (identity_size == 0 || identity_size >= sizeof(event->app_id))
+    if (identity_size == 0 || identity_size >= sizeof(event->identity_key))
         return false;
     event = malloc(sizeof(*event) + payload_size);
     if (event == NULL) return false;
     memset(event, 0, sizeof(*event));
-    memcpy(event->app_id, identity_key, identity_size + 1u);
+    memcpy(event->identity_key, identity_key, identity_size + 1u);
     event->component = PXA_COMPONENT_INVALID;
     event->opcode = opcode;
     event->payload_size = payload_size;

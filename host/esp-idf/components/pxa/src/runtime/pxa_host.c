@@ -589,20 +589,30 @@ void pxa_host_set_system_request_callback(pxa_host_system_request_fn callback,
     pxa_esp_host_set_system_request_callback(callback, context);
 }
 
-bool pxa_host_complete_system_request(const char *app_id, uint32_t component,
+/* The running Package is known by its full key: two publishers may use the
+ * same App ID. */
+bool pxa_host_complete_system_request(const pxa_host_system_caller_t *caller,
                                       pxa_request_token_t request_token, int32_t status,
                                       const void *payload,
                                       size_t payload_size) {
-    return pxa_esp_host_complete_system_request(
-        app_id, component, request_token, status, payload, payload_size);
+    char identity[PXA_HOST_PACKAGE_ID_MAX];
+    return caller != NULL &&
+           format_identity_key(caller->publisher_root, caller->app_id, identity) &&
+           pxa_esp_host_complete_system_request(
+               identity, caller->runtime_component, request_token, status,
+               payload, payload_size);
 }
 
-bool pxa_host_post_system_event(const char *app_id, uint32_t component,
+bool pxa_host_post_system_event(const pxa_host_system_caller_t *caller,
                                 uint16_t opcode, pxa_request_token_t request_token,
                                 const void *payload,
                                 size_t payload_size) {
-    return pxa_esp_host_post_system_event(app_id, component, opcode, request_token,
-                                          payload, payload_size);
+    char identity[PXA_HOST_PACKAGE_ID_MAX];
+    return caller != NULL &&
+           format_identity_key(caller->publisher_root, caller->app_id, identity) &&
+           pxa_esp_host_post_system_event(identity, caller->runtime_component,
+                                          opcode, request_token, payload,
+                                          payload_size);
 }
 
 bool pxa_host_post_app_system_event(const char *identity_key, uint16_t opcode,

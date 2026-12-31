@@ -116,6 +116,10 @@ int main() {
     start_ok=false;advance_graceful_stop();assert(stops==1 && backs==1 && starts==1 && failures==1);
     reset();g_host.graceful_stop_reason=PXA_STOP_SHUTDOWN;now=200;advance_graceful_stop();
     assert(stops==1 && g_host.shutdown_complete && !lock_depth);
+    /* The old guest already faulted: the shutdown still completes. */
+    reset();g_host.graceful_stop_reason=PXA_STOP_SHUTDOWN;g_host.activation.active_component=PXA_COMPONENT_INVALID;
+    g_host.activation.runtime=nullptr;g_host.activation.active_identity[0]=0;advance_graceful_stop();
+    assert(!stops && g_host.shutdown_complete && !g_host.graceful_stop_active && !lock_depth);
     reset();exit_on_drain=true;advance_graceful_stop();assert(!queries && !stops && g_host.graceful_stop_active);
     reset();g_host.graceful_stop_active=0;g_host.ui_foreground_requested=1;g_host.activation.active_instance_id=17;
     begin_graceful_stop(PXA_STOP_NORMAL,1,1200);

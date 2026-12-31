@@ -36,7 +36,10 @@ typedef struct {
     uint8_t graph_committed;
     uint8_t closing;
     uint8_t asset_active;
-    uint8_t asset_guest_paused;
+    /* What the guest itself paused. Sounds and music are tracked apart: a new
+     * sound resumes sounds only, and either kind may outlive the other. */
+    uint8_t sound_guest_paused;
+    uint8_t music_guest_paused;
 } pxa_esp_audio_slot_t;
 
 typedef struct {
@@ -445,7 +448,7 @@ static pxa_status_t audio_play_sound(void *context,uint64_t session,pxa_asset_ob
     if (!committed) return PXA_STATUS_BAD_STATE;
     if (!play(sink_context,(uint8_t)slot,sound,gain)) return PXA_STATUS_WOULD_BLOCK;
     audio_lock(audio);
-    audio->slots[slot].asset_active = 1; audio->slots[slot].asset_guest_paused = 0;
+    audio->slots[slot].asset_active = 1; audio->slots[slot].sound_guest_paused = 0;
     audio_unlock(audio);
     if (suspended) {
         pxa_esp_audio_asset_sink_t sink;
@@ -474,7 +477,7 @@ static pxa_status_t audio_play_sound_ex(void *context, uint64_t session,
     if (!play) return PXA_STATUS_UNSUPPORTED;
     if (!play(sink_context,(uint8_t)slot,sound,options)) return PXA_STATUS_WOULD_BLOCK;
     audio_lock(audio);
-    audio->slots[slot].asset_active = 1;
+    audio->slots[slot].asset_active = 1; audio->slots[slot].sound_guest_paused = 0;
     audio_unlock(audio);
     return PXA_STATUS_OK;
 }
@@ -569,7 +572,7 @@ static pxa_status_t audio_play_music_impl(void *context,
     ++audio->asset_play_commands;
     if (accepted && slot_index_locked(audio, provider_session) == slot_index) {
         audio->slots[slot_index].asset_active = 1;
-        audio->slots[slot_index].asset_guest_paused = 0;
+        audio->slots[slot_index].music_guest_paused = 0;
         pause_after_play = audio->suspended;
     } else if (!accepted) {
         ++audio->asset_command_failures;
@@ -622,8 +625,23 @@ static pxa_status_t audio_control_music(void *context,uint64_t session,
     portEXIT_CRITICAL(&audio->sink_lock);
     if (!sink.control) return PXA_STATUS_UNSUPPORTED;
     if (suspended && control->action==PXA_AUDIO_ASSET_RESUME) return PXA_STATUS_UNAVAILABLE;
-    return sink.control(sink.context,(uint8_t)slot,control->action,control->gain_db_q8) ?
-        PXA_STATUS_OK : PXA_STATUS_BAD_STATE;
+    if (!sink.control(sink.context,(uint8_t)slot,control->action,control->gain_db_q8))
+        return PXA_STATUS_BAD_STATE;
+    audio_lock(audio);
+    if (slot_index_locked(audio,session)==slot) {
+        if (control->action==PXA_AUDIO_ASSET_PAUSE)
+            audio->slots[slot].music_guest_paused=1;
+        else if (control->action==PXA_AUDIO_ASSET_RESUME || control->action==PXA_AUDIO_ASSET_STOP)
+            audio->slots[slot].music_guest_paused=0;
+    }
+    audio_unlock(audio);
+    return PXA_STATUS_OK;
+}
+
+static void set_guest_paused_locked(pxa_esp_audio_state_t *audio, int slot,
+                                    uint8_t paused) {
+    audio->slots[slot].sound_guest_paused = paused;
+    audio->slots[slot].music_guest_paused = paused;
 }
 
 static pxa_status_t audio_control_asset(
@@ -655,13 +673,13 @@ static pxa_status_t audio_control_asset(
     if (accepted && control->action == PXA_AUDIO_ASSET_STOP &&
         slot_index_locked(audio, provider_session) == slot_index) {
         audio->slots[slot_index].asset_active = 0;
-        audio->slots[slot_index].asset_guest_paused = 0;
+        set_guest_paused_locked(audio, slot_index, 0);
     } else if (accepted &&
                slot_index_locked(audio, provider_session) == slot_index) {
         if (control->action == PXA_AUDIO_ASSET_PAUSE)
-            audio->slots[slot_index].asset_guest_paused = 1;
+            set_guest_paused_locked(audio, slot_index, 1);
         else if (control->action == PXA_AUDIO_ASSET_RESUME)
-            audio->slots[slot_index].asset_guest_paused = 0;
+            set_guest_paused_locked(audio, slot_index, 0);
     } else if (!accepted) {
         ++audio->asset_command_failures;
     }
@@ -698,7 +716,7 @@ static pxa_status_t audio_flush(void *context, uint64_t session) {
 #endif
         pxa_audio_mixer_flush(audio->voices[index]);
         audio->slots[index].asset_active = 0;
-        audio->slots[index].asset_guest_paused = 0;
+        set_guest_paused_locked(audio, index, 0);
     }
     audio_unlock(audio);
     if (index < 0) return PXA_STATUS_NOT_FOUND;
@@ -1009,7 +1027,13 @@ void pxa_esp_audio_set_suspended(bool suspended) {
     pxa_esp_audio_asset_sink_t asset_sink;
     uint16_t pcm_mask = 0;
     uint16_t asset_mask = 0;
+    uint16_t sound_paused_mask = 0;
+    uint16_t music_paused_mask = 0;
+    pxa_host_audio_music_sink_t music_sink;
     uint16_t index;
+    portENTER_CRITICAL(&g_audio.sink_lock);
+    music_sink = g_audio.music_sink;
+    portEXIT_CRITICAL(&g_audio.sink_lock);
     audio_lock(&g_audio);
     if (g_audio.suspended == (uint8_t)suspended) {
         audio_unlock(&g_audio);
@@ -1018,18 +1042,32 @@ void pxa_esp_audio_set_suspended(bool suspended) {
     g_audio.suspended = suspended ? 1u : 0u;
     for (index = 0; index < PXA_ESP_AUDIO_VOICE_COUNT; ++index) {
         if (g_audio.slots[index].active) pcm_mask |= UINT16_C(1) << index;
-        if (g_audio.slots[index].asset_active &&
-            !g_audio.slots[index].asset_guest_paused)
+        if (g_audio.slots[index].sound_guest_paused)
+            sound_paused_mask |= UINT16_C(1) << index;
+        if (g_audio.slots[index].music_guest_paused)
+            music_paused_mask |= UINT16_C(1) << index;
+        if (g_audio.slots[index].asset_active)
             asset_mask |= UINT16_C(1) << index;
     }
     audio_unlock(&g_audio);
     if (asset_sink_snapshot(&g_audio, &asset_sink)) {
         for (index = 0; index < PXA_ESP_AUDIO_VOICE_COUNT; ++index) {
-            if (asset_mask & (UINT16_C(1) << index))
-                (void)asset_sink.control(
-                    asset_sink.context, (uint8_t)index,
-                    suspended ? PXA_AUDIO_ASSET_PAUSE : PXA_AUDIO_ASSET_RESUME,
-                    0);
+            const uint16_t bit = UINT16_C(1) << index;
+            const int sound_paused = (sound_paused_mask & bit) != 0;
+            const int music_paused = (music_paused_mask & bit) != 0;
+            /* Whatever the guest paused stays paused in the foreground. */
+            if (!(asset_mask & bit) || (sound_paused && music_paused)) continue;
+            if (!suspended && sound_paused && music_sink.control) {
+                (void)music_sink.control(music_sink.context, (uint8_t)index,
+                                         PXA_AUDIO_ASSET_RESUME, 0);
+                continue;
+            }
+            (void)asset_sink.control(
+                asset_sink.context, (uint8_t)index,
+                suspended ? PXA_AUDIO_ASSET_PAUSE : PXA_AUDIO_ASSET_RESUME, 0);
+            if (!suspended && music_paused && music_sink.control)
+                (void)music_sink.control(music_sink.context, (uint8_t)index,
+                                         PXA_AUDIO_ASSET_PAUSE, 0);
         }
     }
     if (!suspended) {

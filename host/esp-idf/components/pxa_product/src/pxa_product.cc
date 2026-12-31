@@ -1804,13 +1804,18 @@ bool ManageFile(void*, const char* path, const char* destination,
     if (destination == nullptr || destination[0] == '\0' ||
         !BuildAbsolutePath(destination, target, sizeof(target)) ||
         IsFileManagerMountOrAncestor(target, mounts, mount_count)) return false;
-    struct stat info = {};
-    if (stat(absolute, &info) != 0 || stat(target, &info) == 0) return false;
     const size_t source_length = std::strlen(absolute);
     pxa_volume_info_t source_volume;
     const bool case_insensitive =
         pxa_esp_storage_resolve_volume(absolute, &source_volume) == PXA_STATUS_OK &&
         (source_volume.capabilities & PXA_VOLUME_CASE_INSENSITIVE);
+    // On FAT "photo.jpg" already exists when "Photo.jpg" is renamed to it.
+    const bool respelled = action == PXSYS_REFERENCE_FILE_ACTION_RENAME &&
+        case_insensitive && std::strcmp(absolute, target) != 0 &&
+        strcasecmp(absolute, target) == 0;
+    struct stat info = {};
+    if (stat(absolute, &info) != 0 || (!respelled && stat(target, &info) == 0))
+        return false;
     const int comparison = case_insensitive
         ? strncasecmp(absolute, target, source_length)
         : std::strncmp(absolute, target, source_length);
@@ -2335,13 +2340,15 @@ extern "C" bool pxa_product_start(const pxa_product_profile_t* profile,
         if (started) WatchBluetoothPointers(display, true);
     }
 #endif
+    // The LVGL task is running, so the partial UI must go before the unlock.
+    if (!started) pxa_product_stop();
     lv_unlock();
     if (board->unlock_display != nullptr)
         board->unlock_display(board->context);
     else
         lvgl_port_unlock();
     if (!started) {
-        pxa_product_stop();
+        ShowStartupRecovery(board);
         return false;
     }
     if (board->show_initial_frame != nullptr)

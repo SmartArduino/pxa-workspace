@@ -119,6 +119,63 @@ static pxa_status_t music_play(void *ctx, uint8_t voice, uint64_t session,
         .provider_session=session,.state=PXA_AUDIO_PLAYBACK_READY,.status=PXA_STATUS_OK};
     return PXA_STATUS_OK;
 }
+static pxa_status_t music_peek(void *ctx, pxa_audio_playback_event_t *event);
+static pxa_status_t music_consume(void *ctx, const pxa_audio_playback_event_t *event);
+static void music_close(void *ctx, uint64_t session);
+static bool slot_music_paused, slot_sound_paused;
+static bool tracked_control(void *context, uint8_t voice, uint8_t action, int16_t gain) {
+    (void)context; (void)gain; assert(voice == 1);
+    if (action == PXA_AUDIO_ASSET_PAUSE) slot_music_paused = slot_sound_paused = true;
+    if (action == PXA_AUDIO_ASSET_RESUME) slot_music_paused = slot_sound_paused = false;
+    return true;
+}
+static bool tracked_music_control(void *context, uint8_t voice, uint8_t action, int16_t gain) {
+    (void)gain; assert(context == &music_event && !locked && !depth && voice == 1);
+    if (action == PXA_AUDIO_ASSET_PAUSE) slot_music_paused = true;
+    if (action == PXA_AUDIO_ASSET_RESUME) slot_music_paused = false;
+    return true;
+}
+static bool tracked_sound(void *context, uint8_t voice, pxa_asset_object_t *sound,
+    const pxa_audio_sound_options_t *options) {
+    (void)context; (void)sound; (void)options; assert(voice == 1);
+    slot_sound_paused = false; return true;
+}
+/* What the guest paused stays paused after a trip to the background, and
+ * nothing keeps playing there. */
+static void check_guest_pause(pxa_audio_backend_t *b, uint64_t session,
+    const pxa_audio_asset_t *asset, pxa_asset_object_t *sound) {
+    const pxa_audio_asset_control_t pause = {0, PXA_AUDIO_ASSET_PAUSE}, resume = {0, PXA_AUDIO_ASSET_RESUME};
+    const pxa_audio_sound_options_t options = {-6*256, 2, 1};
+    uint64_t instance;
+    pxa_esp_audio_set_asset_sink(asset_play, tracked_control, NULL);
+    pxa_esp_audio_set_sound_track_sink(tracked_sound, sound_track_control, NULL);
+    pxa_host_audio_music_sink_t music = {.context=&music_event, .play=music_play, .peek=music_peek,
+        .consume=music_consume, .close=music_close, .control=tracked_music_control};
+    pxa_esp_audio_set_music_sink(&music);
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        assert(!b->play_music(b->context, session, asset, &instance));
+        assert(!b->control_asset(b->context, session, &resume));
+        bool music_paused = true, sound_paused = false;
+        if (scenario == 0) assert(!b->control_music(b->context, session, &pause));
+        else assert(!b->control_asset(b->context, session, &pause));
+        if (scenario == 1) assert(!b->play_sound_ex(b->context, session, sound, &options));
+        if (scenario == 2) sound_paused = true;
+        if (scenario == 3) {
+            assert(!b->control_music(b->context, session, &resume));
+            music_paused = false; sound_paused = true;
+        }
+        for (unsigned trip = 0; trip < 2; ++trip) {
+            assert(slot_music_paused == music_paused && slot_sound_paused == sound_paused);
+            pxa_esp_audio_set_suspended(true);
+            assert(slot_music_paused && slot_sound_paused);
+            pxa_esp_audio_set_suspended(false);
+        }
+        assert(slot_music_paused == music_paused);
+    }
+    pxa_esp_audio_set_asset_sink(asset_play, asset_control, NULL);
+    pxa_esp_audio_set_sound_track_sink(sound_track_play, sound_track_control, NULL);
+    pxa_esp_audio_set_music_sink(NULL);
+}
 static pxa_status_t music_peek(void *ctx, pxa_audio_playback_event_t *event) {
     assert(ctx == &music_event && !locked && !depth);
     if (!music_event.instance) return PXA_STATUS_NOT_FOUND;
@@ -284,6 +341,9 @@ int main(void) {
     pxa_esp_audio_set_suspended(true);
     assert(b.play_sound_ex(b.context,c,sound,&tracked)==PXA_STATUS_UNAVAILABLE);
     pxa_esp_audio_set_suspended(false);
+    music_session=c;music_plays=0;
+    check_guest_pause(&b,c,&asset,sound);
+    music_plays=0;music_event.instance=0;
     pxa_asset_object_release(sound);
     uint64_t instance=99;
     assert(b.play_music(b.context,c,&asset,&instance)==PXA_STATUS_UNSUPPORTED && !instance);

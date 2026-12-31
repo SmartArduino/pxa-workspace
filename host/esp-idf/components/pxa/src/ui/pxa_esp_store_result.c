@@ -42,10 +42,9 @@ static void close_result(void) {
 }
 
 static void result_response(lv_event_t *event) {
-    uint32_t prompt_id = g_result_prompt_id;
     bool open = (uintptr_t)lv_event_get_user_data(event) != 0;
-    close_result();
-    (void)pxa_esp_host_respond_store_result(prompt_id, open);
+    /* A full command queue keeps the dialog open for another try. */
+    if (pxa_esp_host_respond_store_result(g_result_prompt_id, open)) close_result();
 }
 
 static void refresh_scrolled_overlay(lv_event_t *event) {

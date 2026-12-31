@@ -858,7 +858,7 @@ static void runtime_event(void* context, pxa_host_runtime_event_t type,
 static void complete_system_request(system_request_t* request, pxsys_status_t status,
                                     const void* payload, size_t payload_size) {
     (void)pxa_host_complete_system_request(
-        request->caller.app_id, request->component, request->request_id,
+        &request->caller, request->request_id,
         (int32_t)pxsys_status_to_pxa(status), payload, payload_size);
 }
 
@@ -913,8 +913,7 @@ static void deliver_topic_event(void* context, const pxsys_topic_event_t* event)
         return;
     if (pxsys_pxa_gateway_encode_topic(event, encoded, capacity, &encoded_size) ==
         PXSYS_STATUS_OK) {
-        (void)pxa_host_post_system_event(subscription->caller.app_id,
-                                         subscription->caller.runtime_component,
+        (void)pxa_host_post_system_event(&subscription->caller,
                                          PXA_HOST_SYSTEM_TOPIC_EVENT, 0, encoded, encoded_size);
     }
     bridge->allocator.release(bridge->allocator.context, encoded);
@@ -1084,7 +1083,7 @@ static pxsys_status_t invoke_pxa_endpoint(void* context, const pxsys_service_req
     pending->call_id = bridge->next_call_id;
     pending->request_id = request->request_id;
     pending->occupied = 1;
-    if (!pxa_host_post_system_event(endpoint->caller.app_id, endpoint->caller.runtime_component,
+    if (!pxa_host_post_system_event(&endpoint->caller,
                                     PXA_HOST_SYSTEM_SERVICE_REQUEST, 0, encoded, encoded_size)) {
         memset(pending, 0, sizeof(*pending));
         bridge->allocator.release(bridge->allocator.context, encoded);
