@@ -378,11 +378,20 @@ done:
 #endif
     }
 }
+/* Reading signed manifests needs more stack than an unmount caller guarantees. */
+static void recheck_task(void *arg) {
+    (void)arg;
+    pxa_esp_card_catalog_recheck();
+    vTaskDeleteWithCaps(NULL);
+}
 void pxa_esp_card_apps_unmounted(uint64_t epoch) {
     if(!__atomic_load_n(&bootstrapped,__ATOMIC_ACQUIRE))return;
     forget_scan(epoch);
     pxa_esp_ui_card_dismiss(epoch);
-    pxa_esp_card_catalog_detach(epoch);
+    if(pxa_esp_card_catalog_detach(epoch) &&
+       xTaskCreateWithCaps(recheck_task,"pxa_card_check",16384,NULL,1,NULL,
+           MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)!=pdPASS)
+        ESP_LOGW(TAG,"Not enough memory to recheck duplicate installations");
 }
 void pxa_esp_card_apps_start(void) {
     __atomic_store_n(&bootstrapped,true,__ATOMIC_RELEASE);

@@ -82,6 +82,8 @@ pxa_status_t pxa_esp_installations_card_permissions(pxa_esp_installations_t *,co
 pxa_status_t pxa_esp_installations_permissions(pxa_esp_installations_t *,const pxa_posix_app_home_t *,pxa_permission_store_t *);
 pxa_status_t pxa_esp_installations_set_enabled(pxa_esp_installations_t *,const char *locator,
     uint64_t expected_generation,uint8_t enabled,pxa_posix_app_home_t *);
+/* Remove every private generation older than the committed home record. */
+pxa_status_t pxa_esp_installations_retire_old_data(const pxa_posix_app_home_t *home);
 /* Idle home only. Prepares a fresh private generation, commits both local
  * record slots, then retires the previous data root. Output remains populated
  * if only post-commit garbage collection failed. */

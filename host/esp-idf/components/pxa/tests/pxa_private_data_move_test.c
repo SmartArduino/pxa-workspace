@@ -28,6 +28,17 @@ int main(void) {
     assert(mkdir(path,0700)==0);
     assert(pxa_private_data_move(old,next,"publisher:old")==PXA_STATUS_OK);
     assert(rmdir(dest)==0);
+    /* A receipt cut short by a reset proves the rename had not started. */
+    char receipt[220];snprintf(receipt,sizeof(receipt),"%s/.pxa-data-move",next);
+    for(size_t written=0;written<2;++written) {
+        assert(mkdir(path,0700)==0 && unlink(receipt)==0);put(receipt,written?"publ":"");
+        assert(pxa_private_data_move(old,next,"publisher:old")==PXA_STATUS_OK);
+        assert(access(dest,F_OK)==0 && access(path,F_OK)!=0);
+        /* Without the source directory it proves nothing. */
+        assert(unlink(receipt)==0);put(receipt,"publ");
+        assert(pxa_private_data_move(old,next,"publisher:old")==PXA_STATUS_DENIED);
+        assert(rmdir(dest)==0);
+    }
     /* A destination without a receipt must never be adopted. */
     snprintf(dest,sizeof(dest),"%s/.pxa-data-move",next);assert(unlink(dest)==0);
     snprintf(dest,sizeof(dest),"%s/data",next);assert(mkdir(dest,0700)==0);

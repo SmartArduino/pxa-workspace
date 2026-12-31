@@ -1311,19 +1311,23 @@ static pxa_status_t card_entry_home(const pxa_esp_package_entry_t *entry,pxa_pos
         status=PXA_STATUS_DENIED;
     return status;
 }
-void pxa_esp_card_catalog_detach(uint64_t epoch) {
-    if(!store_is_initialized() || !take_lock(g_store->transaction_lock))return;
-    bool changed=false;
+bool pxa_esp_card_catalog_detach(uint64_t epoch) {
+    if(!store_is_initialized() || !take_lock(g_store->transaction_lock))return false;
+    bool changed=false,duplicated=false;
     if(take_lock(g_store->metadata_lock)) {
         for(size_t i=0;i<PXA_ESP_STORAGE_MAX_VOLUMES;++i)
             if(g_store->catalogued_volumes[i]==epoch)g_store->catalogued_volumes[i]=0;
-        for(size_t i=g_store->entry_count;i>0;--i)if(g_store->entries[i-1].volume_local && g_store->entries[i-1].mount_epoch==epoch) {
-            remove_entry_at(i-1);changed=true;
+        for(size_t i=g_store->entry_count;i>0;--i) {
+            duplicated=duplicated || g_store->entries[i-1].ambiguous;
+            if(g_store->entries[i-1].volume_local && g_store->entries[i-1].mount_epoch==epoch) {
+                remove_entry_at(i-1);changed=true;
+            }
         }
         release_lock(g_store->metadata_lock);
     }
     release_lock(g_store->transaction_lock);
     if(changed)pxa_host_notify_catalog_changed();
+    return duplicated;
 }
 
 static bool package_entry_has_home(const pxa_esp_package_entry_t *entry) {
@@ -1581,6 +1585,9 @@ static int migrate_legacy_package(
 
     old_data_exists = is_directory(legacy_data);
     if (old_data_exists && owner_matches) {
+        /* A launch from the new slot may already have created an empty
+         * directory. rmdir keeps any directory that holds data. */
+        if (is_directory(composite_data)) (void)rmdir(composite_data);
         if (is_directory(composite_data) || rename(legacy_data, composite_data) != 0) {
             ESP_LOGW(PXA_ESP_PACKAGE_TAG,
                      "Retaining conflicting legacy private data for %s",
@@ -1658,6 +1665,8 @@ static void scan_installed(void) {
             continue;
         }
         if (strcmp(entry->d_name, app_id) == 0) {
+            /* The installer reports the migrated Package through this result. */
+            if (!bind_store_result_buffers(&result)) continue;
             (void)migrate_legacy_package(path, app_id, publisher_root,
                                          canonical, storage_key, &result);
         } else if (strcmp(entry->d_name, storage_key) == 0) {
@@ -1931,6 +1940,22 @@ pxa_status_t pxa_esp_card_catalog_attach(uint64_t epoch) {
     release_lock(g_store->transaction_lock);
     if(added)pxa_host_notify_catalog_changed();
     return status;
+}
+
+/* Only one entry represents an App installed on two volumes, and it stays
+ * disabled while both are present. After one of them left, read the remaining
+ * volumes again so the surviving installation returns to normal. */
+void pxa_esp_card_catalog_recheck(void) {
+    if(!store_is_initialized() || !take_lock(g_store->transaction_lock))return;
+    if(take_lock(g_store->metadata_lock)) {
+        uint64_t epochs[PXA_ESP_STORAGE_MAX_VOLUMES];
+        memcpy(epochs,g_store->catalogued_volumes,sizeof(epochs));
+        for(size_t i=0;i<g_store->entry_count;++i)g_store->entries[i].ambiguous=0;
+        for(size_t i=0;i<PXA_ESP_STORAGE_MAX_VOLUMES;++i)if(epochs[i])(void)catalog_volume(epochs[i]);
+        release_lock(g_store->metadata_lock);
+    }
+    release_lock(g_store->transaction_lock);
+    pxa_host_notify_catalog_changed();
 }
 
 static void scan_volume_homes(void) {
@@ -4482,9 +4507,7 @@ static pxa_status_t card_change_data(pxa_esp_package_entry_t *entry,bool forget,
     status=pxa_esp_volumes_bind_app_home(home.home,entry->mount_epoch);
     if(status!=PXA_STATUS_OK)return status;
     uint64_t old=home.record.generation;
-    char previous[PXA_POSIX_APP_PATH_BYTES];
-    status=pxa_posix_app_home_path(&home,PXA_POSIX_APP_HOME_PRIVATE,previous,sizeof(previous));
-    if(status==PXA_STATUS_OK && (old==UINT64_MAX || home.record.data_generation==UINT64_MAX))status=PXA_STATUS_LIMIT_EXCEEDED;
+    if(old==UINT64_MAX || home.record.data_generation==UINT64_MAX)status=PXA_STATUS_LIMIT_EXCEEDED;
     if(status==PXA_STATUS_OK) {
         ++home.record.generation;
         if(forget)home.record.flags=PXA_INSTALL_RECORD_ARCHIVED;
@@ -4500,10 +4523,8 @@ static pxa_status_t card_change_data(pxa_esp_package_entry_t *entry,bool forget,
     if(committed) {
         entry->install_generation=home.record.generation;entry->data_generation=home.record.data_generation;
         entry->permission_summary_known=0;entry->granted_permissions=0;entry->granted_permission_count=0;
-        if(!keep_data) {
-            status=pxa_posix_fs_remove_tree(previous);
-            if(status==PXA_STATUS_NOT_FOUND)status=PXA_STATUS_OK;
-        }
+        /* Also collect generations an earlier interrupted clear left behind. */
+        if(!keep_data)status=pxa_esp_installations_retire_old_data(&home);
         if(forget)for(unsigned slot=0;slot<2;++slot) {
             char package[PXA_ESP_PACKAGE_ROOT_BYTES];
             if(pxa_esp_card_code_path(&home,slot,package,sizeof(package))==PXA_STATUS_OK)
@@ -4618,43 +4639,50 @@ static bool uninstall_package(const char *identity, bool keep_data) {
         return false;
     }
     manifest_size = manifest_size_at_root(installed_root);
-    if (manifest_size == 0 || !ensure_encoded_capacity(manifest_size)) {
-        release_lock(g_store->metadata_lock);
+    memset(&result, 0, sizeof(result));
+    result.struct_size = sizeof(result);
+    /* The store's own buffers belong to metadata_lock, and another task can
+     * reload them while this one removes files without holding it. */
+    if (manifest_size != 0) {
+        result.encoded_capacity = manifest_size;
+        result.encoded = esp_alloc(result.encoded_capacity);
+        result.manifest_workspace_size = g_store->manifest_workspace_size;
+        result.manifest_workspace = esp_alloc(result.manifest_workspace_size);
+    }
+    release_lock(g_store->metadata_lock);
+    if (result.encoded == NULL || result.manifest_workspace == NULL) {
+        free(result.encoded);
+        free(result.manifest_workspace);
         release_lock(g_store->transaction_lock);
         return false;
     }
-    release_lock(g_store->metadata_lock);
     memset(&identity_struct, 0, sizeof(identity_struct));
     memcpy(id_bytes, app_id, id_size);
     id_bytes[id_size] = '\0';
     identity_struct.app_id = (pxa_bytes_t){id_bytes, id_size};
     identity_struct.publisher_key_id =
         (pxa_bytes_t){publisher_key_id, PXA_PACKAGE_DIGEST_BYTES};
-    memset(&result, 0, sizeof(result));
-    result.struct_size = sizeof(result);
-    result.manifest_workspace = g_store->manifest_workspace;
-    result.manifest_workspace_size = g_store->manifest_workspace_size;
-    result.encoded = g_store->encoded;
-    result.encoded_capacity = g_store->encoded_capacity;
     result.manifest = &manifest;
     result.root = verified_root;
     result.root_capacity = sizeof(verified_root);
     status = pxa_posix_installer_load_current(g_store->installer,
                                               &identity_struct, &result);
-    {
+    if (status == PXA_STATUS_OK) {
         uint8_t manifest_root[PXA_PACKAGE_DIGEST_BYTES];
-        if (status != PXA_STATUS_OK ||
-            !manifest_matches_app_id(manifest, (const char *)id_bytes) ||
+        if (!manifest_matches_app_id(manifest, (const char *)id_bytes) ||
             !manifest_publisher_root(manifest, manifest_root) ||
             memcmp(manifest_root, publisher_key_id,
                    sizeof(publisher_key_id)) != 0) {
-            release_lock(g_store->transaction_lock);
-            return false;
+            status = PXA_STATUS_DENIED;
         }
     }
-    status = pxa_posix_installer_uninstall(g_store->installer,
-                                           &identity_struct);
+    if (status == PXA_STATUS_OK) {
+        status = pxa_posix_installer_uninstall(g_store->installer,
+                                               &identity_struct);
+    }
     if (status != PXA_STATUS_OK) {
+        free(result.encoded);
+        free(result.manifest_workspace);
         release_lock(g_store->transaction_lock);
         return false;
     }
@@ -4683,6 +4711,8 @@ static bool uninstall_package(const char *identity, bool keep_data) {
                 manifest->permission_count) != PXA_STATUS_OK)
             cleanup_ok = false;
     }
+    free(result.encoded);
+    free(result.manifest_workspace);
     if (!take_lock(g_store->metadata_lock)) {
         release_lock(g_store->transaction_lock);
         return false;

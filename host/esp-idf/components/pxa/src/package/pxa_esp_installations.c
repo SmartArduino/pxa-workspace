@@ -728,7 +728,7 @@ pxa_status_t pxa_esp_installations_set_enabled(pxa_esp_installations_t *owner,co
     status=visible(owner,locator);if(status!=PXA_STATUS_OK)return status;
     return pxa_posix_app_store_set_enabled(&owner->config,locator,expected,enabled,home);
 }
-static pxa_status_t retire_old_data(const pxa_posix_app_home_t *home) {
+pxa_status_t pxa_esp_installations_retire_old_data(const pxa_posix_app_home_t *home) {
     char path[PXA_POSIX_APP_PATH_BYTES],parent[PXA_POSIX_APP_PATH_BYTES];
     int n=snprintf(path,sizeof(path),"%s/private",home->home);
     if(n<0 || (size_t)n>=sizeof(path))return PXA_STATUS_LIMIT_EXCEEDED;
@@ -737,7 +737,7 @@ static pxa_status_t retire_old_data(const pxa_posix_app_home_t *home) {
     n=snprintf(parent,sizeof(parent),"%s/data",home->home);
     if(n<0 || (size_t)n>=sizeof(parent))return PXA_STATUS_LIMIT_EXCEEDED;
     DIR *directory=opendir(parent);
-    if(!directory)return result!=PXA_STATUS_OK?result:PXA_STATUS_IO_ERROR;
+    if(!directory)return result!=PXA_STATUS_OK || errno==ENOENT?result:PXA_STATUS_IO_ERROR;
     for(;;) {
         errno=0;struct dirent *entry=readdir(directory);
         if(!entry) {if(errno && result==PXA_STATUS_OK)result=PXA_STATUS_IO_ERROR;break;}
@@ -771,7 +771,7 @@ pxa_status_t pxa_esp_installations_reset_data(pxa_esp_installations_t *owner,con
     if(status!=PXA_STATUS_OK)return status;
     /* Both record slots now reference the fresh root; no interrupted metadata
      * fallback can resurrect a deleted data generation. */
-    return retire_old_data(home);
+    return pxa_esp_installations_retire_old_data(home);
 }
 #define REMOVED_HOMES ".removed-apps"
 #define REMOVED_HOME_NAME_BYTES 33u

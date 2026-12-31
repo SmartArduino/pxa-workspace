@@ -8,8 +8,19 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#undef renameat /* The build renames it everywhere, the declaration included. */
+int renameat(int,const char *,int,const char *);
+/* FAT refuses to replace an existing name. */
+static int fail_publish;
+int pxa_test_fat_renameat(int from,const char *old,int to,const char *name) {
+    struct stat st;
+    if(!fstatat(to,name,&st,AT_SYMLINK_NOFOLLOW)) {errno=EEXIST;return -1;}
+    if(fail_publish && !strncmp(old,".pxa-local-",11)) {fail_publish=0;errno=EIO;return -1;}
+    return renameat(from,old,to,name);
+}
 static record_test_auth_context_t key={{1},1};
 pxa_status_t pxa_esp_record_seal(pxa_bytes_t purpose,pxa_bytes_t binding,pxa_bytes_t body,uint8_t tag[32]) {
     return record_test_tag(&key,purpose,binding,body,tag);
@@ -56,6 +67,9 @@ int main(void) {
     char fresh[130],local[130],local_path[512],local_marker[512];
     snprintf(fresh,sizeof(fresh),"%.64s/new-game",logical);
     assert(pxa_esp_publisher_map(root,&foreign,"apps",fresh,0,local,sizeof(local))==PXA_STATUS_DENIED);
+    /* Interrupt after the marker is final but before the directory is visible. */
+    fail_publish=1;
+    assert(pxa_esp_publisher_prepare_home(root,&foreign,"apps",fresh)==PXA_STATUS_IO_ERROR && !fail_publish);
     assert(!pxa_esp_publisher_prepare_home(root,&foreign,"apps",fresh));
     assert(!pxa_esp_publisher_map(root,&foreign,"apps",fresh,0,local,sizeof(local)));
     assert(!strncmp(local,"pxa-local-",10) && strstr(local,"/new-game"));

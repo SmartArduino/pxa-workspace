@@ -13,6 +13,7 @@ python3 "$project_dir/host/esp-idf/components/pxa_product/tests/test_storage_sta
 python3 "$tests_dir/test_native_move_ui.py"
 python3 "$tests_dir/test_native_file_ui.py"
 python3 "$tests_dir/test_legacy_catalog.py"
+python3 "$tests_dir/test_card_catalog.py"
 python3 "$tests_dir/test_builtin_catalog.py"
 python3 "$tests_dir/test_package_deploy.py"
 python3 "$tests_dir/test_resource_placement.py"
@@ -83,10 +84,10 @@ build_and_run container_fetch \
 profile_version=$(<"$pxa_system_dir/VERSION")
 for target in ESP32S3 ESP32S31 ESP32P4 UNKNOWN; do
   reuse_flags=()
-  if [[ $target == ESP32P4 || $target == ESP32S31 ]]; then reuse_flags=(-DPXA_ESP_HTTP_REUSE=1); fi
 build_and_run http_exchange \
   "${adapter_includes[@]}" "$tests_dir/pxa_esp_http_exchange_test.c"
 
+  if [[ $target == ESP32P4 || $target == ESP32S31 ]]; then reuse_flags=(-DPXA_ESP_HTTP_REUSE=1); fi
   build_and_run "net_backend_$target" "${reuse_flags[@]}" "-DCONFIG_IDF_TARGET_$target=1" -DCONFIG_SPIRAM=1 \
     "-DPXA_TEST_PROFILE_VERSION=\"$profile_version\"" "${adapter_includes[@]}" "$tests_dir/pxa_esp_net_backend_test.c" \
     "$component_dir/src/services/pxa_esp_wifi_transfer.c" -pthread \
@@ -206,6 +207,7 @@ python3 "$tests_dir/test_legacy_update.py" --libpxa "$libpxa_build/libpxa.a"
 build_and_run install_approval "${adapter_includes[@]}" \
   "$tests_dir/pxa_esp_install_approval_test.c" "$component_dir/src/package/pxa_esp_install_approval.c" \
   "$libpxa_build/libpxa.a" -lm
+python3 "$tests_dir/test_legacy_migration.py" --libpxa "$libpxa_build/libpxa.a"
 build_and_run private_copy "${adapter_includes[@]}" \
   "$tests_dir/pxa_esp_private_copy_test.c" "$component_dir/src/services/pxa_esp_private_copy.c" \
   "$pxa_system_dir/libpxa/adapters/openssl/pxa_openssl.c" "$libpxa_build/libpxa.a" -lcrypto -lm
@@ -246,7 +248,7 @@ card_sources=(
 )
 build_and_run card_restore -std=c11 "$tests_dir/pxa_esp_card_restore_test.c" "${card_sources[@]}"
 build_and_run card_home "$tests_dir/pxa_esp_card_home_test.c" "$component_dir/src/package/pxa_esp_card_home.c" "${card_sources[@]}"
-build_and_run publisher_directory "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests" \
+build_and_run publisher_directory -Drenameat=pxa_test_fat_renameat "${adapter_includes[@]}" -I"$pxa_system_dir/libpxa/adapters/tests" \
   "$tests_dir/pxa_esp_publisher_directory_test.c" "$component_dir/src/package/pxa_esp_publisher_directory.c" \
   "$libpxa_build/libpxa.a" -lcrypto
 build_and_run app_storage -DESP_PLATFORM=1 -DCONFIG_LITTLEFS_FCNTL_GET_PATH=0 \

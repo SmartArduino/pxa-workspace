@@ -23,7 +23,7 @@
 static pxa_openssl_publisher_key_t publisher;
 static record_test_auth_context_t device_key={{1},1};
 static uint64_t free_bytes=UINT64_C(128)*1024*1024;
-static int fail_after_rename,fail_target_commit,source_renamed;
+static int fail_after_rename,fail_target_commit,fail_receipt,source_renamed;
 static unsigned random_state=1;
 static int reject_oversized_manifest_allocation;
 static const char *expected_save="a real retained save";
@@ -58,6 +58,9 @@ pxa_status_t pxa_esp_package_installer_profile(pxa_posix_installer_config_t *con
     config->flags=PXA_POSIX_INSTALLER_FLAG_SKIP_LOCK;pxa_package_limits_init(&config->limits);return PXA_STATUS_OK;
 }
 pxa_status_t pxa_esp_record_seal(pxa_bytes_t purpose,pxa_bytes_t binding,pxa_bytes_t body,uint8_t tag[32]) {
+    if(fail_receipt && purpose.size==23 && !memcmp(purpose.data,"pxa.install.transfer.v1",23)) {
+        fail_receipt=0;return PXA_STATUS_IO_ERROR;
+    }
     if(source_renamed && fail_target_commit && purpose.size==16 && !memcmp(purpose.data,"install-record/1",16)) {
         fail_target_commit=0;return PXA_STATUS_UNAVAILABLE;
     }
@@ -313,6 +316,15 @@ int main(int argc,char **argv) {
     --free_bytes;
     assert(pxa_esp_app_transfer_begin(source_epoch,target_epoch,locator,1,NULL,&result,&home)==PXA_STATUS_QUOTA_EXCEEDED);
     ++free_bytes;
+    /* A move that never recorded its first receipt leaves an empty target
+     * home. Later attempts must reclaim it, not treat it as an installation. */
+    fail_receipt=1;
+    assert(pxa_esp_app_transfer_begin(source_epoch,target_epoch,locator,1,NULL,&result,&home)==PXA_STATUS_IO_ERROR && !fail_receipt);
+    char residue[768];assert(snprintf(residue,sizeof(residue),"%s/PXA/apps/%s",target_path,locator)<(int)sizeof(residue));
+    assert(!lstat(residue,&untouched_info));
+    path(filename,sizeof(filename),residue,"unknown");save(residue,"unknown","x",1);
+    assert(pxa_esp_app_transfer_plan(source_epoch,target_epoch,locator,1,&approved,&estimate)==PXA_STATUS_BAD_STATE);
+    assert(!unlink(filename) && !pxa_esp_app_transfer_plan(source_epoch,target_epoch,locator,1,&approved,&estimate));
     /* Fail after a partial private copy, then let the source change its save.
      * A retry must rebuild that unpublished snapshot, never merge old data. */
     grants[sizeof(grants)-1]^=1;

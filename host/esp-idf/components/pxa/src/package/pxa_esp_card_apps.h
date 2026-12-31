@@ -26,5 +26,7 @@ pxa_status_t pxa_esp_card_create_code_slot(const pxa_posix_app_home_t *,unsigned
 pxa_status_t pxa_esp_card_approve(const pxa_esp_card_candidate_t *,bool consent,pxa_posix_app_home_t *);
 pxa_status_t pxa_esp_card_commit(const pxa_posix_app_home_t *,uint64_t expected);
 pxa_status_t pxa_esp_card_catalog_attach(uint64_t);
-void pxa_esp_card_catalog_detach(uint64_t);
+/* True if an App was installed on two volumes; follow with a recheck. */
+bool pxa_esp_card_catalog_detach(uint64_t);
+void pxa_esp_card_catalog_recheck(void);
 #endif

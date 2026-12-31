@@ -644,6 +644,29 @@ static pxa_status_t require_bound_manual_media(transfer_t *move) {
     if(close(current)!=0 && status==PXA_STATUS_OK)status=io_error();
     return status;
 }
+static DIR *directory_stream(int directory) {
+    int copy=dup(directory);if(copy<0)return NULL;
+    DIR *stream=fdopendir(copy);if(!stream) {int saved=errno;close(copy);errno=saved;}
+    return stream;
+}
+/* begin_move creates the target home before its first receipt is durable. A
+ * home holding at most unpublished receipts never became a transfer; report it
+ * as absent so the move can be retried. Any other content belongs to somebody. */
+static pxa_status_t reclaim_unrecorded_home(int directory) {
+    static const char *const pending[]={PXA_ESP_TRANSFER_SLOT_0 ".pending",PXA_ESP_TRANSFER_SLOT_1 ".pending"};
+    DIR *stream=directory_stream(directory);if(!stream)return io_error();
+    pxa_status_t status=PXA_STATUS_NOT_FOUND;
+    for(;;) {
+        errno=0;struct dirent *entry=readdir(stream);
+        if(!entry) {if(errno)status=io_error();break;}
+        if(strcmp(entry->d_name,".") && strcmp(entry->d_name,"..") &&
+            strcmp(entry->d_name,pending[0]) && strcmp(entry->d_name,pending[1])) {status=PXA_STATUS_BAD_STATE;break;}
+    }
+    if(closedir(stream)!=0 && status==PXA_STATUS_NOT_FOUND)status=io_error();
+    for(unsigned i=0;i<2 && status==PXA_STATUS_NOT_FOUND;++i)
+        if(unlinkat(directory,pending[i],0)!=0 && errno!=ENOENT)status=io_error();
+    return status;
+}
 static pxa_status_t prepare_source(transfer_t *move,uint64_t source_epoch,uint64_t expected,
     const pxa_install_record_t *approved,pxa_posix_installer_result_t **result) {
     pxa_status_t status=pxa_esp_installations_open(source_epoch,&move->source);
@@ -665,9 +688,10 @@ static pxa_status_t prepare_source(transfer_t *move,uint64_t source_epoch,uint64
     if(status!=PXA_STATUS_OK)return status;
     int parent=-1,directory=-1;
     status=home_directory(move->target,move->locator,0,&parent,&directory);
+    if(status==PXA_STATUS_OK)status=reclaim_unrecorded_home(directory);
     if(directory>=0)close(directory);
     if(parent>=0)close(parent);
-    if(status!=PXA_STATUS_NOT_FOUND)return status==PXA_STATUS_OK?PXA_STATUS_BAD_STATE:status;
+    if(status!=PXA_STATUS_NOT_FOUND)return status;
     if(archived)return PXA_STATUS_OK;
     move->stage="inspect-source";
     status=pxa_posix_app_home_path(&move->original,PXA_POSIX_APP_HOME_PACKAGE,move->source_package,sizeof(move->source_package));
@@ -774,11 +798,6 @@ static int publisher_bytes(const char *name,uint8_t bytes[32]) {
         bytes[i]=(uint8_t)value;
     }
     return 1;
-}
-static DIR *directory_stream(int directory) {
-    int copy=dup(directory);if(copy<0)return NULL;
-    DIR *stream=fdopendir(copy);if(!stream) {int saved=errno;close(copy);errno=saved;}
-    return stream;
 }
 pxa_status_t pxa_esp_app_transfer_visit(uint64_t epoch,pxa_esp_app_transfer_visitor_fn visitor,void *context,size_t *count) {
     if(!visitor || !count)return PXA_STATUS_INVALID_ARGUMENT;

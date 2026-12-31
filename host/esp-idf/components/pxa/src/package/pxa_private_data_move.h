@@ -45,16 +45,23 @@ static pxa_status_t pxa_private_data_move(const char *from_root,const char *to_r
     snprintf(from,sizeof(from),"%s/data",from_root);
     snprintf(to,sizeof(to),"%s/data",to_root);
     snprintf(receipt,sizeof(receipt),"%s/.pxa-data-move",to_root);
+    int source=pxa_data_directory(from),target=pxa_data_directory(to);
+    if(source<0 || target<0)return PXA_STATUS_DENIED;
     struct stat st;int recorded=0;
-    if(pxa_data_lstat(receipt,&st)==0) {
+    int found=pxa_data_lstat(receipt,&st)==0;
+    if(!found && errno!=ENOENT)return PXA_STATUS_IO_ERROR;
+    if(found && S_ISREG(st.st_mode) && st.st_size<(off_t)length && source && !target) {
+        /* Interrupted while writing the intent, so the move cannot have run. */
+        if(unlink(receipt)!=0)return PXA_STATUS_IO_ERROR;
+        found=0;
+    }
+    if(found) {
         if(!S_ISREG(st.st_mode) || st.st_size!=(off_t)length)return PXA_STATUS_DENIED;
         int fd=open(receipt,O_RDONLY);if(fd<0)return PXA_STATUS_IO_ERROR;
         ssize_t n=read(fd,owner,sizeof(owner));close(fd);
         if(n!=(ssize_t)length || memcmp(owner,source_identity,length))return PXA_STATUS_DENIED;
         recorded=1;
-    } else if(errno!=ENOENT)return PXA_STATUS_IO_ERROR;
-    int source=pxa_data_directory(from),target=pxa_data_directory(to);
-    if(source<0 || target<0)return PXA_STATUS_DENIED;
+    }
     if(target)return recorded && !source?PXA_STATUS_OK:PXA_STATUS_DENIED;
     if(!source)return PXA_STATUS_NOT_FOUND;
     snprintf(parent,sizeof(parent),"%s",to_root);
@@ -64,7 +71,7 @@ static pxa_status_t pxa_private_data_move(const char *from_root,const char *to_r
         if(fd<0)return PXA_STATUS_IO_ERROR;
         int written=write(fd,source_identity,length)==(ssize_t)length;
         int synced=fsync(fd)==0;int closed=close(fd)==0;
-        if(!written || !synced || !closed)return PXA_STATUS_IO_ERROR;
+        if(!written || !synced || !closed) {(void)unlink(receipt);return PXA_STATUS_IO_ERROR;}
     }
 #ifndef ESP_PLATFORM
     /* Persist the new receipt's directory entry before the move is possible. */

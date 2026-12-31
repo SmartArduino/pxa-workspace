@@ -211,6 +211,9 @@ static pxa_status_t write_marker(int parent,const char *name,const uint8_t recor
         if(status==PXA_STATUS_OK && fsync(fd)!=0)status=error();
         if(close(fd)!=0 && status==PXA_STATUS_OK)status=error();
     }
+    /* An interrupted setup can leave its marker in this still hidden directory,
+     * and FAT rename never replaces an existing file. */
+    if(status==PXA_STATUS_OK && unlinkat(dir,MARKER,0)!=0 && errno!=ENOENT)status=error();
     if(status==PXA_STATUS_OK && renameat(dir,MARKER ".pending",dir,MARKER)!=0)status=error();
     if(status==PXA_STATUS_OK && fsync(dir)!=0)status=error();
     if(close(dir)!=0 && status==PXA_STATUS_OK)status=error();
