@@ -25,6 +25,7 @@
 | 存储与 USB | TF 卡，两个 Type-C（调试串口、高速 USB） |
 
 - **资料与例程**：[SmartArduino/ESPP4-A](https://github.com/SmartArduino/ESPP4-A)，包含原理图、引脚、外设例程和基于这块板子的开源项目
+- **资料站**：[p4a.doit.am](https://p4a.doit.am)，包含接线图、上手教程、引脚表、设计文件和这块板子的其他固件
 - **安装 PXA**：[网页烧录](https://pxa.doit.am/flash) · [固件下载](https://github.com/SmartArduino/pxa-workspace/releases/latest) · [板级说明](firmware/boards/espp4-a/README.md)
 - **购买**：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）
 

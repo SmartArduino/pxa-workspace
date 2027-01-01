@@ -23,6 +23,7 @@ An ESP32 firmware workspace for PXA. Connect displays, touch, buttons, audio and
 | Storage and USB | TF card, two Type-C ports (debug UART and high-speed USB) |
 
 - **Documentation and examples**: [SmartArduino/ESPP4-A](https://github.com/SmartArduino/ESPP4-A/blob/main/README_EN.md) has the schematic, pinout, peripheral examples and open-source projects for this board
+- **Resource site**: [p4a.doit.am](https://p4a.doit.am/en/) has the wiring, tutorials, pin table, design files and other firmware for this board
 - **Install PXA**: [web flasher](https://pxa.doit.am/en/flash/) · [firmware downloads](https://github.com/SmartArduino/pxa-workspace/releases/latest) · [board guide (Chinese)](firmware/boards/espp4-a/README.md)
 - **Buy**: [Doiting store](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/) (international) · [Taobao](https://item.taobao.com/item.htm?id=1095988190697) (mainland China)
 
