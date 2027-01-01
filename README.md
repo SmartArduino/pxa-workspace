@@ -1,6 +1,6 @@
 # PXA Workspace
 
-[English](README.en.md) · [开发文档](https://pxa.doit.am/docs/) · [下载](https://pxa.doit.am/docs/downloads/)
+[English](README.en.md) · [开发文档](https://pxa.doit.am/docs/) · [下载](https://pxa.doit.am/docs/downloads/) · [ESPP4-A 开发板](https://github.com/SmartArduino/ESPP4-A)
 
 > **PXA Workspace** is the ESP32 firmware workspace for PXA, an Android-like app system for ESP32-class devices. **[Read this page in English →](README.en.md)**
 
@@ -9,6 +9,24 @@
 - **板级集成**：每块板子维护自己的驱动、配置、分区和依赖，使用统一命令构建。
 - **应用开发**：桌面模拟器调试界面与交互，PXADB 连接真机安装应用、查看日志和传输文件。
 - **产品交付**：按板型管理系统资源与出厂预置，日常应用迭代无需重新构建固件。
+
+## 重点支持开发板 ESPP4-A
+
+<p align="center"><a href="https://github.com/SmartArduino/ESPP4-A"><img src="docs/images/espp4-a-devkit.jpg" width="480" alt="ESPP4-A 开发板，搭载 ESP32-P4 模组"></a></p>
+
+**[ESPP4-A](https://github.com/SmartArduino/ESPP4-A)** 是 PXA 重点支持的开发板。第一次接触 PXA，推荐从它开始：连上电脑用浏览器烧录，就能使用桌面、商城和应用。
+
+| 部分 | 配置 |
+| --- | --- |
+| 主控 | ESP32-P4，双核 RISC-V，16 MB Flash，带 PSRAM |
+| 无线 | 模组内置 2.4 / 5 GHz Wi-Fi 和 BLE，支持蓝牙手柄 |
+| 显示与触摸 | 4.96 寸 480×854 MIPI-DSI 触摸屏 |
+| 摄像头与音频 | GC4023 摄像头接口，板载麦克风，喇叭接口 |
+| 存储与 USB | TF 卡，两个 Type-C（调试串口、高速 USB） |
+
+- **资料与例程**：[SmartArduino/ESPP4-A](https://github.com/SmartArduino/ESPP4-A)，包含原理图、引脚、外设例程和基于这块板子的开源项目
+- **安装 PXA**：[网页烧录](https://pxa.doit.am/flash) · [固件下载](https://github.com/SmartArduino/pxa-workspace/releases/latest) · [板级说明](firmware/boards/espp4-a/README.md)
+- **购买**：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）
 
 ## 真机演示
 
@@ -21,7 +39,7 @@
 
 三步上手：
 
-1. **准备设备**：任一已适配的板型，例如 ESPP4-A 开发板（[板型与购买链接](#板型入口)）。
+1. **准备设备**：推荐 [ESPP4-A 开发板](#重点支持开发板-espp4-a)，也可以使用其他[已适配板型](#板型入口)。
 2. **网页烧录**：用 USB 数据线连接电脑，打开 [pxa.doit.am/flash](https://pxa.doit.am/flash)，连接设备后选择安装方式。
 3. **安装应用**：设备联网后打开「商城」安装应用；想自己开发，从 [DevKit 入门](https://pxa.doit.am/docs/first-app/)开始。
 
@@ -55,13 +73,16 @@ cd pxa-workspace
 按下表的板级说明准备对应 ESP-IDF 环境，然后在仓库根目录构建，例如：
 
 ```sh
-tools/firmware.sh doit-gamekit-2 build
+tools/firmware.sh espp4-a build -DPXA_H264_DECODER=generic
 ```
+
+ESP32-P4 和 ESP32-S31 默认使用需单独准备的 `esp_openh264` 解码组件，上面的参数改用源码自带的通用解码器，
+可直接构建。组件的放置方法见[板级开发](docs/zh-CN/adding-a-board.md)。
 
 固件支持两条 ESP-IDF 构建线，当前基线为 `v6.2-beta1` 和 `v6.3-dev`（`ec0340e8777`）。
 两者都是预发布版本。首次接入建议固定 6.2 的标签。分别在新终端加载对应
 `export.sh`，构建命令相同。生成的配置和编译结果按版本、板型隔离，例如
-`build/firmware/idf-6.2/doit-gamekit-2/`。切换时保留两个目录，共用的第三方组件由脚本串行切换。
+`build/firmware/idf-6.2/espp4-a/`。切换时保留两个目录，共用的第三方组件由脚本串行切换。
 依赖锁、定制配置迁移和版本选择见[板级开发](docs/zh-CN/adding-a-board.md#esp-idf-版本)。
 
 首次安装、系统字体初始化、串口参数和日常固件更新，均按对应板级说明执行。
@@ -70,10 +91,10 @@ tools/firmware.sh doit-gamekit-2 build
 
 | Board ID | 设备与显示 | 接入说明 |
 | --- | --- | --- |
+| `espp4-a` | **重点支持** · ESP32-P4，480×854 DSI 屏，触摸、摄像头、双频 Wi-Fi 与 BLE | [ESPP4-A](firmware/boards/espp4-a/README.md) · [开发板仓库](https://github.com/SmartArduino/ESPP4-A) |
 | `doit-gamekit-2` | ESP32-S31，320×240，触摸与手柄按键 | [GameKit V2.0](firmware/boards/doit-gamekit-2/README.md) |
 | `esp-mosaico` | ESP32-S31，480×480，触摸与传感器 | [ESP-Mosaico](firmware/boards/esp-mosaico/README.md) |
 | `doit-esp32s31-devkit` | ESP32-S31，480×854 RGB 屏 | [DOIT S31 DevKit](firmware/boards/doit-esp32s31-devkit/README.md) |
-| `espp4-a` | ESP32-P4，480×854 DSI 屏 | [ESPP4-A](firmware/boards/espp4-a/README.md) |
 | `sensecap-watcher` | ESP32-S3，412×412 圆屏与旋钮 | [SenseCAP Watcher](firmware/boards/sensecap-watcher/README.md) |
 | `pai-touch` | ESP32-S3，296×240，触摸与音频 | [Pai Touch](firmware/boards/pai-touch/README.zh-CN.md) |
 | `epdiy-v7` | ESP32-S3，定制 40-pin 墨水屏接线，现有驱动不满足系统许可和 IDF 版本要求 | [EPDiy V7 适配限制](firmware/boards/epdiy-v7/README.md) |
@@ -81,8 +102,6 @@ tools/firmware.sh doit-gamekit-2 build
 | `lilygo-t-deck` | ESP32-S3，320×240，触摸、键盘与轨迹球；尚未真机验证 | [LilyGo T-Deck](firmware/boards/lilygo-t-deck/README.zh-CN.md) |
 
 更多板级实现见 [firmware/boards](firmware/boards/)。
-
-购买 ESPP4-A 开发板：[淘宝](https://item.taobao.com/item.htm?id=1095988190697)（国内）· [Doiting 商城](https://www.doiting.com/product/esp32-p4-development-board-with-espp4-a-module-dual-core-risc-v-dual-band-wi-fi-6-bluetooth-5-4-mipi/)（海外）。
 
 ## 应用与真机联调
 
@@ -96,7 +115,7 @@ tools/dev.sh sim pixel-dungeon --source-root local/pxa-apps
 设备已运行 PXA 固件时，可直接安装并启动应用：
 
 ```sh
-tools/dev.sh device --board doit-gamekit-2 pixel-dungeon --port /dev/ttyACM0
+tools/dev.sh device --board espp4-a pixel-dungeon --port /dev/ttyACM0
 ```
 
 串口名按实际设备修改。使用 `--watch` 开启保存后重新构建和运行。桌面管理工具入口为 `tools/pxadb-gui.sh`，操作见 [PXADB GUI](tools/pxadb-gui/README.md)。

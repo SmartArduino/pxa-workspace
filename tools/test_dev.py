@@ -103,15 +103,16 @@ class DeviceLaunchTest(unittest.TestCase):
                 self.assertEqual(command[command.index("--target") + 1], target)
                 self.assertIn("--aot-only", command)
 
-    def test_gamekit2_uart_default_applies_to_install_run_and_logs(self) -> None:
-        self.developer.args.board = "doit-gamekit-2"
+    def test_2_mbps_uart_default_applies_to_install_run_and_logs(self) -> None:
         self.developer.args.baud = None
         with mock.patch.dict(os.environ, {}, clear=True):
-            for arguments in (("package", "install", "store.pxa"),
-                              ("package", "run", "pxa-store"), ("logcat",)):
-                with self.subTest(arguments=arguments):
-                    command = self.developer.pxadb(*arguments)
-                    self.assertEqual(command[-2:], ["--baud", "2000000"])
+            for board in ("espp4-a", "doit-gamekit-2"):
+                self.developer.args.board = board
+                for arguments in (("package", "install", "store.pxa"),
+                                  ("package", "run", "pxa-store"), ("logcat",)):
+                    with self.subTest(board=board, arguments=arguments):
+                        command = self.developer.pxadb(*arguments)
+                        self.assertEqual(command[-2:], ["--baud", "2000000"])
 
     def test_gamekit2_uart_explicit_and_environment_overrides(self) -> None:
         self.developer.args.board = "doit-gamekit-2"
